@@ -36,3 +36,5 @@ of the series is the reasoning, and deleting a mistake deletes the reasoning tha
 | [0025](0025-local-embedding-runtime-and-vector-identity.md) | A brain shares vector identity and each machine chooses a runtime |
 | [0026](0026-sql-over-derived-tables.md) | SQL runs over tables derived from the blocks, guarded by sqlglot and sealed in DuckDB |
 | [0027](0027-branches-over-oci-tags.md) | Branches are the protocol's, and vitruvio only decides how they meet a project |
+| [0028](0028-multimodal-evidence.md) | Located evidence for audio, documents and images |
+| [0029](0029-empireo-cli.md) | Optional Empireo login |

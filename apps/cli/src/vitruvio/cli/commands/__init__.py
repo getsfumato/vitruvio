@@ -93,6 +93,12 @@ def register(app: App) -> None:
     Args:
         app (App): The root cyclopts app.
     """
+    try:
+        from vitruvio.cli.commands import empireo
+    except ImportError:
+        pass  # A missing optional integration must not disable local commands.
+    else:
+        app.command(empireo.app)
     for group in GROUPS:
         app.command(group.app)
     # `vitruvio search TEXT` as a top-level alias for `vitruvio query search`. It is the single most-typed
