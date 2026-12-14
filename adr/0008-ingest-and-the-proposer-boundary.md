@@ -94,3 +94,8 @@ success.
   get a view" has an answer that names the install.
 - A pipeline's version includes what decides its output — `pdf-text` carries the PDFium build — because that is what a
   provenance record needs in order to mean anything later.
+
+## Multimodal boundary (ADR-0028)
+
+Model-derived ASR, OCR and captions are renditions whose producer and input
+are recorded. They cannot be normalized views. See [ADR-0028](0028-multimodal-evidence.md).
