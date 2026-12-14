@@ -6,6 +6,26 @@ disagrees with the parser is worse than none, because it costs a turn to discove
 Every command accepts the global options `--brain`, `--config`, `--actor`, `--actor-kind`, `--assisted-by`, `--json`,
 `--quiet`, `--no-color` and `--verbose`. Pass `--json` whenever something other than a person is reading.
 
+## `vitruvio empireo`
+
+Connect to an Empireo forge.
+
+### `vitruvio empireo login` `--host`
+
+Authorize this desktop in the browser and store a revocable registry token.
+
+### `vitruvio empireo logout` `--host`
+
+Revoke this client's token and forget its local credential.
+
+### `vitruvio empireo whoami` `--host`
+
+Show the saved account on this desktop.
+
+### `vitruvio empireo status` `--host`
+
+Show the local credential source.
+
 ## `vitruvio project`
 
 Manage a project and the brains it holds.

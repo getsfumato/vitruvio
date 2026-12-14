@@ -6,7 +6,7 @@ allowed-tools: Bash(vitruvio:*), Read
 
 # The vitruvio command surface
 
-Nineteen groups, one hundred and twenty-one commands. This skill is the map: which group owns a task, which command inside it, and
+Twenty groups, one hundred and twenty-five commands. This skill is the map: which group owns a task, which command inside it, and
 the one flag per command that changes the answer rather than the formatting.
 
 It deliberately does **not** teach judgement. How to read a search result without over-claiming is `vitruvio-query`;
@@ -280,6 +280,15 @@ first, and `--yes` exists for a script whose operator already decided — not fo
 vitruvio also prints a one-line notice on stderr after an ordinary command when a newer release exists. It is
 suppressed under `--json`, under `--quiet`, and when stderr is not a terminal, so it can never appear in output
 you are parsing. `VITRUVIO_NO_UPDATE_CHECK=1` turns it off entirely.
+
+### `empireo` — optional forge account
+
+| Command | Purpose |
+| --- | --- |
+| `empireo login` | Authorize a desktop through the browser. Use `--host` for a development forge. |
+| `empireo whoami` | Show the saved handle. |
+| `empireo status` | Check the credential source. |
+| `empireo logout` | Revoke the CLI token and forget local credentials. |
 
 ### `registry` — credentials
 | command | for |
