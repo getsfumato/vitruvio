@@ -149,6 +149,8 @@ async def test_query_loads_caller_selected_oci(published: tuple[Path, str, Brain
     assert result["ok"] is True
     assert result["data"]["manifest_digest"].startswith("sha256:")
     assert result["data"]["evidence"]["matches"]
+    assert result["data"]["embedding"]["semantic"] is False
+    assert any("Semantic ranking" in message for message in result["warnings"])
     assert (await query.search(request))["data"]["manifest_digest"] == result["data"]["manifest_digest"]
 
     transport = httpx.ASGITransport(app=query.app)
@@ -850,3 +852,28 @@ async def test_delegation_is_request_scoped(monkeypatch):
     assert len(set(observed.values())) == 3
     assert "blocked-secret" not in observed
     assert delegated_bearer.get() is None
+
+
+def test_model_profile_never_bypasses_endpoint_policy(tmp_path, monkeypatch):
+    from types import SimpleNamespace
+
+    from vitruvio.server.models import BrainConfig
+
+    monkeypatch.setenv("VITRUVIO_SERVER_LOCAL_REGISTRY", str(tmp_path / "registry"))
+    monkeypatch.delenv("VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS", raising=False)
+    monkeypatch.setattr(brain, "declared_models", lambda _: ["known"])
+    profile = {
+        "text": {
+            "provider": "openai-compatible",
+            "model": "example",
+            "dims": 8,
+            "base_url": "https://blocked.example/v1",
+        }
+    }
+    monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", json.dumps({"known": profile}))
+    target = BrainRef(repository="org/brain", tag="latest")
+    installed = SimpleNamespace(service=None)
+    with pytest.raises(brain.DestinationRefusedError):
+        brain.select_query_model(installed, tmp_path, target, BrainConfig())
+    brain.select_query_model(installed, tmp_path, target, BrainConfig(embedding={"text": {"provider": "hashing"}}))
+    assert installed.service is None

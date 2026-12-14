@@ -185,3 +185,14 @@ Without delegation, existing environment-based credentials still apply.
 Redis is a secret-bearing service. Restrict access, protect transport and
 disable command logging. A queued job retains its token until terminal state
 or expiry. Never issue a real-repository write token to a draft worker.
+
+### Query model selection
+
+Set `VITRUVIO_SERVER_EMBEDDING_PROFILES` to a JSON object mapping exact model
+tags to server-managed embedding tables (the same shape as `config.embedding`).
+A single declared tag in a verified snapshot can select a matching profile.
+Explicit request configuration takes precedence. The endpoint allowlist
+applies to both paths. Deploy only approved models and restart the service
+after changing profiles. Search reports `data.embedding.declared` and
+`data.embedding.effective` as tag lists and `data.embedding.semantic` as a
+boolean. A plan with no vector operations reports no effective tags.

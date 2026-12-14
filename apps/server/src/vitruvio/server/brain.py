@@ -284,3 +284,54 @@ def install(service: BrainService, brain: BrainRef, expected_digest: str) -> Ins
         attribution=attribution,
         warnings=warnings,
     )
+
+
+def declared_models(service: BrainService) -> list[str]:
+    """Use the verified snapshot, never an untrusted manifest annotation."""
+    from vitruvio.runtime.capability import Capability
+
+    snapshot = service.session.brain(Capability.INSPECT).snapshot()
+    return sorted(
+        {ref.embedding_model for ref in snapshot.modules.values() if ref.embedding_model and ref.index_digest}
+    )
+
+
+def select_query_model(installed: InstalledBrain, root: Path, brain: BrainRef, config: BrainConfig) -> None:
+    """Only operator-registered exact tags can select an encoder for a caller."""
+    if config.embedding:
+        return
+    declared = declared_models(installed.service)
+    if len(declared) != 1:
+        return
+    mapping = json.loads(os.environ.get("VITRUVIO_SERVER_EMBEDDING_PROFILES", "{}"))
+    if declared[0] in mapping:
+        selected = config.model_copy(update={"embedding": mapping[declared[0]]})
+        installed.service = make_service(root, brain, selected)
+
+
+def search_with_model(installed: InstalledBrain, args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    """Report the spaces actually used by the plan, including hashing degradation."""
+    from vitruvio.indices import VectorIndex
+    from vitruvio.runtime.capability import Capability
+
+    service = installed.service
+    evidence = service.search(**args)
+    brain = service.session.brain(Capability.RETRIEVE)
+    declared = declared_models(service)
+    consulted = evidence.get("plan", {}).get("indices_consulted", {})
+    tags = {
+        vector.expected_model_tag: vector.embedder.tag.is_fallback
+        for module, vectors in brain.indices.items()
+        for vector in vectors
+        if isinstance(vector, VectorIndex) and "vector" in consulted.get(module.value, [])
+    }
+    semantic = bool(tags) and not any(tags.values())
+    warnings = list(installed.warnings)
+    if declared and set(tags) != set(declared):
+        warnings.append(f"Embedding mismatch: declared {declared}, effective {sorted(tags)}")
+    if not semantic:
+        warnings.append(f"Semantic ranking was not used. Declared embedding models: {declared}")
+    return {
+        "evidence": evidence,
+        "embedding": {"declared": declared, "effective": sorted(tags), "semantic": semantic},
+    }, warnings

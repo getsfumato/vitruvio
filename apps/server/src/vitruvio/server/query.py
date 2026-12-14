@@ -16,7 +16,16 @@ from fastapi import FastAPI
 
 from vitruvio.kernel import ExitCode, VitruvioError
 from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential
-from vitruvio.server.brain import InstalledBrain, RemoteManifest, install, make_service, portable_config, resolve_remote
+from vitruvio.server.brain import (
+    InstalledBrain,
+    RemoteManifest,
+    install,
+    make_service,
+    portable_config,
+    resolve_remote,
+    search_with_model,
+    select_query_model,
+)
 from vitruvio.server.models import BrainRequest, ResolveRequest, SearchRequest
 from vitruvio.server.response import envelope, install_errors
 
@@ -121,6 +130,9 @@ class QueryCache:
             signatures = await asyncio.to_thread(remote.signatures)
             service = make_service(Path(entry.directory.name), request.brain, request.config)
             installed = await asyncio.to_thread(install, service, request.brain, remote.digest)
+            await asyncio.to_thread(
+                select_query_model, installed, Path(entry.directory.name), request.brain, request.config
+            )
         except BaseException as error:
             async with self._lock:
                 if self._entries.get(entry.key) is entry:
@@ -196,8 +208,8 @@ def ready() -> dict[str, str]:
 @app.post("/v1/search", openapi_extra=REGISTRY_HEADER_DOC)
 async def search(request: SearchRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
-        data = await asyncio.to_thread(installed.service.search, **request.search_args())
-        return envelope("query.search", {**installed.metadata(), "evidence": data}, installed.warnings)
+        data, warnings = await asyncio.to_thread(search_with_model, installed, request.search_args())
+        return envelope("query.search", {**installed.metadata(), **data}, warnings)
 
 
 @app.post("/v1/explain", openapi_extra=REGISTRY_HEADER_DOC)
