@@ -178,7 +178,13 @@ class RemoteOps:
         end to end with no network, no credentials and no rate limits -- which is the right thing to prove before
         pointing anything at Docker Hub.
         """
-        from vitruvio.runtime.registry import build_client, credential_for, normalize_reference
+        from vitruvio.runtime.registry import (
+            bearer_client,
+            build_client,
+            credential_for,
+            delegated_bearer,
+            normalize_reference,
+        )
 
         if local is not None:
             from vitruvio.runtime.distribution import local_registry
@@ -187,6 +193,9 @@ class RemoteOps:
             return local_registry(local), reference, []
 
         _, effective = normalize_reference(reference)
+        if delegated_bearer.get() is not None:
+            use_http = self.config.project.registry.insecure if insecure is None else insecure
+            return bearer_client(reference, insecure=use_http), effective, []
         credential = credential_for(
             reference, username=username, token=token, anonymous=anonymous, allow_docker=allow_docker
         )

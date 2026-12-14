@@ -33,6 +33,7 @@ import base64
 import json
 import os
 import subprocess
+from contextvars import ContextVar
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -54,6 +55,26 @@ output; when vitruvio invokes it, it invokes it bounded.
 
 PREFLIGHT_TAG = "vitruvio-preflight"
 """Tag used by ``registry check``. Named so an operator seeing it in a repository knows what left it there."""
+
+
+# The host application may delegate a single repository-scoped bearer for a call.
+delegated_bearer: ContextVar[tuple[str, Secret] | None] = ContextVar("delegated_bearer", default=None)
+
+
+def bearer_client(reference: str, *, insecure: bool) -> Any:
+    """Build an isolated ORAS client without a persistent login."""
+    import oras.provider
+    from boltzmann.distribution.oras_client import OrasRegistryClient
+
+    delegated = delegated_bearer.get()
+    if not delegated or delegated[0] != normalize_reference(reference)[1]:
+        raise CredentialError("registry credential is scoped to a different repository")
+    registry = oras.provider.Registry(hostname=host_of(reference), insecure=insecure, auth_backend="token")
+    client = OrasRegistryClient(insecure=insecure, registry=registry)
+    quiet_oras()
+    isolate_docker_config(client)
+    registry.auth.set_token_auth(delegated[1].reveal())
+    return client
 
 
 def normalize_reference(reference: str) -> tuple[str, str]:

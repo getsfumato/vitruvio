@@ -170,3 +170,18 @@ the two. In that case the recovering worker signs the installed head with the re
 again, and verifies from the registry before reporting the job `completed`. If the registry cannot be reached to
 decide, the job is left `running` with its state intact and the delivery pending, to be checked again rather than
 reported `failed`.
+
+### Gateway credentials
+
+Set `VITRUVIO_SERVER_AUTH_TOKEN` in both private services to require a matching
+`Authorization: Bearer ...` on every route except the two health probes.
+The gateway can delegate a short-lived OCI pull or draft token using
+`X-Registry-Authorization: Bearer ...`. Restrict the registry allowlist,
+strip incoming client credentials at the gateway and use a private network.
+The delegated token is bound to the normalized request repository. Query
+installations are isolated by credential and re-resolve the manifest per call.
+Without delegation, existing environment-based credentials still apply.
+
+Redis is a secret-bearing service. Restrict access, protect transport and
+disable command logging. A queued job retains its token until terminal state
+or expiry. Never issue a real-repository write token to a draft worker.

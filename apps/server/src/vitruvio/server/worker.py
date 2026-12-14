@@ -141,7 +141,7 @@ class Worker:
         fields["updated_at"] = _now()
         if not lease.guarded(
             lambda pipe: pipe.hset(key, mapping=cast(Any, fields)),
-            lambda pipe: pipe.hdel(key, "request"),
+            lambda pipe: pipe.hdel(key, "request", "registry_bearer"),
             lambda pipe: pipe.expire(key, RESULT_TTL),
         ):
             raise OwnershipLostError("this attempt no longer owns the job")
@@ -208,6 +208,22 @@ class Worker:
             self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
             return True
 
+        from vitruvio.kernel import Secret
+        from vitruvio.runtime.registry import delegated_bearer
+        from vitruvio.server.auth import bind_repository
+
+        scope = delegated_bearer.set(None)
+        try:
+            if raw := values.pop("registry_bearer", None):
+                bind_repository(request.brain.repository, Secret(raw, "job"))
+            return self._execute(job_id, lease, key, values, request)
+        except VitruvioError as error:
+            self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
+            return True
+        finally:
+            delegated_bearer.reset(scope)
+
+    def _execute(self, job_id: str, lease: Lease, key: str, values: dict[str, str], request: IngestionRequest) -> bool:
         def prepared(result: dict[str, Any], digest: str) -> None:
             self._write(key, lease, prepared=json.dumps(result), prepared_digest=digest)
 

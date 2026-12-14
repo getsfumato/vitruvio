@@ -15,6 +15,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from vitruvio.kernel import ExitCode, VitruvioError
+from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential
 from vitruvio.server.brain import InstalledBrain, RemoteManifest, install, make_service, portable_config, resolve_remote
 from vitruvio.server.models import BrainRequest, ResolveRequest, SearchRequest
 from vitruvio.server.response import envelope, install_errors
@@ -71,9 +72,13 @@ class QueryCache:
             sort_keys=True,
             separators=(",", ":"),
         )
+        delegated = credential.get()
+        if delegated:
+            identity += "\0" + delegated.reveal()
         return hashlib.sha256(identity.encode()).hexdigest()
 
     async def acquire(self, request: BrainRequest) -> CacheEntry:
+        bind_repository(request.brain.repository, credential.get())
         remote = await asyncio.to_thread(self._resolve, request)
         key = self._key(request, remote.digest)
         while True:
@@ -188,14 +193,14 @@ def ready() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/v1/search")
+@app.post("/v1/search", openapi_extra=REGISTRY_HEADER_DOC)
 async def search(request: SearchRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
         data = await asyncio.to_thread(installed.service.search, **request.search_args())
         return envelope("query.search", {**installed.metadata(), "evidence": data}, installed.warnings)
 
 
-@app.post("/v1/explain")
+@app.post("/v1/explain", openapi_extra=REGISTRY_HEADER_DOC)
 async def explain(request: SearchRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
         args = request.search_args()
@@ -204,14 +209,14 @@ async def explain(request: SearchRequest) -> dict[str, Any]:
         return envelope("query.explain", {**installed.metadata(), "explanation": data}, installed.warnings)
 
 
-@app.post("/v1/brain/state")
+@app.post("/v1/brain/state", openapi_extra=REGISTRY_HEADER_DOC)
 async def state(request: BrainRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
         data = await asyncio.to_thread(installed.service.state)
         return envelope("brain.state", {**installed.metadata(), "state": data}, installed.warnings)
 
 
-@app.post("/v1/blocks/resolve")
+@app.post("/v1/blocks/resolve", openapi_extra=REGISTRY_HEADER_DOC)
 async def resolve_block(request: ResolveRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
         data = await asyncio.to_thread(installed.service.resolve, request.block_id)
