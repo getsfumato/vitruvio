@@ -62,6 +62,12 @@ class AuthorshipResult(TypedDict):
     pinned: bool
 
 
+class MatchSpan(TypedDict):
+    start: int
+    end: int
+    excerpt: str
+
+
 class _Match(TypedDict):
     """What every match carries whatever module it came from, so the five variants below state only their difference.
 
@@ -72,6 +78,7 @@ class _Match(TypedDict):
 
     block_id: str
     score: str
+    span: NotRequired[MatchSpan]
     sources: list[SourceRefResult]
     verified: bool
     resolvable: bool

@@ -134,6 +134,7 @@ class CostBasedPlanner:
         Returns:
             EvidenceBundle: Verified blocks with provenance and a score. Never prose.
         """
+        self._last.spans = {}
         bundle, self._last.explanation = self._run(query, modules, analyze=False)
         return bundle
 
@@ -163,6 +164,11 @@ class CostBasedPlanner:
             tuple[EvidenceBundle, Explanation]: The result, and what it actually cost.
         """
         return self._run(query, modules, analyze=True)
+
+    @property
+    def last_spans(self) -> dict[str, tuple[int, int, str]]:
+        """Half-open offsets and excerpts from the current thread's last search."""
+        return getattr(self._last, "spans", {})
 
     @property
     def last_explanation(self) -> Explanation | None:
@@ -334,6 +340,7 @@ class CostBasedPlanner:
                 analyze=analyze,
             )
             bundle, metrics, prelude, extra = executor.run(chosen_plan)
+            self._last.spans = executor.spans
             degradations.extend(extra)
 
         explanation = Explanation(

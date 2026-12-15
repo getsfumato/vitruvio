@@ -61,6 +61,8 @@ class Executor:
     capabilities: Capabilities
     analyze: bool = False
     degradations: list[Degradation] = field(default_factory=list)
+    offsets: dict[str, tuple[int, int]] = field(default_factory=dict, init=False)
+    spans: dict[str, tuple[int, int, str]] = field(default_factory=dict, init=False)
     _eligible_catalog_sources: frozenset[BlockId] | None = field(default=None, init=False, repr=False)
 
     # One branch per physical operator keeps EXPLAIN metrics aligned with the plan nodes that actually ran.
@@ -403,7 +405,7 @@ class Executor:
         allow = index.ordinals_for(mask) if mask is not None else None
 
         try:
-            results = index.search(
+            results = index.lookup(
                 VectorQuery(
                     text=self.query.text,
                     exact=node.op is Op.BRUTE_VECTOR,
@@ -420,7 +422,10 @@ class Executor:
                 )
             )
             return [], True
-        return [(str(identity), score) for identity, score in results], len(results) < limit
+        for identity, _, _, span in results:
+            if span is not None:
+                self.offsets[identity] = span
+        return [(identity, score) for identity, score, _, _ in results], len(results) < limit
 
     def _associative(
         self, module: Module, node: Any, candidates: dict[str, fusion.Candidate]
@@ -600,6 +605,13 @@ class Executor:
                 content = block.payload()
                 if not self._matches_filters(content) or not self._matches_catalog(identity, block):
                     return None
+                if candidate.block_id in self.offsets:
+                    from vitruvio.indices import project
+
+                    start, end = self.offsets[candidate.block_id]
+                    text = project(block, module.store).embed_text
+                    if text and 0 <= start < end <= len(text):
+                        self.spans[candidate.block_id] = (start, end, text[start:end])
                 sources = [
                     SourceRef(block_id=BlockId.parse(cited), locator=ledger.locators.get(identity))
                     for cited in (content.get("evidence") or [])
