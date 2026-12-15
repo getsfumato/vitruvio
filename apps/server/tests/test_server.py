@@ -855,7 +855,7 @@ async def test_delegation_is_request_scoped(monkeypatch):
 
 
 def test_model_profile_never_bypasses_endpoint_policy(tmp_path, monkeypatch):
-    from types import SimpleNamespace
+    from unittest.mock import Mock
 
     from vitruvio.server.models import BrainConfig
 
@@ -872,7 +872,7 @@ def test_model_profile_never_bypasses_endpoint_policy(tmp_path, monkeypatch):
     }
     monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", json.dumps({"known": profile}))
     target = BrainRef(repository="org/brain", tag="latest")
-    installed = SimpleNamespace(service=None)
+    installed = Mock(spec=brain.InstalledBrain, service=None)
     with pytest.raises(brain.DestinationRefusedError):
         brain.select_query_model(installed, tmp_path, target, BrainConfig())
     brain.select_query_model(installed, tmp_path, target, BrainConfig(embedding={"text": {"provider": "hashing"}}))

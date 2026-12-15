@@ -31,7 +31,7 @@ def test_login_logout(tmp_path, monkeypatch, capsys):
     monkeypatch.setattr(registry, "credentials_file", lambda: tmp_path / "credentials.json")
     monkeypatch.setattr(registry, "registry_credentials", lambda: (None, None))
     monkeypatch.setattr(empireo, "credentials_file", lambda: tmp_path / "credentials.json")
-    delays = []
+    delays: list[int] = []
     monkeypatch.setattr(empireo, "time", SimpleNamespace(monotonic=lambda: 0, sleep=delays.append))
     monkeypatch.setattr(empireo.webbrowser, "open", lambda url: True)
     pat = "empireo_pat_12345678veryprivatevalue"
