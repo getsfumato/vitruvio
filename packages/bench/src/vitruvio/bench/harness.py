@@ -59,7 +59,7 @@ def ndcg(found: Sequence[str], judgement: Judgement, k: int = 10) -> float:
     that returns every relevant block at ranks 8, 9 and 10 has perfect recall@10 and is useless to a caller reading
     the first result.
 
-    Binary relevance, since the corpus knows which blocks answer a query and not how well.
+    Use exponential gain for graded judgements and unit gain for binary judgements.
 
     Args:
         found (Sequence[str]): Block identities in rank order.
@@ -73,8 +73,15 @@ def ndcg(found: Sequence[str], judgement: Judgement, k: int = 10) -> float:
 
     if not judgement.relevant:
         return 1.0
-    gain = sum(1.0 / math.log2(rank + 2) for rank, item in enumerate(found[:k]) if item in judgement.relevant)
-    ideal = sum(1.0 / math.log2(rank + 2) for rank in range(min(k, len(judgement.relevant))))
+    grades = dict(judgement.grades)
+    seen: set[str] = set()
+    gain = 0.0
+    for rank, item in enumerate(found[:k]):
+        if item in judgement.relevant and item not in seen:
+            gain += (2 ** grades.get(item, 1) - 1) / math.log2(rank + 2)
+            seen.add(item)
+    ordered = sorted(grades.values(), reverse=True) if grades else [1] * min(k, len(judgement.relevant))
+    ideal = sum((2**grade - 1) / math.log2(rank + 2) for rank, grade in enumerate(ordered[:k]))
     return gain / ideal if ideal else 0.0
 
 
@@ -99,6 +106,8 @@ class Measurement:
     latencies_ms: list[float] = field(default_factory=list)
     failures: list[str] = field(default_factory=list)
 
+    mrr: float = 0.0
+
     def percentile(self, fraction: float) -> float:
         """
         One latency percentile in milliseconds.
@@ -121,6 +130,7 @@ class Measurement:
             "configuration": self.configuration,
             "recall": {f"@{cutoff}": round(value, 4) for cutoff, value in sorted(self.recall.items())},
             "ndcg@10": round(self.ndcg, 4),
+            "mrr": round(self.mrr, 4),
             "queries": len(self.latencies_ms),
             "p50_ms": round(self.percentile(0.50), 2),
             "p95_ms": round(self.percentile(0.95), 2),
@@ -155,6 +165,7 @@ def measure(
     measurement = Measurement(configuration=configuration)
     totals: dict[int, list[float]] = {cutoff: [] for cutoff in CUTOFFS}
     gains: list[float] = []
+    reciprocal_ranks: list[float] = []
 
     for judgement in corpus.judgements:
         started = time.perf_counter()
@@ -170,9 +181,13 @@ def measure(
 
         for cutoff in CUTOFFS:
             totals[cutoff].append(corpus.recall_at(found, judgement, k=cutoff))
+        reciprocal_ranks.append(
+            next((1.0 / rank for rank, item in enumerate(found, 1) if item in judgement.relevant), 0.0)
+        )
         gains.append(ndcg(found, judgement, k=limit))
 
     measurement.recall = {cutoff: statistics.fmean(values) if values else 0.0 for cutoff, values in totals.items()}
+    measurement.mrr = statistics.fmean(reciprocal_ranks) if reciprocal_ranks else 0.0
     measurement.ndcg = statistics.fmean(gains) if gains else 0.0
     return measurement
 

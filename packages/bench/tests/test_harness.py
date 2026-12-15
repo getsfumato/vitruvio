@@ -126,3 +126,19 @@ class TestCompare:
         verdict = compare([Measurement(configuration="scan", recall={10: 0.9})])
         assert verdict["gated"] is False
         assert verdict.get("passed") is not True
+
+
+def test_graded_ranking_and_duplicates() -> None:
+    case = Judgement.graded("¿Cómo se mide la demora?", "es-en", {"latency": 3, "network": 1})
+    assert ndcg(["latency", "network"], case) == pytest.approx(1.0)
+    assert ndcg(["network", "latency"], case) < 1
+    assert ndcg(["latency", "latency"], case) < 1
+    for invalid in ({}, {"x": 0}, {"x": 4}):
+        with pytest.raises(ValueError, match="grade"):
+            Judgement.graded("q", "en", invalid)
+
+
+def test_mrr_counts_misses_and_first_relevant_hit_only() -> None:
+    corpus = FakeCorpus([judgement("uno", "a", "b"), judgement("dos", "c")])
+    result = measure(corpus, lambda _c, _q: ["x", "a", "b"], "planner")  # type: ignore[arg-type]
+    assert result.as_dict()["mrr"] == 0.25
