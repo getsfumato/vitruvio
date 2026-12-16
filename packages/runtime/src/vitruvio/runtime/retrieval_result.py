@@ -79,6 +79,7 @@ class _Match(TypedDict):
     block_id: str
     score: str
     span: NotRequired[MatchSpan]
+    media: NotRequired[list[dict[str, Any]]]
     sources: list[SourceRefResult]
     verified: bool
     resolvable: bool
@@ -165,6 +166,8 @@ class SearchPlanResult(TypedDict):
     """
 
     signature: str
+    declared_embedding: NotRequired[str]
+    used_embeddings: NotRequired[list[str]]
     intent: str
     indices_consulted: dict[str, list[str]]
     indices_available: dict[str, list[str]]

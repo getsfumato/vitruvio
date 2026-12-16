@@ -145,3 +145,31 @@ def pipelines() -> ExitCode:
     if missing:
         console.warn(f"unavailable here: {', '.join(missing)} -- install the [vision] extra")
     return console.emit("ingest.pipelines", result, view=table)
+
+
+@app.command(name="passages")
+def passages(
+    source: str, path: Path, *, occurred_at: str | None = None, reviewed: bool = False, batch: int = 8
+) -> ExitCode:
+    """Commit an offline PDF or audio rendition against its registered original.
+
+    Parameters
+    ----------
+    source
+        Canonical block ID from source register.
+    path
+        Worker JSONL with the original SHA-256.
+    occurred_at
+        Audio recording start in ISO 8601 with timezone.
+    reviewed
+        Confirm review of flagged PDF pages.
+    batch
+        Maximum passages committed per batch.
+    """
+    from vitruvio.ingest.evidence import contain
+    from vitruvio.runtime.media import commit_rendition
+
+    service = current().service()
+    with contain(path, max_bytes=256 * 1024 * 1024).open("rb") as stream:
+        result = commit_rendition(service, source, stream, occurred_at=occurred_at, reviewed=reviewed, batch=batch)
+    return current().console.emit("ingest.passages", result, view=render.fields(list(result.items())))

@@ -3900,6 +3900,7 @@
     "optional": [
       "committed[]",
       "provenance[]",
+      "roots.episodic",
       "roots.provenance",
       "roots.semantic",
       "validation.counts.rejected",
@@ -3911,7 +3912,12 @@
       "validation.results[].candidate.payload.content.blob",
       "validation.results[].candidate.payload.content.media_type",
       "validation.results[].candidate.payload.content.size",
+      "validation.results[].candidate.payload.kind",
+      "validation.results[].candidate.payload.label",
+      "validation.results[].candidate.payload.occurred_at",
+      "validation.results[].candidate.payload.statement",
       "validation.results[].candidate.payload.subject",
+      "validation.results[].candidate.payload.summary",
       "validation.results[].issues[]",
       "validation.results[].issues[].code",
       "validation.results[].issues[].detail",
@@ -3938,6 +3944,9 @@
       ],
       "roots": [
         "object"
+      ],
+      "roots.episodic": [
+        "str"
       ],
       "roots.provenance": [
         "str"
@@ -4036,10 +4045,16 @@
       "validation.results[].candidate.payload.label": [
         "str"
       ],
+      "validation.results[].candidate.payload.occurred_at": [
+        "str"
+      ],
       "validation.results[].candidate.payload.statement": [
         "str"
       ],
       "validation.results[].candidate.payload.subject": [
+        "str"
+      ],
+      "validation.results[].candidate.payload.summary": [
         "str"
       ],
       "validation.results[].conflicts_with": [
@@ -4690,6 +4705,7 @@
       "matches[].content.normalized_view.size",
       "matches[].content.size",
       "matches[].content.statement",
+      "matches[].media",
       "matches[].memory_type",
       "matches[].resolvable",
       "matches[].score",
@@ -4699,6 +4715,7 @@
       "matches[].sources[].locator",
       "matches[].superseded_by",
       "matches[].verified",
+      "members[].plan.declared_embedding",
       "members[].plan.degradations",
       "members[].plan.degradations[]",
       "members[].plan.degradations[].detail",
@@ -4750,6 +4767,7 @@
       "members[].plan.operators[].params.terms",
       "members[].plan.operators[].scope",
       "members[].plan.signature",
+      "members[].plan.used_embeddings",
       "members[].verified_against.canonical",
       "members[].verified_against.provenance",
       "members[].verified_against.semantic"
@@ -4851,6 +4869,9 @@
       "matches[].content.statement": [
         "str"
       ],
+      "matches[].media": [
+        "array"
+      ],
       "matches[].memory_type": [
         "str"
       ],
@@ -4896,6 +4917,9 @@
       "members[].plan": [
         "null",
         "object"
+      ],
+      "members[].plan.declared_embedding": [
+        "str"
       ],
       "members[].plan.degradations": [
         "array"
@@ -5052,6 +5076,9 @@
       ],
       "members[].plan.signature": [
         "str"
+      ],
+      "members[].plan.used_embeddings": [
+        "array"
       ],
       "members[].truncated": [
         "bool"
@@ -12117,6 +12144,19 @@
       "matches[].content.steps[].action",
       "matches[].content.subject",
       "matches[].content.summary",
+      "matches[].media",
+      "matches[].media[]",
+      "matches[].media[].blob",
+      "matches[].media[].block_id",
+      "matches[].media[].fragment",
+      "matches[].media[].locator",
+      "matches[].media[].media_type",
+      "matches[].media[].segment",
+      "matches[].media[].segment.end_ms",
+      "matches[].media[].segment.kind",
+      "matches[].media[].segment.page",
+      "matches[].media[].segment.start_ms",
+      "matches[].media[].size",
       "matches[].memory_type",
       "matches[].resolvable",
       "matches[].score",
@@ -12124,6 +12164,10 @@
       "matches[].sources[]",
       "matches[].sources[].block_id",
       "matches[].sources[].locator",
+      "matches[].span",
+      "matches[].span.end",
+      "matches[].span.excerpt",
+      "matches[].span.start",
       "matches[].superseded_by",
       "matches[].verified",
       "plan.degradations[]",
@@ -12151,8 +12195,11 @@
       "plan.indices_consulted.provenance[]",
       "plan.indices_consulted.semantic",
       "plan.indices_consulted.semantic[]",
+      "plan.operators[].notes[]",
       "plan.operators[].params.count",
       "plan.operators[].params.decode",
+      "plan.operators[].params.dimensions",
+      "plan.operators[].params.effort",
       "plan.operators[].params.exact",
       "plan.operators[].params.hidden",
       "plan.operators[].params.high",
@@ -12162,13 +12209,17 @@
       "plan.operators[].params.ledger_blocks",
       "plan.operators[].params.low",
       "plan.operators[].params.method",
+      "plan.operators[].params.postings",
       "plan.operators[].params.predicate",
+      "plan.operators[].params.recall",
       "plan.operators[].params.reserve",
       "plan.operators[].params.rows",
       "plan.operators[].params.scopes",
       "plan.operators[].params.scopes[]",
       "plan.operators[].params.selectivity",
       "plan.operators[].params.terms",
+      "plan.operators[].params.vectors",
+      "plan.used_embeddings[]",
       "verified_against.canonical",
       "verified_against.episodic",
       "verified_against.procedural",
@@ -12371,6 +12422,45 @@
       "matches[].content.summary": [
         "str"
       ],
+      "matches[].media": [
+        "array"
+      ],
+      "matches[].media[]": [
+        "object"
+      ],
+      "matches[].media[].blob": [
+        "str"
+      ],
+      "matches[].media[].block_id": [
+        "str"
+      ],
+      "matches[].media[].fragment": [
+        "str"
+      ],
+      "matches[].media[].locator": [
+        "str"
+      ],
+      "matches[].media[].media_type": [
+        "str"
+      ],
+      "matches[].media[].segment": [
+        "object"
+      ],
+      "matches[].media[].segment.end_ms": [
+        "int"
+      ],
+      "matches[].media[].segment.kind": [
+        "str"
+      ],
+      "matches[].media[].segment.page": [
+        "int"
+      ],
+      "matches[].media[].segment.start_ms": [
+        "int"
+      ],
+      "matches[].media[].size": [
+        "int"
+      ],
       "matches[].memory_type": [
         "str"
       ],
@@ -12392,6 +12482,18 @@
       "matches[].sources[].locator": [
         "str"
       ],
+      "matches[].span": [
+        "object"
+      ],
+      "matches[].span.end": [
+        "int"
+      ],
+      "matches[].span.excerpt": [
+        "str"
+      ],
+      "matches[].span.start": [
+        "int"
+      ],
       "matches[].superseded_by": [
         "null"
       ],
@@ -12400,6 +12502,9 @@
       ],
       "plan": [
         "object"
+      ],
+      "plan.declared_embedding": [
+        "str"
       ],
       "plan.degradations": [
         "array"
@@ -12549,6 +12654,12 @@
       "plan.operators[].params.decode": [
         "bool"
       ],
+      "plan.operators[].params.dimensions": [
+        "int"
+      ],
+      "plan.operators[].params.effort": [
+        "int"
+      ],
       "plan.operators[].params.exact": [
         "bool"
       ],
@@ -12577,8 +12688,14 @@
       "plan.operators[].params.method": [
         "str"
       ],
+      "plan.operators[].params.postings": [
+        "int"
+      ],
       "plan.operators[].params.predicate": [
         "str"
+      ],
+      "plan.operators[].params.recall": [
+        "float"
       ],
       "plan.operators[].params.reserve": [
         "int"
@@ -12598,11 +12715,20 @@
       "plan.operators[].params.terms": [
         "int"
       ],
+      "plan.operators[].params.vectors": [
+        "int"
+      ],
       "plan.operators[].scope": [
         "null",
         "str"
       ],
       "plan.signature": [
+        "str"
+      ],
+      "plan.used_embeddings": [
+        "array"
+      ],
+      "plan.used_embeddings[]": [
         "str"
       ],
       "truncated": [

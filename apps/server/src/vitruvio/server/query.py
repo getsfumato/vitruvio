@@ -209,10 +209,9 @@ def ready() -> dict[str, str]:
 async def search(request: SearchRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
         data, warnings = await asyncio.to_thread(search_with_model, installed, request.search_args())
-        if "media" in request.include:
-            from vitruvio.runtime.media_results import with_media
-
-            data["evidence"] = await asyncio.to_thread(with_media, installed.service, data["evidence"])
+        if "media" not in request.include:
+            for match in data["evidence"]["matches"]:
+                match.pop("media", None)
         return envelope("query.search", {**installed.metadata(), **data}, warnings)
 
 

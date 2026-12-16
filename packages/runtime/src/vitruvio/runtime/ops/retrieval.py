@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import date
-from typing import cast
+from typing import Any, cast
 
 from boltzmann.query.request import Query, RetrievalMode
 
@@ -234,6 +234,29 @@ class RetrievalOps:
                     cast(DegradationResult, item.model_dump(mode="json")) for item in explanation.degradations
                 ],
             }
+            from vitruvio.indices import VectorIndex
+
+            declared = self.config.project.text_embedder
+            plan["declared_embedding"] = (
+                f"{declared.provider}/{declared.model_id or declared.model}@{declared.revision or 'unpinned'}"
+            )
+            used = [
+                index
+                for scope, indices in brain.indices.items()
+                if "vector" in plan["indices_consulted"].get(str(scope), [])
+                for index in indices
+                if isinstance(index, VectorIndex) and index.population
+            ]
+            plan["used_embeddings"] = sorted({index.expected_model_tag for index in used})
+            if not declared.is_fallback and any(index.embedder.tag.is_fallback for index in used):
+                plan["degradations"].append(
+                    {
+                        "kind": "embedding_fallback",
+                        "detail": "Local hashing replaced the declared embedding model for this query.",
+                        "recall_before": None,
+                        "recall_after": None,
+                    }
+                )
             payload["plan"] = plan
             if diagnostics:
                 from vitruvio.runtime.query_diagnostics import query_diagnostics
@@ -247,7 +270,10 @@ class RetrievalOps:
                     if "graph" not in kinds:
                         kinds.append("graph")
                         kinds.sort()
-        return payload
+        from vitruvio.runtime.media_results import with_media
+        from vitruvio.runtime.ops.inspection import InspectionOps
+
+        return cast(SearchResult, with_media(InspectionOps(self.session), cast(dict[str, Any], payload)))
 
     def explain(
         self,
