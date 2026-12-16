@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import re
@@ -142,12 +143,14 @@ def main() -> None:
     parser.add_argument("--max-seconds", type=int, default=14400)
     parser.add_argument("--max-bytes", type=int, default=500 * 1024 * 1024)
     args = parser.parse_args()
+    digest = hashlib.sha256()
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "input"
         with source.open("xb") as dest:
             while chunk := sys.stdin.buffer.read(1024 * 1024):
                 if dest.tell() + len(chunk) > args.max_bytes:
                     raise ValueError("audio byte limit exceeded")
+                digest.update(chunk)
                 dest.write(chunk)
         common = ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mp3,wav,flac,ogg,mov,matroska"]
         probe = subprocess.run(
@@ -177,6 +180,7 @@ def main() -> None:
         print(
             json.dumps(
                 {
+                    "source_blob": "sha256:" + digest.hexdigest(),
                     "model": args.model,
                     "reference_wer": wer,
                     "revision": args.revision,
