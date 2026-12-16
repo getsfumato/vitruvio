@@ -15,6 +15,7 @@ from boltzmann.blocks.memory_type import MemoryType
 from boltzmann.brain import Brain
 from boltzmann.identity.digest import BlockId
 from boltzmann.module.composition import Composition
+from boltzmann.module.module import Module
 from boltzmann.module.snapshot import Snapshot
 
 from vitruvio.runtime.provenance import ProvenanceRead, decode_record
@@ -42,6 +43,8 @@ class AuthorshipAudit:
         self._introduced_by: dict[str, list[str]] | None = None
         self._reports: dict[str, dict[str, Any]] = {}
         self._integrity: dict[str, bool] = {}
+        self._intact_modules: dict[tuple[Any, ...], bool] = {}
+        self._intact_blocks: dict[BlockId, bool] = {}
 
     def claims(self, read: ProvenanceRead) -> dict[str, dict[str, Any]]:
         """Project creation records returned for a set of block subjects, grouped by subject."""
@@ -117,7 +120,21 @@ class AuthorshipAudit:
         return payload
 
     def integrity(self, snapshot: Snapshot) -> bool:
-        """Rehash one historical brain for the explicit lifecycle audit, once per request."""
+        """Whether one historical brain verifies, sharing across snapshots what content addressing makes shareable.
+
+        This asserts what ``Brain.verify()`` asserts for the brain as it stood at ``snapshot``: every installed
+        module's stored composition reproduces the root the snapshot files it under, every membership proof
+        recomputes against that root, and every resolvable block that is not tombstoned hashes to the identity it
+        is filed under. What changes is how often the same bytes are read. Histories overlap almost completely --
+        consecutive snapshots share every module a write did not touch and nearly every block of the one it did --
+        and a block's bytes either hash to its identity or they do not, whichever snapshot is asking. So one audit
+        hashes a block once and proves a module version once, and a history of ``n`` snapshots costs about one
+        whole-brain verification plus the Merkle work of each distinct version, not ``n`` whole-brain
+        verifications.
+
+        That rests on the store not changing underneath one audit, which is the same assumption the request-scoped
+        report cache already makes.
+        """
         key = str(snapshot.digest)
         if key not in self._integrity:
             historical = Brain(
@@ -127,8 +144,50 @@ class AuthorshipAudit:
                 assisted_by=self.brain.assisted_by,
                 policy=self.brain.policy,
             )
-            self._integrity[key] = historical.verify()
+            self._integrity[key] = all(self._module_intact(historical, kind) for kind in snapshot.installed)
         return self._integrity[key]
+
+    def _module_intact(self, historical: Brain, kind: MemoryType) -> bool:
+        """One module version of one historical brain, proved once per audit.
+
+        A version is named by everything the check reads: the composition document, the root it must reproduce
+        and the tombstones that excuse a block from being hashed. Two snapshots that file the same three are
+        asking the same question, so the second is answered from the first.
+        """
+        reference = historical.snapshot().modules[kind]
+        version = (
+            kind,
+            str(reference.root),
+            str(reference.composition),
+            frozenset(reference.tombstones or ()),
+        )
+        if version not in self._intact_modules:
+            # `Brain.module` is where the SDK refuses a composition that does not reproduce its recorded root. It
+            # raises, and that is left to raise: a version that gave no answer is not remembered, so every
+            # snapshot naming it meets the same refusal the SDK would give it.
+            module = historical.module(kind)
+            self._intact_modules[version] = module.composition.verify() and self._blocks_intact(module)
+        return self._intact_modules[version]
+
+    def _blocks_intact(self, module: Module) -> bool:
+        """Every block a module version still answers for hashes to the identity it is filed under.
+
+        The verdict on a block is kept, not the fact that it was looked at: bytes that do not hash to their
+        identity fail every version that still commits to them and pass one that tombstoned them, exactly as the
+        SDK decides. A block with a verdict was resolvable when it got one, so it is not asked for again.
+        """
+        store = self.brain.store
+        for identity in module.composition:
+            if identity in module.tombstones:
+                continue
+            intact = self._intact_blocks.get(identity)
+            if intact is None:
+                if not store.is_resolvable(identity):
+                    continue
+                intact = self._intact_blocks[identity] = store.get_block(identity).block_id == identity
+            if not intact:
+                return False
+        return True
 
     def snapshots(self) -> dict[str, Snapshot]:
         """Every resolvable retained or reachable snapshot, including discarded branches."""

@@ -86,7 +86,7 @@ Print what is installed, at which version, and where it came from.
 
 Recompute every module's Merkle root from its blocks and compare.
 
-### `vitruvio brain history` `--limit` `--graph`
+### `vitruvio brain history` `--limit` `--offset` `--graph`
 
 Audit every retained or reachable commit, with HEAD first.
 
@@ -586,6 +586,6 @@ Check for a newer vitruvio, and install it.
 
 Search the brain and print the Evidence Bundle.
 
-## `vitruvio history` `--limit` `--graph`
+## `vitruvio history` `--limit` `--offset` `--graph`
 
 Audit every retained or reachable commit, with HEAD first.

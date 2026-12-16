@@ -414,13 +414,16 @@ def verify() -> ExitCode:
 
 
 @app.command(name="history")
-def history(*, limit: int | None = None, graph: bool = False) -> ExitCode:
+def history(*, limit: int | None = None, offset: int = 0, graph: bool = False) -> ExitCode:
     """Audit every retained or reachable commit, with HEAD first.
 
     Parameters
     ----------
     limit
-        How many to show.
+        How many to show. Only the commits shown are audited, so a small number answers quickly on a long history.
+    offset
+        How many to skip, counted from HEAD. With `--limit`, this pages through a history without auditing all of
+        it at once.
     graph
         Draw the lineage instead of a flat list. A reconciliation names more than one parent, so history is a DAG
         rather than a chain, and `*` marks the first-parent line — the one the protocol reads as what this brain is,
@@ -428,7 +431,7 @@ def history(*, limit: int | None = None, graph: bool = False) -> ExitCode:
         happened.
     """
     console = current().console
-    result = current().service().history(limit=limit)
+    result = current().service().history(limit=limit, offset=offset)
     if graph:
         view: RenderableType | list[RenderableType] = render.graph(
             result["commits"], ancestry=result.get("ancestry") or ()

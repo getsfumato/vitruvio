@@ -634,6 +634,28 @@ class TestHumanRendering:
         assert "tester@exam" in out
         assert "unsigned" in out
 
+    def test_history_pages_with_limit_and_offset(
+        self, capsys: pytest.CaptureFixture[str], brain: Path, source: Path, tmp_path: Path
+    ) -> None:
+        """`--offset` skips rows in the order `history` lists them, so two one-row pages are its first two rows."""
+        other = tmp_path / "notas.md"
+        other.write_text("# Notas\n\nUna nota corta.\n", encoding="utf-8")
+        envelope(capsys, "--brain", str(brain), "source", "register", str(source))
+        envelope(capsys, "--brain", str(brain), "source", "register", str(other))
+
+        _, everything = envelope(capsys, "--brain", str(brain), "history")
+        _, first = envelope(capsys, "--brain", str(brain), "history", "--limit", "1")
+        _, second = envelope(capsys, "--brain", str(brain), "history", "--limit", "1", "--offset", "1")
+
+        assert len(everything["data"]["commits"]) == 2
+        assert first["data"]["commits"] + second["data"]["commits"] == everything["data"]["commits"]
+        assert second["data"]["retained"] == 2
+
+    def test_history_refuses_a_window_before_zero(self, capsys: pytest.CaptureFixture[str], brain: Path) -> None:
+        code, payload = envelope(capsys, "--brain", str(brain), "history", "--offset=-1")
+        assert code == ExitCode.USAGE
+        assert payload["ok"] is False
+
     def test_verify_failure_exits_with_the_protocol_code(
         self, capsys: pytest.CaptureFixture[str], brain: Path, source: Path
     ) -> None:

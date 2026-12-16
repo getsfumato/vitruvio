@@ -7567,6 +7567,7 @@
       "commits[].attribution.asserted",
       "commits[].attribution.asserted[]",
       "commits[].attribution.evidence_gaps",
+      "commits[].attribution.evidence_gaps[]",
       "commits[].attribution.legacy",
       "commits[].attribution.snapshot",
       "commits[].attribution.verified",
@@ -7578,6 +7579,7 @@
       "commits[].created_at",
       "commits[].digest",
       "commits[].evidence_gaps",
+      "commits[].evidence_gaps[]",
       "commits[].head",
       "commits[].installed",
       "commits[].installed[]",
@@ -7628,6 +7630,7 @@
       "snapshots[].attribution.asserted",
       "snapshots[].attribution.asserted[]",
       "snapshots[].attribution.evidence_gaps",
+      "snapshots[].attribution.evidence_gaps[]",
       "snapshots[].attribution.legacy",
       "snapshots[].attribution.snapshot",
       "snapshots[].attribution.verified",
@@ -7639,6 +7642,7 @@
       "snapshots[].created_at",
       "snapshots[].digest",
       "snapshots[].evidence_gaps",
+      "snapshots[].evidence_gaps[]",
       "snapshots[].head",
       "snapshots[].installed",
       "snapshots[].installed[]",
@@ -7722,6 +7726,9 @@
       "commits[].attribution.evidence_gaps": [
         "array"
       ],
+      "commits[].attribution.evidence_gaps[]": [
+        "str"
+      ],
       "commits[].attribution.legacy": [
         "array"
       ],
@@ -7755,6 +7762,9 @@
       "commits[].evidence_gaps": [
         "array"
       ],
+      "commits[].evidence_gaps[]": [
+        "str"
+      ],
       "commits[].head": [
         "bool"
       ],
@@ -7765,7 +7775,8 @@
         "str"
       ],
       "commits[].integrity": [
-        "bool"
+        "bool",
+        "null"
       ],
       "commits[].labels": [
         "null"
@@ -7918,6 +7929,9 @@
       "snapshots[].attribution.evidence_gaps": [
         "array"
       ],
+      "snapshots[].attribution.evidence_gaps[]": [
+        "str"
+      ],
       "snapshots[].attribution.legacy": [
         "array"
       ],
@@ -7951,6 +7965,9 @@
       "snapshots[].evidence_gaps": [
         "array"
       ],
+      "snapshots[].evidence_gaps[]": [
+        "str"
+      ],
       "snapshots[].head": [
         "bool"
       ],
@@ -7961,7 +7978,8 @@
         "str"
       ],
       "snapshots[].integrity": [
-        "bool"
+        "bool",
+        "null"
       ],
       "snapshots[].labels": [
         "null"
