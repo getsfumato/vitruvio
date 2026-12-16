@@ -57,6 +57,7 @@ class TestLifecycle:
 
     def test_history_is_empty_before_the_first_write(self, service: BrainService) -> None:
         assert service.history()["snapshots"] == []
+        assert service.history()["total"] == 0
 
 
 class TestRegistration:

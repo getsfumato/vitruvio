@@ -649,6 +649,7 @@ class TestHumanRendering:
 
         assert len(everything["data"]["commits"]) == 2
         assert first["data"]["commits"] + second["data"]["commits"] == everything["data"]["commits"]
+        assert first["data"]["total"] == second["data"]["total"] == 2
         assert second["data"]["retained"] == 2
 
     def test_history_refuses_a_window_before_zero(self, capsys: pytest.CaptureFixture[str], brain: Path) -> None:

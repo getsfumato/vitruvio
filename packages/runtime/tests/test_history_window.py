@@ -107,6 +107,7 @@ class TestTheWindowBoundsTheWork:
         everything = long_history.history()
         page = long_history.history(limit=2, offset=3)
 
+        assert page["total"] == everything["total"] == len(everything["commits"]) == SNAPSHOTS
         assert page["retained"] == everything["retained"] == SNAPSHOTS
         assert page["ancestry"] == everything["ancestry"]
         assert page["reachable"] == everything["reachable"]
@@ -150,6 +151,7 @@ class TestTheWindowBoundsTheWork:
 
         assert page["commits"] == []
         assert page["snapshots"] == []
+        assert page["total"] == SNAPSHOTS
         assert page["retained"] == SNAPSHOTS
         assert audited == {step: [] for step in AUDIT_STEPS}
 
@@ -211,12 +213,16 @@ class TestUnreadableSnapshots:
         everything = reopened.history()
         assert everything["commits"][-1]["digest"] == str(lost)
         assert everything["commits"][-1]["resolvable"] is False
+        # The unreadable document is a row a pager can reach, so it is counted; it is not a retained snapshot.
+        assert everything["total"] == len(everything["commits"]) == SNAPSHOTS
+        assert everything["retained"] == SNAPSHOTS - 1
         assert all(row["resolvable"] for row in everything["commits"][:-1])
         reset(audited)
 
         tail = reopened.history(limit=2, offset=len(everything["commits"]) - 2)
 
         assert tail["commits"] == everything["commits"][-2:]
+        assert tail["total"] == everything["total"]
         assert [row["resolvable"] for row in tail["commits"]] == [True, False]
         assert audited["integrity"] == digests(tail["commits"][:1])
 

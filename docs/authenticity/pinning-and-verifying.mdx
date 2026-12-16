@@ -45,6 +45,7 @@ snapshot, including histories joined by reconciliation, with its actors, integri
 `--graph` preserves the DAG view while adding actor and authorization columns. Auditing a snapshot means
 authenticating it and re-verifying the brain as it stood there, so on a long history ask for a window:
 `--limit 20` audits the twenty newest rows and nothing else, and `--offset 20 --limit 20` the twenty after
-them. A block's row in `vitruvio browse` goes one step deeper: its authorship tab connects that block's
-creation provenance to the historical snapshot and signature subjects that
+them. With `--json`, `total` says how many rows there are to page through, whatever the window. A block's row in
+`vitruvio browse` goes one step deeper: its authorship tab connects that block's creation provenance to the
+historical snapshot and signature subjects that
 can—or cannot—verify the asserted actor.

@@ -228,8 +228,8 @@ class LifecycleOps:
         Ordering the snapshots is cheap and auditing one is not: a row is an authentication against the trust root
         in force at its position plus a Merkle check of the brain as it stood there. So the order is settled over
         every snapshot first and only the rows this call returns are audited, which is what makes ``limit`` a bound
-        on the work and not only on the answer. ``retained``, ``ancestry`` and ``reachable`` always describe the
-        whole history, so a caller paging through it knows what it has not asked for yet.
+        on the work and not only on the answer. ``total``, ``retained``, ``ancestry`` and ``reachable`` always
+        describe the whole history, so a caller paging through it knows what it has not asked for yet.
 
         Args:
             limit (int | None): How many rows to return. ``None`` or ``0`` returns every row from ``offset`` on.
@@ -240,7 +240,9 @@ class LifecycleOps:
             snapshots included, HEAD first, unreadable snapshot documents last. ``snapshots`` is the same window
             over the SDK's retained order, kept for compatibility. The two orders can disagree, after a rollback
             for one, so a retained snapshot is audited for ``snapshots`` even when ``commits`` leaves it outside
-            the window; a snapshot in both is audited once.
+            the window; a snapshot in both is audited once. ``total`` counts every row ``commits`` can page over,
+            as ``retained`` does for ``snapshots``: neither depends on the window, and ``total`` is not derivable
+            from ``reachable``, because a retained snapshot a rollback left behind is a row without being reachable.
 
         Raises:
             UsageError: The window starts before zero, or holds fewer than zero rows.
@@ -329,6 +331,7 @@ class LifecycleOps:
         return {
             "snapshots": snapshots,
             "commits": commits,
+            "total": len(ordered),
             "retained": len(retained_snapshots),
             "ancestry": chain,
             "reachable": reachable,
