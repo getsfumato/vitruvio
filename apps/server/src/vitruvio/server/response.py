@@ -11,6 +11,7 @@ from fastapi.responses import JSONResponse
 
 from vitruvio.kernel import VitruvioError, __version__
 from vitruvio.runtime import report_for
+from vitruvio.server.auth import install_auth
 
 logger = logging.getLogger(__name__)
 
@@ -27,6 +28,8 @@ def envelope(command: str, data: Any, warnings: list[str] | None = None) -> dict
 
 
 def install_errors(app: FastAPI) -> None:
+    install_auth(app)
+
     def failure(
         path: str, status: int, code: str, kind: str, message: str, *, hint: str | None, retryable: bool
     ) -> JSONResponse:

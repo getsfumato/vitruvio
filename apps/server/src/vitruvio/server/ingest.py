@@ -16,6 +16,7 @@ import redis.asyncio as redis
 from fastapi import FastAPI, HTTPException
 
 from vitruvio.kernel import ConfigError
+from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential
 from vitruvio.server.brain import make_service
 from vitruvio.server.models import IngestionRequest
 from vitruvio.server.response import envelope, install_errors
@@ -52,10 +53,12 @@ async def ready() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/v1/ingestions", status_code=202)
+@app.post("/v1/ingestions", status_code=202, openapi_extra=REGISTRY_HEADER_DOC)
 async def submit(request: IngestionRequest) -> dict[str, Any]:
     if request.config.actor is None:
         raise ConfigError("ingestion requires a declared actor in config.actor")
+    secret = credential.get()
+    bind_repository(request.brain.repository, secret)
     payload = request.model_dump_json()
     ceiling = int(os.environ.get("VITRUVIO_SERVER_MAX_JOB_BYTES", str(8 * 1024 * 1024)))
     if len(payload.encode("utf-8")) > ceiling:
@@ -75,6 +78,7 @@ async def submit(request: IngestionRequest) -> dict[str, Any]:
                 "created_at": now,
                 "updated_at": now,
                 "request": payload,
+                **({"registry_bearer": secret.reveal()} if secret else {}),
             },
         )
         pipe.expire(key, RESULT_TTL)

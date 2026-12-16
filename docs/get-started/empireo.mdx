@@ -1,0 +1,15 @@
+---
+title: Sign in to Empireo
+---
+
+Choose a handle on the web first. Run `vitruvio empireo login`, check the
+displayed URL and code, and approve the request in your browser. Use
+`--host localhost:3000` for the local Compose deployment or set
+`VITRUVIO_EMPIREO_HOST`. Other hosts require HTTPS. The API must be on
+the same origin. The registry may use a subdomain.
+
+Run `vitruvio empireo whoami` or `vitruvio empireo status` to inspect the
+saved account. Add the suggested namespace to your project if desired.
+Push and pull use ordinary OCI credentials. Use `vitruvio empireo logout`
+to revoke the token and forget it locally. If offline, revoke it later
+in Settings. Device login requires the server's public OAuth client.

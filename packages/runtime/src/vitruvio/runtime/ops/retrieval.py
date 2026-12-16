@@ -214,6 +214,10 @@ class RetrievalOps:
             payload = wire.evidence(bundle)
 
         planner = getattr(brain, "planner", None)
+        spans = getattr(planner, "last_spans", {})
+        for match in payload["matches"]:
+            if span := spans.get(match["block_id"]):
+                match["span"] = {"start": span[0], "end": span[1], "excerpt": span[2]}
         explanation = getattr(planner, "last_explanation", None)
         if explanation is not None:
             plan: SearchPlanResult = {

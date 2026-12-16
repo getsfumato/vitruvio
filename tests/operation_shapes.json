@@ -1020,6 +1020,9 @@
       "measurements[].mean_ms": [
         "float"
       ],
+      "measurements[].mrr": [
+        "float"
+      ],
       "measurements[].ndcg@10": [
         "float"
       ],

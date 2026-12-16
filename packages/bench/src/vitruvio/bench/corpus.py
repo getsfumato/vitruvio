@@ -70,6 +70,18 @@ class Judgement:
     query: str
     relevant: frozenset[str]
     subject: str
+    grades: tuple[tuple[str, int], ...] = ()
+
+    @classmethod
+    def graded(cls, query: str, subject: str, grades: dict[str, int]) -> Judgement:
+        """Create a judgement with positive relevance grades from one to three."""
+        if (
+            not query.strip()
+            or not grades
+            or any(not key.strip() or type(value) is not int or not 1 <= value <= 3 for key, value in grades.items())
+        ):
+            raise ValueError("expected a query and at least one block with grade 1 to 3")
+        return cls(query, frozenset(grades), subject, tuple(sorted(grades.items())))
 
 
 @dataclass

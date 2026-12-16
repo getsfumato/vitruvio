@@ -187,7 +187,8 @@ class TestFullDumpRegime:
     def test_match_variants_share_the_sdk_match_fields_and_split_on_memory_type(self) -> None:
         variants = get_args(retrieval_result.MatchResult)
         for variant in variants:
-            assert _keys(variant) == set(Match.model_fields) == _required(variant)
+            assert _keys(variant) == set(Match.model_fields) | {"span"}
+            assert set(Match.model_fields) == _required(variant)
         discriminators = {get_args(get_type_hints(variant)["memory_type"])[0] for variant in variants}
         assert discriminators == {kind.value for kind in MemoryType}
         assert {get_type_hints(variant)["content"] for variant in variants} == set(CONTENT.values())

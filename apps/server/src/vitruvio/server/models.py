@@ -48,9 +48,10 @@ class SearchRequest(BrainRequest):
     limit: int = Field(default=10, ge=1, le=100)
     expand_depth: int = Field(default=0, ge=0, le=10)
     diagnostics: bool = False
+    include: list[Literal["media"]] = Field(default_factory=list)
 
     def search_args(self) -> dict[str, Any]:
-        return self.model_dump(exclude={"brain", "config"})
+        return self.model_dump(exclude={"brain", "config", "include"})
 
 
 class ResolveRequest(BrainRequest):

@@ -23,6 +23,7 @@ from rich.console import RenderableType
 from rich.text import Text
 
 from vitruvio.cli.render import theme
+from vitruvio.ingest.locators import display_locator
 from vitruvio.runtime.browse_result import BlocksResult, BrowseRowView
 from vitruvio.runtime.compound_result import BrainOriginResult, CompoundMemberResult, CompoundSearchResult
 from vitruvio.runtime.retrieval_result import MatchResult, MatchView, SearchResult
@@ -69,7 +70,7 @@ def _identity(match: MatchResult) -> Text:
     if flags:
         identity.append_text(Text(f"   [{'; '.join(flags)}]", style="flag"))
     for source in match["sources"]:
-        locator = f" #{source['locator']}" if source["locator"] else ""
+        locator = f" {display_locator(source['locator'])}" if source["locator"] else ""
         identity.append_text(Text(f"\nsource: {short(source['block_id'])}{locator}", style="muted"))
     return identity
 

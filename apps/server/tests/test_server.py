@@ -149,6 +149,8 @@ async def test_query_loads_caller_selected_oci(published: tuple[Path, str, Brain
     assert result["ok"] is True
     assert result["data"]["manifest_digest"].startswith("sha256:")
     assert result["data"]["evidence"]["matches"]
+    assert result["data"]["embedding"]["semantic"] is False
+    assert any("Semantic ranking" in message for message in result["warnings"])
     assert (await query.search(request))["data"]["manifest_digest"] == result["data"]["manifest_digest"]
 
     transport = httpx.ASGITransport(app=query.app)
@@ -796,3 +798,82 @@ def test_the_command_refuses_a_word_that_is_not_a_role() -> None:
     with pytest.raises(SystemExit) as refused:
         command.main(["python"])
     assert refused.value.code == 2
+
+
+@pytest.mark.parametrize("app", [query.app, ingest.app])
+async def test_gateway_authorization(app, monkeypatch):
+    monkeypatch.setenv("VITRUVIO_SERVER_AUTH_TOKEN", "internal")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        assert (await client.get("/health/live")).status_code == 200
+        assert (await client.get("/openapi.json")).status_code == 401
+        doc = (await client.get("/openapi.json", headers={"Authorization": "Bearer internal"})).json()
+        for path, operations in doc["paths"].items():
+            if "post" in operations:
+                assert any(
+                    p["name"] == "X-Registry-Authorization" and p["schema"]["writeOnly"]
+                    for p in operations["post"]["parameters"]
+                )
+
+
+async def test_delegation_is_request_scoped(monkeypatch):
+    from vitruvio.runtime.registry import delegated_bearer
+
+    monkeypatch.delenv("VITRUVIO_SERVER_LOCAL_REGISTRY", raising=False)
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", "registry.example")
+    observed = {}
+
+    def resolve_private(request):
+        brain.require_approved_registry(request.brain.repository)
+        binding = delegated_bearer.get()
+        assert binding
+        repo, secret = binding
+        assert repo == request.brain.repository
+        observed[secret.reveal()] = query.QueryCache._key(request, "digest")
+        raise brain.DestinationRefusedError("test stop")
+
+    monkeypatch.setattr(query.cache, "_resolve", resolve_private)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=query.app), base_url="http://test") as client:
+
+        async def attempt(repo, token):
+            response = await client.post(
+                "/v1/brain/state",
+                json={"brain": {"repository": repo, "tag": "v1"}},
+                headers={"X-Registry-Authorization": "Bearer " + token},
+            )
+            assert response.status_code == 403
+            assert token not in response.text
+
+        await asyncio.gather(
+            attempt("registry.example/alice/a", "alice-secret"),
+            attempt("registry.example/bob/b", "bob-secret"),
+            attempt("registry.example/alice/a", "another-secret"),
+            attempt("blocked.example/bob/b", "blocked-secret"),
+        )
+    assert len(set(observed.values())) == 3
+    assert "blocked-secret" not in observed
+    assert delegated_bearer.get() is None
+
+
+def test_model_profile_never_bypasses_endpoint_policy(tmp_path, monkeypatch):
+    from unittest.mock import Mock
+
+    from vitruvio.server.models import BrainConfig
+
+    monkeypatch.setenv("VITRUVIO_SERVER_LOCAL_REGISTRY", str(tmp_path / "registry"))
+    monkeypatch.delenv("VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS", raising=False)
+    monkeypatch.setattr(brain, "declared_models", lambda _: ["known"])
+    profile = {
+        "text": {
+            "provider": "openai-compatible",
+            "model": "example",
+            "dims": 8,
+            "base_url": "https://blocked.example/v1",
+        }
+    }
+    monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", json.dumps({"known": profile}))
+    target = BrainRef(repository="org/brain", tag="latest")
+    installed = Mock(spec=brain.InstalledBrain, service=None)
+    with pytest.raises(brain.DestinationRefusedError):
+        brain.select_query_model(installed, tmp_path, target, BrainConfig())
+    brain.select_query_model(installed, tmp_path, target, BrainConfig(embedding={"text": {"provider": "hashing"}}))
+    assert installed.service is None

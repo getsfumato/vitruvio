@@ -361,9 +361,9 @@ class TestExecutorMasks:
 
         def search(query: Any, limit: int) -> list[Any]:
             received.append(query)
-            return []
+            return [(identities[2], 0.92, 1, (10, 22))]
 
-        monkeypatch.setattr(index, "search", search)
+        monkeypatch.setattr(index, "lookup", search)
         module = cast(Any, SimpleNamespace(memory_type=MemoryType.SEMANTIC))
         executor = Executor(
             planner=CostBasedPlanner(PlannerConfig()),
@@ -378,6 +378,7 @@ class TestExecutorMasks:
 
         executor._semantic(module, node, 10)
 
+        assert executor.offsets == {identities[2]: (10, 22)}
         assert received[0].allow == index.ordinals_for([identities[2]])
 
 
