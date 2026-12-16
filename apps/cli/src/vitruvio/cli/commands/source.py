@@ -15,6 +15,7 @@ which of the two happened in order to find the command.
 
 from __future__ import annotations
 
+from dataclasses import replace as with_metadata
 from pathlib import Path
 from typing import Annotated, Any
 
@@ -25,6 +26,7 @@ from vitruvio.cli import render
 from vitruvio.cli.context import current
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.ingest.media import EXTRA_MEDIA_TYPES, FALLBACK_MEDIA_TYPE, media_type_for
+from vitruvio.ingest.staging import stage_path
 from vitruvio.kernel import ExitCode, UsageError
 
 app = App(name="source", help="Register canonical evidence.", result_action="return_value", exit_on_error=False)
@@ -90,17 +92,13 @@ def register(
     """
     console = current().console
     service = current().service()
-    evidence = _read(
-        service,
-        path,
-        media_type,
-        origin=origin,
-        license=license_id,
-        retention_policy=retention_policy,
-        normalize_with=normalize_with,
-    )
-
-    result = service.register(evidence)
+    with stage_path(
+        path, media_type=media_type, origin=origin, max_bytes=service.config.project.ingest.max_bytes
+    ) as staged:
+        evidence = with_metadata(
+            staged, license=license_id, retention_policy=retention_policy, normalize_with=normalize_with
+        )
+        result = service.register(evidence)
 
     if result["duplicate"]:
         console.warn("identical bytes were already registered; no new version was created")

@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any, Literal
 
 from vitruvio.ingest.evidence import Evidence
+from vitruvio.ingest.staging import StagedEvidence
 from vitruvio.kernel import ReconcileStrategy
 from vitruvio.runtime.browse_result import BlocksResult
 from vitruvio.runtime.compound_result import CompoundExplainResult, CompoundSearchResult
@@ -330,7 +331,7 @@ class GeneratedFacade:
         """The RegistrationOps operations."""
         return RegistrationOps(self.session)
 
-    def register(self, evidence: Evidence) -> dict[str, Any]:
+    def register(self, evidence: Evidence | StagedEvidence) -> dict[str, Any]:
         """Register evidence as canonical.
 
         See :meth:`vitruvio.runtime.ops.registration.RegistrationOps.register`."""
