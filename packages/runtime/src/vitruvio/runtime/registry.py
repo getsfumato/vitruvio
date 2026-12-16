@@ -35,10 +35,11 @@ import os
 import subprocess
 from contextvars import ContextVar
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from vitruvio.kernel import TOKEN_URL, CredentialError, Secret, credentials_file, registry_credentials
+from vitruvio.kernel import TOKEN_URL, CredentialError, Secret, credentials_file, registry_credentials, state_home
 
 HUB_INDEX_HOSTS = frozenset({"docker.io", "index.docker.io"})
 """How people write Docker Hub, and what the registry API is not."""
@@ -532,6 +533,19 @@ def _configure_transfers(client: Any) -> None:
     auth.authenticate_request = on_challenge
 
 
+def _enable_resume(client: Any, reference: str, credential: Credential, *, insecure: bool) -> str | None:
+    """Use UUID sessions only for an explicitly selected Distribution registry."""
+    target = os.environ.get("VITRUVIO_RESUME_REGISTRY", "").strip()
+    if not target or target != host_of(reference) or credential.host != target or credential.anonymous:
+        return None
+    if not hasattr(client, "upload_journal"):
+        return "upload resume unavailable with this SDK; interrupted blobs will restart"
+    journal = import_module("boltzmann.distribution.uploads").UploadJournal
+    directory = state_home() / "uploads" / ("http" if insecure else "https")
+    client.upload_journal = journal(directory, credential.username)
+    return None
+
+
 def build_client(reference: str, credential: Credential, *, insecure: bool = False) -> tuple[Any, list[str]]:
     """
     An authenticated registry client, with every workaround applied.
@@ -561,6 +575,8 @@ def build_client(reference: str, credential: Credential, *, insecure: bool = Fal
     if warning := isolate_docker_config(client):
         warnings.append(warning)
 
+    if warning := _enable_resume(client, reference, credential, insecure=insecure):
+        warnings.append(warning)
     if not credential.anonymous:
         try:
             client.login(credential.username, credential.token.reveal())

@@ -893,3 +893,33 @@ def test_rejected_patch_refreshes_only_its_own_bearer(monkeypatch: pytest.Monkey
         with pytest.raises(AuthenticationException, match="authentication"):
             registry.do_request(url, "PATCH", data=b"part")
         assert seen == [("PATCH", "Bearer expired", b"part")]
+
+
+def test_upload_resume_requires_explicit_host_and_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from vitruvio.runtime import registry
+
+    ref = "localhost:5050/example/brain"
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("VITRUVIO_RESUME_REGISTRY", "localhost:5050")
+    publisher = credential_for(ref, username="alice", token="synthetic")
+    client = SimpleNamespace(upload_journal=None)
+    for target, account in (
+        (ref, credential_for(ref, anonymous=True)),
+        ("other.test/example/brain", publisher),
+    ):
+        assert registry._enable_resume(client, target, account, insecure=False) is None
+        assert client.upload_journal is None
+    warning = registry._enable_resume(object(), ref, publisher, insecure=False)
+    assert warning
+    assert "unavailable" in warning
+    monkeypatch.setattr(registry, "import_module", lambda name: SimpleNamespace(UploadJournal=lambda d, u: (d, u)))
+    assert registry._enable_resume(client, ref, publisher, insecure=False) is None
+    assert client.upload_journal == (tmp_path / "vitruvio" / "uploads" / "https", "alice")
+    assert registry._enable_resume(client, ref, publisher, insecure=True) is None
+    assert client.upload_journal == (tmp_path / "vitruvio" / "uploads" / "http", "alice")
+    monkeypatch.delenv("VITRUVIO_RESUME_REGISTRY")
+    client.upload_journal = None
+    assert registry._enable_resume(client, ref, publisher, insecure=True) is None
+    assert client.upload_journal is None
