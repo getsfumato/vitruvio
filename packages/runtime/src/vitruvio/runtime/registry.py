@@ -508,6 +508,24 @@ def isolate_docker_config(client: Any) -> str | None:
     return None
 
 
+def _configure_transfers(client: Any) -> None:
+    """Bound uploads on SDK 0.11+ and refresh a rejected bearer once per ORAS request."""
+    if hasattr(client, "upload_chunk_size"):
+        client.upload_chunk_size = 4 * 1024 * 1024
+    auth = client.registry.auth
+    authenticate = auth.authenticate_request
+
+    def on_challenge(original: Any, headers: dict[str, str], refresh: bool = False) -> Any:
+        # ORAS otherwise retries a 401 with the cached token. Its PATCH payload is
+        # replayable bytes. Never share the refreshed token across client instances.
+        challenge = original.headers.get("Www-Authenticate", "")
+        if original.status_code == 401 and challenge.lower().startswith("bearer "):
+            refresh = True
+        return authenticate(original, headers, refresh=refresh)
+
+    auth.authenticate_request = on_challenge
+
+
 def build_client(reference: str, credential: Credential, *, insecure: bool = False) -> tuple[Any, list[str]]:
     """
     An authenticated registry client, with every workaround applied.
@@ -532,6 +550,7 @@ def build_client(reference: str, credential: Credential, *, insecure: bool = Fal
 
     quiet_oras()
     client = OrasRegistryClient(insecure=insecure)
+    _configure_transfers(client)
     warnings: list[str] = []
     if warning := isolate_docker_config(client):
         warnings.append(warning)

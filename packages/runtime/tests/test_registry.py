@@ -854,3 +854,40 @@ class TestWhatAPullReplaces:
     ) -> None:
         registry_root, reference = published
         assert consumer.pull(reference, tag="v1", local=registry_root)["discarded"] == 0
+
+
+@pytest.mark.parametrize("renew", [True, False])
+def test_rejected_patch_refreshes_only_its_own_bearer(monkeypatch: pytest.MonkeyPatch, renew: bool) -> None:
+    """A stale bearer must never be replayed after a challenge, even if renewal fails."""
+    from requests import Response
+
+    from vitruvio.runtime.registry import build_client
+
+    ref = "localhost:5050/a/b"
+    client, _ = build_client(ref, credential_for(ref, anonymous=True), insecure=True)
+    if hasattr(client, "upload_chunk_size"):
+        assert client.upload_chunk_size == 4 * 1024 * 1024
+    registry = client.registry
+    registry.auth.set_token_auth("expired")
+    registry.auth._basic_auth = "test"
+    seen = []
+
+    def respond(method: str, url: str, **kwargs: Any) -> Any:
+        seen.append((method, kwargs["headers"].get("Authorization"), kwargs["data"]))
+        result = Response()
+        result.status_code = 401 if len(seen) == 1 else 202
+        result.headers["Www-Authenticate"] = (
+            'Bearer realm="http://localhost:8000/v2/token",service="empireo-registry",scope="repository:a/b:pull,push"'
+        )
+        return result
+
+    monkeypatch.setattr(registry.session, "request", respond)
+    monkeypatch.setattr(registry.auth, "request_token", lambda header: "new" if renew else None)
+    url = "http://localhost:5050/v2/a/b/blobs/uploads/id"
+    if renew:
+        assert registry.do_request(url, "PATCH", data=b"part").status_code == 202
+        assert seen == [("PATCH", "Bearer expired", b"part"), ("PATCH", "Bearer new", b"part")]
+    else:
+        with pytest.raises(ValueError, match="authentication"):
+            registry.do_request(url, "PATCH", data=b"part")
+        assert seen == [("PATCH", "Bearer expired", b"part")]
