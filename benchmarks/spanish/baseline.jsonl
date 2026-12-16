@@ -1,0 +1,12 @@
+{"model": "Systran/faster-whisper-base", "revision": "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66", "precision": "float32"}
+{"model": "Systran/faster-whisper-base", "revision": "ebe41f70d5b6dfa9166e2c581c45c9c0cfc57b66", "precision": "float32"}
+{"errors": 8, "words": 125, "wer": 0.064}
+{"mode": "lexical", "group": "pdf", "lang": "es", "models": [], "vector_queries": 0, "recall@1": 1, "recall@5": 1, "recall@10": 1, "mrr@10": 1.0, "ndcg@10": 1.0, "p50_ms": 4.6287, "p95_ms": 5.7381}
+{"mode": "lexical", "group": "pdf", "lang": "en", "models": [], "vector_queries": 0, "recall@1": 0, "recall@5": 0, "recall@10": 0, "mrr@10": 0, "ndcg@10": 0, "p50_ms": 4.8313, "p95_ms": 6.9458}
+{"mode": "lexical", "group": "audio", "lang": "es", "models": [], "vector_queries": 0, "recall@1": 0.9, "recall@5": 0.9, "recall@10": 0.9, "mrr@10": 0.9, "ndcg@10": 0.9, "p50_ms": 3.2248, "p95_ms": 3.5108}
+{"mode": "semantic", "group": "pdf", "lang": "es", "models": ["BAAI/bge-m3@5617a9f61b028005a4858fdac845db406aefb181#d1024,f32,l2,model,model,cut24000,vitruvio-projection-4,vitruvio-chunker-1"], "vector_queries": 20, "recall@1": 1, "recall@5": 1, "recall@10": 1, "mrr@10": 1.0, "ndcg@10": 1.0, "p50_ms": 192.5333, "p95_ms": 195.7192}
+{"mode": "semantic", "group": "pdf", "lang": "en", "models": ["BAAI/bge-m3@5617a9f61b028005a4858fdac845db406aefb181#d1024,f32,l2,model,model,cut24000,vitruvio-projection-4,vitruvio-chunker-1"], "vector_queries": 20, "recall@1": 1, "recall@5": 1, "recall@10": 1, "mrr@10": 1.0, "ndcg@10": 1.0, "p50_ms": 194.4184, "p95_ms": 201.0428}
+{"mode": "semantic", "group": "audio", "lang": "es", "models": ["BAAI/bge-m3@5617a9f61b028005a4858fdac845db406aefb181#d1024,f32,l2,model,model,cut24000,vitruvio-projection-4,vitruvio-chunker-1"], "vector_queries": 20, "recall@1": 1, "recall@5": 1, "recall@10": 1, "mrr@10": 1.0, "ndcg@10": 1.0, "p50_ms": 186.1859, "p95_ms": 197.6607}
+{"mode": "auto", "group": "pdf", "lang": "es", "models": [], "vector_queries": 0, "recall@1": 1, "recall@5": 1, "recall@10": 1, "mrr@10": 1.0, "ndcg@10": 1.0, "p50_ms": 4.9224, "p95_ms": 5.7021}
+{"mode": "auto", "group": "pdf", "lang": "en", "models": [], "vector_queries": 0, "recall@1": 0, "recall@5": 0, "recall@10": 0, "mrr@10": 0, "ndcg@10": 0, "p50_ms": 4.9178, "p95_ms": 5.7973}
+{"mode": "auto", "group": "audio", "lang": "es", "models": [], "vector_queries": 0, "recall@1": 0.9, "recall@5": 0.9, "recall@10": 0.9, "mrr@10": 0.9, "ndcg@10": 0.9, "p50_ms": 3.0362, "p95_ms": 3.2682}
