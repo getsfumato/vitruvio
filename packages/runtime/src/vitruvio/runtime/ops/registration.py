@@ -85,7 +85,7 @@ class RegistrationOps:
         """
         if isinstance(evidence, StagedEvidence):
             snapshot, request = requested(evidence, self.config)
-            with self.session.write() as brain, translated(), snapshot.path.open("rb") as source:
+            with self.session.write() as brain, translated(), snapshot.open_verified() as source:
                 register_stream = getattr(brain, "register_stream", None)
                 if register_stream is not None:
                     registered = register_stream(source, request, max_bytes=snapshot.size)

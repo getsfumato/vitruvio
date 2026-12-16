@@ -57,6 +57,42 @@ class StagedEvidence:
             raise EvidenceRefusedError(f"evidence exceeds max_bytes ({max_bytes})")
         return self
 
+    @contextmanager
+    def open_verified(self) -> Iterator[_SnapshotReader]:
+        """Check the snapshot as the SDK consumes it, before it commits the registration."""
+        flags = os.O_RDONLY | getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        try:
+            fd = os.open(self.path, flags)
+        except OSError as exc:
+            raise EvidenceRefusedError("cannot open staged evidence") from exc
+        with os.fdopen(fd, "rb") as source:
+            info = os.fstat(source.fileno())
+            if not stat.S_ISREG(info.st_mode) or info.st_size != self.size:
+                raise EvidenceRefusedError("staged evidence size or type changed")
+            yield _SnapshotReader(source, self)
+
+
+class _SnapshotReader:
+    """Sequential reads only. Withhold the final chunk on hash or length mismatch."""
+
+    def __init__(self, source: BinaryIO, staged: StagedEvidence) -> None:
+        self.source = source
+        self.remaining = staged.size
+        self.expected = staged.sha256
+        self.digest = hashlib.sha256()
+
+    def read(self, size: int) -> bytes:
+        if size <= 0:
+            raise ValueError("a positive read size is required")
+        chunk = self.source.read(min(size, self.remaining))
+        if not chunk and self.remaining:
+            raise EvidenceRefusedError("staged evidence truncated")
+        self.remaining -= len(chunk)
+        self.digest.update(chunk)
+        if self.remaining == 0 and (self.source.read(1) or self.digest.hexdigest() != self.expected):
+            raise EvidenceRefusedError("staged evidence digest mismatch")
+        return chunk
+
 
 @contextmanager
 def stage_stream(

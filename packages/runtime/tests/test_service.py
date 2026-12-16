@@ -567,3 +567,28 @@ def test_staged_large_file(service: BrainService, tmp_path: Path) -> None:
         else:
             with pytest.raises(EvidenceRefusedError, match="register_stream"):
                 service.register(staged)
+
+
+@pytest.mark.parametrize("change", ["same-size", "shorter", "symlink"])
+def test_changed_snapshot_never_commits(service: BrainService, tmp_path: Path, change: str) -> None:
+    from vitruvio.ingest.staging import MIB, stage_path
+    from vitruvio.kernel import EvidenceRefusedError
+
+    original = tmp_path / "source.bin"
+    original.write_bytes(b"a" * (MIB + 1))
+    before = service.verify()["block_count"]
+    with stage_path(original) as staged:
+        if change == "symlink":
+            staged.path.unlink()
+            staged.path.symlink_to(original)
+        else:
+            staged.path.chmod(0o600)
+            with staged.path.open("r+b") as output:
+                if change == "same-size":
+                    output.seek(MIB)
+                    output.write(b"b")
+                else:
+                    output.truncate(MIB)
+        with pytest.raises(EvidenceRefusedError, match="staged evidence"):
+            service.register(staged)
+    assert service.verify()["block_count"] == before
