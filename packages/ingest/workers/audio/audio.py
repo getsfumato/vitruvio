@@ -1,0 +1,232 @@
+"""Offline Spanish speech recognition, using bounded mono PCM windows."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import math
+import re
+import resource
+import subprocess
+import sys
+import tempfile
+from collections.abc import Iterator
+from dataclasses import asdict, dataclass
+from pathlib import Path
+from typing import IO, Protocol
+
+RATE = 16000
+SECOND = RATE * 2
+WINDOW = 30
+OVERLAP = 2
+
+
+@dataclass(frozen=True)
+class Word:
+    """Absolute or window-relative time in seconds."""
+
+    start: float
+    end: float
+    text: str
+    confidence: float
+
+
+class AsrBackend(Protocol):
+    """Decode one mono signed 16-bit window without retaining its samples."""
+
+    def words(self, pcm: bytes) -> Iterator[Word]: ...
+
+
+class Whisper:
+    """Load an explicit local CTranslate2 model. Never fall back to another precision."""
+
+    def __init__(self) -> None:
+        from faster_whisper import WhisperModel  # type: ignore[import-not-found]
+
+        self.model = WhisperModel("/model", device="cpu", compute_type="float32", cpu_threads=2, local_files_only=True)
+
+    def words(self, pcm: bytes) -> Iterator[Word]:
+        import numpy as np
+
+        samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
+        segments, _ = self.model.transcribe(
+            samples, language="es", word_timestamps=True, beam_size=5, condition_on_previous_text=False, vad_filter=True
+        )
+        for segment in segments:
+            for word in segment.words or []:
+                yield Word(word.start, word.end, word.word.strip(), word.probability)
+
+
+def windows(stream: IO[bytes], limit: float) -> Iterator[tuple[bytes, float, float, float]]:
+    """Use one sample of lookahead so a full final window owns its right edge."""
+    carry = b""
+    offset = 0
+    while True:
+        raw = carry + stream.read(WINDOW * SECOND + 2 - len(carry))
+        if not raw:
+            break
+        if offset + len(raw) > limit * SECOND:
+            raise ValueError("decoded duration limit exceeded")
+        last = len(raw) <= WINDOW * SECOND
+        pcm = raw[: WINDOW * SECOND]
+        start = offset / SECOND
+        yield (
+            pcm,
+            start,
+            start + (OVERLAP / 2 if offset else 0),
+            start + len(pcm) / SECOND - (0 if last else OVERLAP / 2),
+        )
+        if last:
+            break
+        hop = (WINDOW - OVERLAP) * SECOND
+        carry = raw[hop:]
+        offset += hop
+
+
+def transcribe(stream: IO[bytes], model: AsrBackend, duration: float, limit: float) -> Iterator[dict[str, object]]:
+    """Resolve overlap by word midpoint. Keep only the last accepted word across windows."""
+    previous: Word | None = None
+    decoded = 0.0
+    for pcm, offset, left, right in windows(stream, limit):
+        decoded = offset + len(pcm) / SECOND
+        accepted = []
+        for word in model.words(pcm):
+            start = offset + word.start
+            end = min(duration, decoded, offset + word.end)
+            if not word.text or not left <= (start + end) / 2 < right:
+                continue
+            if previous:
+                if start < previous.end and previous.text.casefold() == word.text.casefold():
+                    continue
+                start = max(start, previous.end)
+            if end <= start:
+                continue
+            previous = Word(round(start, 3), round(end, 3), word.text, word.confidence)
+            accepted.append(previous)
+        if accepted:
+            yield {
+                "locator": f"t={accepted[0].start},{accepted[-1].end}",
+                "start": accepted[0].start,
+                "end": accepted[-1].end,
+                "text": " ".join(w.text for w in accepted),
+                "words": [asdict(w) for w in accepted],
+            }
+    if not decoded or abs(duration - decoded) > 1:
+        raise ValueError("incomplete audio coverage")
+
+
+def reference_wer(model: AsrBackend, directory: Path) -> float:
+    """Fail closed on missing or degraded short reference speech before processing the original."""
+    with (directory / "reference.pcm").open("rb") as source:
+        pcm = source.read(WINDOW * SECOND + 1)
+    if not 0 < len(pcm) <= WINDOW * SECOND or len(pcm) % 2:
+        raise ValueError("invalid calibration PCM")
+    expected = re.findall(r"\w+", (directory / "reference.txt").read_text().casefold())
+    if not 0 < len(expected) <= 200:
+        raise ValueError("invalid reference transcript")
+    observed = re.findall(r"\w+", " ".join(w.text for w in model.words(pcm)).casefold())
+    previous = list(range(len(observed) + 1))
+    for i, token in enumerate(expected, 1):
+        current = [i]
+        for j, word in enumerate(observed, 1):
+            current.append(min(current[-1] + 1, previous[j] + 1, previous[j - 1] + int(token != word)))
+        previous = current
+    return previous[-1] / len(expected)
+
+
+def main() -> None:
+    """Probe input before loading models and check duration again on decoded samples."""
+    parser = argparse.ArgumentParser()
+    parser.add_argument("model")
+    parser.add_argument("revision")
+    parser.add_argument("--max-seconds", type=int, default=14400)
+    parser.add_argument("--max-bytes", type=int, default=500 * 1024 * 1024)
+    args = parser.parse_args()
+    with tempfile.TemporaryDirectory() as tmp:
+        source = Path(tmp) / "input"
+        with source.open("xb") as dest:
+            while chunk := sys.stdin.buffer.read(1024 * 1024):
+                if dest.tell() + len(chunk) > args.max_bytes:
+                    raise ValueError("audio byte limit exceeded")
+                dest.write(chunk)
+        common = ["-v", "error", "-protocol_whitelist", "file", "-format_whitelist", "mp3,wav,flac,ogg,mov,matroska"]
+        probe = subprocess.run(
+            [
+                "ffprobe",
+                *common,
+                "-select_streams",
+                "a:0",
+                "-show_entries",
+                "stream=codec_type:format=duration,format_name",
+                "-of",
+                "json",
+                str(source),
+            ],
+            capture_output=True,
+            check=True,
+            timeout=15,
+        )
+        info = json.loads(probe.stdout)
+        duration = float(info["format"]["duration"])
+        if not info["streams"] or not math.isfinite(duration) or not 0 < duration <= args.max_seconds:
+            raise ValueError("invalid audio or duration")
+        model = Whisper()
+        wer = reference_wer(model, Path("/model"))
+        if wer > 0.05:
+            raise ValueError(f"reference WER {wer:.3f} exceeds 0.05")
+        print(
+            json.dumps(
+                {
+                    "model": args.model,
+                    "reference_wer": wer,
+                    "revision": args.revision,
+                    "precision": "float32",
+                    "duration": duration,
+                    "window": WINDOW,
+                    "overlap": OVERLAP,
+                    "language": "es",
+                    "beam_size": 5,
+                    "vad": True,
+                }
+            )
+        )
+        command = [
+            "ffmpeg",
+            "-nostdin",
+            *common,
+            "-i",
+            str(source),
+            "-map",
+            "0:a:0",
+            "-ac",
+            "1",
+            "-ar",
+            str(RATE),
+            "-f",
+            "s16le",
+            "pipe:1",
+        ]
+        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
+            assert child.stdout
+            try:
+                for segment in transcribe(child.stdout, model, duration, args.max_seconds):
+                    print(json.dumps(segment, ensure_ascii=False, allow_nan=False))
+                if child.wait(timeout=10):
+                    raise ValueError("audio decoding failed")
+            finally:
+                if child.poll() is None:
+                    child.kill()
+    print(
+        json.dumps(
+            {
+                "seconds": duration,
+                "worker_peak_kib": resource.getrusage(resource.RUSAGE_SELF).ru_maxrss,
+                "child_peak_kib": resource.getrusage(resource.RUSAGE_CHILDREN).ru_maxrss,
+            }
+        ),
+        file=sys.stderr,
+    )
+
+
+if __name__ == "__main__":
+    main()
