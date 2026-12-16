@@ -48,7 +48,7 @@ def _pages(rows: Iterator[dict[str, Any]], digest: str, reviewed: bool) -> Itera
                     "locator": locator,
                     "payload": {
                         "kind": "fact",
-                        "label": f"Page {index}, part {1 + start // MAX_TEXT}",
+                        "label": f"Page {index}, part {1 + start // MAX_TEXT} ({digest})",
                         "statement": part,
                     },
                 }

@@ -91,3 +91,22 @@ def test_restore_vector_and_locator_without_reingestion(tmp_path: Path) -> None:
     assert "vector" in result["plan"]["indices_consulted"]["semantic"]
     assert result["matches"][0]["media"][0]["block_id"] == source
     assert result["matches"][0]["media"][0]["fragment"] == "#page=1"
+
+
+def test_page_identity_is_scoped_to_each_original(tmp_path: Path) -> None:
+    service, first, digest = original(tmp_path, "application/pdf")
+    other = service.register(
+        Evidence.from_bytes(b"another", origin="other", media_type="application/pdf", normalize_with="none")
+    )["block_id"]
+    page = {"locator": "page=1", "pages": 1, "review": False}
+    for source, blob, text in (
+        (first, digest, "El glaciar acumula hielo en la montaña."),
+        (other, "sha256:" + hashlib.sha256(b"another").hexdigest(), "El faro ilumina el puerto."),
+    ):
+        row = {**page, "source_blob": blob, "text": text}
+        assert commit_rendition(service, source, records(row))["committed"] == 1
+        assert commit_rendition(service, source, records(row))["already_held"] == 1
+    service.index_build()
+    for term, expected in (("glaciar", first), ("puerto", other)):
+        hit = service.search(term, mode="lexical")["matches"][0]
+        assert hit["sources"] == [{"block_id": expected, "locator": "page=1"}]
