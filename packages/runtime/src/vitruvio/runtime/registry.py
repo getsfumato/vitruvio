@@ -520,7 +520,13 @@ def _configure_transfers(client: Any) -> None:
         # replayable bytes. Never share the refreshed token across client instances.
         challenge = original.headers.get("Www-Authenticate", "")
         if original.status_code == 401 and challenge.lower().startswith("bearer "):
-            refresh = True
+            from oras.auth import AuthenticationException
+
+            updated, changed = authenticate(original, headers, refresh=True)
+            if not changed:
+                # ValueError would trigger ORAS transport retries, including the rejected payload.
+                raise AuthenticationException("registry authentication renewal refused")
+            return updated, changed
         return authenticate(original, headers, refresh=refresh)
 
     auth.authenticate_request = on_challenge

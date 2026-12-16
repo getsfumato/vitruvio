@@ -888,6 +888,8 @@ def test_rejected_patch_refreshes_only_its_own_bearer(monkeypatch: pytest.Monkey
         assert registry.do_request(url, "PATCH", data=b"part").status_code == 202
         assert seen == [("PATCH", "Bearer expired", b"part"), ("PATCH", "Bearer new", b"part")]
     else:
-        with pytest.raises(ValueError, match="authentication"):
+        from oras.auth import AuthenticationException
+
+        with pytest.raises(AuthenticationException, match="authentication"):
             registry.do_request(url, "PATCH", data=b"part")
         assert seen == [("PATCH", "Bearer expired", b"part")]
