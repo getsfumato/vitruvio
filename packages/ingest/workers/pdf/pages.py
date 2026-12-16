@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import math
 import resource
@@ -58,6 +59,7 @@ def main() -> None:
     parser.add_argument("--max-pages", type=int, default=2048)
     parser.add_argument("--max-bytes", type=int, default=200 * 1024 * 1024)
     args = parser.parse_args()
+    digest = hashlib.sha256()
     with tempfile.TemporaryDirectory() as tmp:
         original = Path(tmp) / "original.pdf"
         size = 0
@@ -68,6 +70,7 @@ def main() -> None:
                 size += len(chunk)
                 if size > args.max_bytes:
                     raise ValueError("PDF byte limit exceeded")
+                digest.update(chunk)
                 destination.write(chunk)
         ocr = subprocess.check_output(["tesseract", "--version"], timeout=10).decode().splitlines()[0]
         doc = pdfium.PdfDocument(original)
@@ -83,6 +86,7 @@ def main() -> None:
                     print(
                         json.dumps(
                             {
+                                "source_blob": "sha256:" + digest.hexdigest(),
                                 "locator": f"page={i + 1}",
                                 "region": [0, 0, width, height],
                                 "order": i,
