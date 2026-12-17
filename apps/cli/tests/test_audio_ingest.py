@@ -66,8 +66,10 @@ def test_opt_in_and_retry(clip: Path, capsys: pytest.CaptureFixture[str]) -> Non
     output = Path(second["transcript"])
     assert output.stat().st_mode & 0o077 == 0
     output.write_text("keep")
+    (clip.parent / "args").unlink()
     assert not invoke(capsys, clip)["ok"]
     assert output.read_text() == "keep"
+    assert not (clip.parent / "args").exists()
 
 
 def test_failure_retains_original(clip: Path, capsys: pytest.CaptureFixture[str]) -> None:
@@ -93,3 +95,12 @@ def test_recording_time(clip: Path, capsys: pytest.CaptureFixture[str]) -> None:
         assert data["committed"] == 1
     else:
         assert data["index_pending"] == "passage importer unavailable"
+
+
+def test_worker_failure_does_not_publish_partial_output(clip: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    enable(clip)
+    (clip.parent / "docker").write_text("#!/bin/sh\necho partial\nexit 1\n")
+    before = set(clip.parent.iterdir())
+    response = invoke(capsys, clip)
+    assert "audio worker failed" in response["error"]["message"]
+    assert set(clip.parent.iterdir()) == before

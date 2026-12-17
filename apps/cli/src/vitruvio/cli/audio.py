@@ -54,6 +54,10 @@ def ingest_audio(
             registration = service.register(replace(snapshot, normalize_with="none"))
             result.update(source=registration["block_id"], duplicate=registration["duplicate"])
             if spec.enabled:
+                if not index and os.path.lexists(output):
+                    raise UsageError(
+                        f"original registered as {result['source']}; move the existing transcript before exporting again: {output}"
+                    )
                 try:
                     with TemporaryDirectory(dir=None if index else path.parent) as tmp:
                         transcript = Path(tmp) / "transcript.jsonl"
