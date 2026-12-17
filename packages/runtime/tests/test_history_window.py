@@ -349,3 +349,12 @@ class TestSharedIntegrity:
         expected = [self.sdk(brain, snapshot) for snapshot in snapshots]
         assert [self.ours(audit, snapshot) for snapshot in snapshots] == expected
         assert expected == [True] * len(snapshots)
+
+
+def test_zero_limit_returns_counts_without_rows(long_history: BrainService) -> None:
+    empty = long_history.history(limit=0)
+    assert empty["total"] == SNAPSHOTS
+    assert empty["commits"] == empty["snapshots"] == []
+    page = long_history.history(limit=2, offset=1, include_snapshots=False)
+    assert page["snapshots"] == []
+    assert page["commits"] == long_history.history()["commits"][1:3]

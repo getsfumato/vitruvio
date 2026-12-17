@@ -431,7 +431,9 @@ def history(*, limit: int | None = None, offset: int = 0, graph: bool = False) -
         happened.
     """
     console = current().console
-    result = current().service().history(limit=limit, offset=offset)
+    result = current().service().history(limit=limit, offset=offset, include_snapshots=False)
+    if not result["commits"] and result.get("total"):
+        return console.emit("brain.history", result, view=Text("No commits in this window."))
     if graph:
         view: RenderableType | list[RenderableType] = render.graph(
             result["commits"], ancestry=result.get("ancestry") or ()

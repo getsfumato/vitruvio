@@ -221,7 +221,7 @@ class LifecycleOps:
                 "block_count": snapshot.block_count,
             }
 
-    def history(self, *, limit: int | None = None, offset: int = 0) -> dict[str, Any]:
+    def history(self, *, limit: int | None = None, offset: int = 0, include_snapshots: bool = True) -> dict[str, Any]:
         """
         The retained SDK history and the reachable audit log, audited one window at a time.
 
@@ -232,8 +232,9 @@ class LifecycleOps:
         describe the whole history, so a caller paging through it knows what it has not asked for yet.
 
         Args:
-            limit (int | None): How many rows to return. ``None`` or ``0`` returns every row from ``offset`` on.
+            limit (int | None): How many rows to return. ``None`` returns every row from ``offset`` on.
             offset (int): How many rows to skip, counted in the order returned.
+            include_snapshots (bool): Audit the retained window too. Otherwise return an empty snapshots array.
 
         Returns:
             dict[str, Any]: ``commits`` is the audit view -- reachable merge parents and discarded retained
@@ -249,7 +250,7 @@ class LifecycleOps:
         """
         if offset < 0 or (limit is not None and limit < 0):
             raise UsageError("a history window cannot start before zero or hold fewer than zero rows")
-        end = offset + limit if limit else None
+        end = offset + limit if limit is not None else None
         brain = self.session.brain(Capability.INSPECT)
         with translated():
             from boltzmann.module.snapshot import Snapshot
@@ -327,7 +328,7 @@ class LifecycleOps:
             commits = [
                 row(entry) if isinstance(entry, Snapshot) else unresolved(entry) for entry in ordered[offset:end]
             ]
-            snapshots = [row(snapshot) for snapshot in retained_snapshots[offset:end]]
+            snapshots = [row(snapshot) for snapshot in retained_snapshots[offset:end]] if include_snapshots else []
         return {
             "snapshots": snapshots,
             "commits": commits,
