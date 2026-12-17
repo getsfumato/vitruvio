@@ -250,11 +250,29 @@ class RetrievalOps:
                 if isinstance(index, VectorIndex) and index.population
             ]
             plan["used_embeddings"] = sorted({index.expected_model_tag for index in used})
-            if not declared.is_fallback and any(index.embedder.tag.is_fallback for index in used):
+            stored_tags = (
+                {
+                    ref.embedding_model
+                    for ref in brain.snapshot().modules.values()
+                    if ref.embedding_model and ref.index_digest
+                }
+                if mode == "semantic"
+                else set()
+            )
+            hashing = any(index.embedder.tag.is_fallback for index in used)
+            missing = mode == "semantic" and not used
+            changed = stored_tags and not stored_tags.issubset(plan["used_embeddings"])
+            if missing or changed or (hashing and (not declared.is_fallback or mode == "semantic")):
                 plan["degradations"].append(
                     {
                         "kind": "embedding_fallback",
-                        "detail": "Local hashing replaced the declared embedding model for this query.",
+                        "detail": (
+                            "Semantic search used no vector index."
+                            if missing
+                            else "Local hashing was used for this query."
+                            if hashing
+                            else "The query model differs from the stored embedding model."
+                        ),
                         "recall_before": None,
                         "recall_after": None,
                     }
