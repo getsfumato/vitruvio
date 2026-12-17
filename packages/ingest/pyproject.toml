@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vitruvio-ingest"
-version = "0.33.0"
+version = "0.33.1"
 description = "Normalization pipelines and candidate proposers: where an external model touches a brain"
 readme = "README.md"
 license = {text = "MIT"}
@@ -22,7 +22,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "pyboltzmann==0.10.1",
+    "pyboltzmann==0.11.0",
     "vitruvio-kernel",
 ]
 

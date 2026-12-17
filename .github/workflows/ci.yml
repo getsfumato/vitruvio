@@ -131,5 +131,7 @@ jobs:
           enable-cache: true
       # Proves the released-SDK path rather than assuming it. When [tool.uv.sources] carries a local path
       # override for pyboltzmann, every other job silently tests against a working copy.
+      - run: uv lock --check
       - run: uv sync --all-packages --no-sources
+      - run: uv pip check
       - run: uv run pytest -m "not slow" -q
