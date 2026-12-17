@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vitruvio-stats"
-version = "0.33.0"
+version = "0.33.1"
 description = "The statistics catalogue vitruvio indices produce and the query planner costs against"
 readme = "README.md"
 license = {text = "MIT"}
@@ -23,7 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "pydantic>=2.0.0,<3.0.0",
-    "pyboltzmann==0.10.1",
+    "pyboltzmann==0.11.0",
     "vitruvio-kernel",
 ]
 
