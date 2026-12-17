@@ -85,3 +85,7 @@ A change to behaviour lands in [`docs/`](docs/). A change to a *decision* lands 
 [ADR](adr/README.md) — the old file stays, because the point of the series is the reasoning, and deleting a mistake
 deletes the reasoning that led to the correction. A change to how an agent should drive vitruvio lands in
 [`skills/`](skills/README.md).
+
+## Language independence
+
+Follow ADR-0030 for media processing. Keep linguistic datasets external and use deterministic structural fixtures.

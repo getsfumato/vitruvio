@@ -190,3 +190,28 @@ def corpus(
         },
         view=view,
     )
+
+
+@app.command(name="media")
+def media(*, dataset: str) -> ExitCode:
+    """Measure retrieval against an external media dataset.
+
+    Parameters
+    ----------
+    dataset
+        Path to a manifest of originals, verified worker outputs and judged queries.
+    """
+    import json
+    import tempfile
+    from pathlib import Path
+
+    try:
+        from vitruvio.cli.media_bench import evaluate
+
+        with tempfile.TemporaryDirectory() as tmp:
+            result = evaluate(Path(dataset), Path(tmp) / "brain")
+    except ImportError as exc:
+        raise VitruvioError("media benchmarks require the bench extra and passage runtime") from exc
+    except (OSError, KeyError, TypeError, ValueError) as exc:
+        raise VitruvioError(f"invalid media dataset: {exc}") from exc
+    return current().console.emit("bench.media", result, view=json.dumps(result, indent=2))

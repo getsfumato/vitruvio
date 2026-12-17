@@ -1,0 +1,28 @@
+{
+  "sources": [
+    {
+      "file": "object0.pdf",
+      "digest": "sha256:9f5e21400b9ba815b0a5fdaf1322f1dc83f9103a845f4c9e23e20580baadf77c",
+      "rendition": "object0.jsonl",
+      "rendition_digest": "sha256:342eb7e4183a4ccaf77cce93baf67b0bf0b3e89cac1243a7ee7d07ab325683bd",
+      "queries": [
+        {
+          "query": "object0",
+          "page": 1
+        }
+      ]
+    },
+    {
+      "file": "object1.pdf",
+      "digest": "sha256:ece6b646389e23ef8fc4e00e5bbf8468ff576a68e51f6ee1036042c8646c61ac",
+      "rendition": "object1.jsonl",
+      "rendition_digest": "sha256:61a110cb54ae11c8b36b7dd94d4c2a7d8f0d44f35fd439eca4c803599cccde1d",
+      "queries": [
+        {
+          "query": "object1",
+          "page": 1
+        }
+      ]
+    }
+  ]
+}

@@ -368,6 +368,7 @@ reports an exact recovery command if the commit succeeds but signing fails. `?` 
 | `completion SHELL` | a static completion script. Never calls back into vitruvio |
 | `bench` | recall and latency gates. `--tier`, `--queries`, `--gate`. Needs the `[bench]` extra |
 | `bench corpus` | generate a synthetic corpus |
+| `bench media --dataset FILE` | evaluate an external media manifest with the passage runtime |
 
 ## The exit codes decide whether to retry
 
