@@ -159,7 +159,7 @@ class TestTheWindowBoundsTheWork:
     def test_a_window_before_zero_is_a_usage_error(self, long_history: BrainService, window: dict[str, int]) -> None:
         """A negative bound would slice from the wrong end and return rows nobody asked for, quietly."""
         with pytest.raises(UsageError):
-            long_history.history(**window)
+            long_history.history(limit=window.get("limit"), offset=window.get("offset", 0))
 
 
 class TestRetainedRowsOutsideTheCommitWindow:
