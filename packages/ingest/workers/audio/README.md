@@ -1,5 +1,7 @@
 # Local audio extraction
 
+See the [CLI audio setup](../../../../docs/brain/ingest.mdx#local-audio-transcription) to enable automatic transcription in `vitruvio ingest`. The steps below run the standalone worker.
+
 Use a multilingual model for automatic language detection or pass --language with a supported model code. The final JSON record includes the segment count and checksum.
 Run the boundary checks from the repository root with `python -m packages.ingest.workers.audio.test_audio_windows`. Build and run from this directory. The model must be a local CTranslate2 directory containing real files. Copy symlinked snapshot files with dereferencing into a dedicated model directory before mounting. Only that directory is mounted read-only.
 
