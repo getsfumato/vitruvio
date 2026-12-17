@@ -538,3 +538,77 @@ class TestErrorMapping:
         codes = list(known_codes())
         assert len(codes) == len(set(codes))
         assert "POLICY_REFUSED" in codes
+
+
+def test_staged_registration_identity(service: BrainService, source_file: Path) -> None:
+    """A staging directory must never affect deduplication or provenance."""
+    from vitruvio.ingest.staging import stage_path
+
+    with stage_path(source_file, origin="upload://original") as staged:
+        result = service.register(staged)
+    original = service.register(Evidence.from_path(source_file, origin="upload://original"))
+    assert result["block_id"] == original["block_id"]
+    assert original["duplicate"] is True
+
+
+def test_staged_large_file(service: BrainService, tmp_path: Path) -> None:
+    """Exercise the incremental path once the SDK exposes it and guard the legacy limit."""
+    from boltzmann.brain import Brain
+
+    from vitruvio.ingest.staging import MIB, stage_path
+    from vitruvio.kernel import EvidenceRefusedError
+
+    path = tmp_path / "synthetic.bin"
+    with path.open("wb") as output:
+        output.truncate(17 * MIB)
+    with stage_path(path) as staged:
+        if hasattr(Brain, "register_stream"):
+            assert service.register(staged)["duplicate"] is False
+        else:
+            with pytest.raises(EvidenceRefusedError, match="register_stream"):
+                service.register(staged)
+
+
+@pytest.mark.parametrize("change", ["same-size", "shorter", "symlink"])
+def test_changed_snapshot_never_commits(service: BrainService, tmp_path: Path, change: str) -> None:
+    from vitruvio.ingest.staging import MIB, stage_path
+    from vitruvio.kernel import EvidenceRefusedError
+
+    original = tmp_path / "source.bin"
+    original.write_bytes(b"a" * (MIB + 1))
+    before = service.verify()["block_count"]
+    with stage_path(original) as staged:
+        if change == "symlink":
+            staged.path.unlink()
+            staged.path.symlink_to(original)
+        else:
+            staged.path.chmod(0o600)
+            with staged.path.open("r+b") as output:
+                if change == "same-size":
+                    output.seek(MIB)
+                    output.write(b"b")
+                else:
+                    output.truncate(MIB)
+        with pytest.raises(EvidenceRefusedError, match="staged evidence"):
+            service.register(staged)
+    assert service.verify()["block_count"] == before
+
+
+@pytest.mark.parametrize("size", [40, 200])
+def test_large_pdf_preserves_original_without_in_memory_normalization(
+    service: BrainService, tmp_path: Path, size: int
+) -> None:
+    from boltzmann.brain import Brain
+
+    from vitruvio.ingest.staging import MIB, stage_path
+
+    if not hasattr(Brain, "register_stream"):
+        pytest.skip("requires streaming SDK from #148")
+    path = tmp_path / "large.pdf"
+    with path.open("wb") as output:
+        output.write(b"%PDF-1.7")
+        output.truncate(size * MIB)
+    with stage_path(path) as staged:
+        result = service.register(staged)
+        assert result["pipeline"] is None
+        assert service.resolve(result["block_id"])["payload"]["blob"] == "sha256:" + staged.sha256
