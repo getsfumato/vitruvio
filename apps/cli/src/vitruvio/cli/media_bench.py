@@ -75,8 +75,6 @@ def checked(root, name, digest):
 
 
 def evaluate(dataset, brain):
-    from vitruvio.runtime.media import commit_rendition
-
     root = dataset.resolve().parent
     data = json.loads(dataset.read_text(encoding="utf-8"))
     config = brain.parent / "vitruvio.toml"
@@ -95,7 +93,7 @@ def evaluate(dataset, brain):
             Evidence.from_path(original, origin="synthetic://" + entry["file"], normalize_with="none")
         )["block_id"]
         with output.open("rb") as stream:
-            commit_rendition(service, source, stream, occurred_at=entry.get("occurred_at"), reviewed=True)
+            service.commit_rendition(source, stream, occurred_at=entry.get("occurred_at"), reviewed=True)
         if "reference" in entry:
             with output.open(encoding="utf8") as lines:
                 observed = " ".join(json.loads(line).get("text", "") for line in lines).strip()
