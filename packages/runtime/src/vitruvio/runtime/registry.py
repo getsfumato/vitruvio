@@ -547,7 +547,7 @@ def _configure_transfers(client: Any) -> None:
         client.upload_chunk_size = 4 * 1024 * 1024
     auth = getattr(getattr(client, "registry", None), "auth", None)
     authenticate = getattr(auth, "authenticate_request", None)
-    if not callable(authenticate) or not hasattr(auth, "session"):
+    if auth is None or not callable(authenticate) or not hasattr(auth, "session"):
         return
     auth.session = _TokenTransport(auth.session)
 
