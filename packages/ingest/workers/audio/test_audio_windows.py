@@ -43,3 +43,14 @@ def test_window_boundaries() -> None:
 
 if __name__ == "__main__":
     test_window_boundaries()
+
+
+def test_backend_segment_boundaries_survive_a_single_window() -> None:
+    class Segmented:
+        def words(self, pcm: bytes) -> Iterator[Word]:
+            assert pcm
+            yield Word(0, 0.4, "A", 0.98, 1)
+            yield Word(0.5, 1, "B", 0.99, 2)
+
+    rows = list(transcribe(BytesIO(bytes(SECOND)), Segmented(), 1, 1))
+    assert [row["text"] for row in rows] == ["A", "B"]

@@ -12,9 +12,10 @@ import subprocess
 import sys
 import tempfile
 import unicodedata
-from importlib.metadata import version
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
+from importlib.metadata import version
+from itertools import groupby
 from pathlib import Path
 from typing import IO, Protocol
 
@@ -32,6 +33,7 @@ class Word:
     end: float
     text: str
     confidence: float
+    segment: int = 0
 
 
 class AsrBackend(Protocol):
@@ -65,7 +67,7 @@ class Whisper:
         self.probability = info.language_probability
         for segment in segments:
             for word in segment.words or []:
-                yield Word(word.start, word.end, word.word.strip(), word.probability)
+                yield Word(word.start, word.end, word.word.strip(), word.probability, segment.id)
 
 
 def windows(stream: IO[bytes], limit: float) -> Iterator[tuple[bytes, float, float, float]]:
@@ -117,15 +119,16 @@ def transcribe(stream: IO[bytes], model: AsrBackend, duration: float, limit: flo
                 start = max(start, previous.end)
             if end <= start:
                 continue
-            previous = Word(round(start, 3), round(end, 3), word.text, word.confidence)
+            previous = Word(round(start, 3), round(end, 3), word.text, word.confidence, word.segment)
             accepted.append(previous)
-        if accepted:
+        for _, group in groupby(accepted, key=lambda w: w.segment):
+            chunk = list(group)
             yield {
-                "locator": f"t={accepted[0].start},{accepted[-1].end}",
-                "start": accepted[0].start,
-                "end": accepted[-1].end,
-                "text": " ".join(w.text for w in accepted),
-                "words": [asdict(w) for w in accepted],
+                "locator": f"t={chunk[0].start},{chunk[-1].end}",
+                "start": chunk[0].start,
+                "end": chunk[-1].end,
+                "text": " ".join(w.text for w in chunk),
+                "words": [asdict(w) for w in chunk],
                 "language": getattr(model, "detected", None),
                 "language_probability": getattr(model, "probability", None),
             }
@@ -152,7 +155,7 @@ def reference_wer(model: AsrBackend, directory: Path) -> float:
     return previous[-1] / len(expected)
 
 
-def main() -> None:
+def arguments() -> argparse.Namespace:
     """Probe input before loading models and check duration again on decoded samples."""
     parser = argparse.ArgumentParser()
     parser.add_argument("model")
@@ -164,6 +167,12 @@ def main() -> None:
     args = parser.parse_args()
     if args.max_wer is not None and not 0 <= args.max_wer <= 1:
         parser.error("invalid WER threshold")
+    return args
+
+
+def main() -> None:
+    """Publish a completion record only after the decoder has exited successfully."""
+    args = arguments()
     digest = hashlib.sha256()
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "input"
