@@ -85,6 +85,7 @@ jobs:
       - run: uv sync --all-packages
       # No optional extras: the default configuration must be fully testable without torch.
       - run: uv run pytest -m "not slow" -n auto
+      - run: uv run --no-project --with pytest --with reportlab --with pillow==11.3.0 --with pypdfium2==4.30.0 python -m pytest -c /dev/null --noconftest packages/ingest/workers/pdf/test_pdf.py
 
   bench:
     name: bench (recall and latency gates)

@@ -41,7 +41,7 @@ vitruvio query search "..." --json                     # also accepted, but --br
 | `--config FILE` | use this `vitruvio.toml` verbatim, instead of discovering one |
 | `--actor ID` | who to attribute writes to. Once `vitruvio.toml` declares `[actor] id` (or a brain its own `[brains.<name>.actor]`), only that id is accepted (`ACTOR_OVERRIDE_REFUSED`, exit 3); `brain init`, `project init` and `brain migrate` may name any, and on `project add` an id other than the project's declares that brain's own actor |
 | `--actor-kind` | `human`, `agent`, `service`, `pipeline`. **Set `agent` when a model drives** |
-| `--assisted-by ID` | record only these of the brain's declared collaborators for this invocation; repeatable. An undeclared id is refused (`COLLABORATOR_NOT_DECLARED`, exit 3). With no flag every declared party is recorded, except on `ingest run` and `task commit`, which refuse to run until it is stated (`COLLABORATOR_REQUIRED`); `--empty-assisted-by` records none. On `brain init` and `project add` it *writes* the declaration |
+| `--assisted-by ID` | record only these of the brain's declared collaborators for this invocation; repeatable. An undeclared id is refused (`COLLABORATOR_NOT_DECLARED`, exit 3). With no flag every declared party is recorded, except on `ingest run`, `ingest passages` and `task commit`, which refuse to run until it is stated (`COLLABORATOR_REQUIRED`); `--empty-assisted-by` records none. On `brain init` and `project add` it *writes* the declaration |
 | `--quiet` / `-q` | suppress notes on stderr |
 | `--no-color` | plain output |
 | `-v`, `-vv` | more detail on stderr |
@@ -128,6 +128,7 @@ policy controls permitted removals, and registry credentials control who can pub
 ### `ingest` — the same loop in one call
 | command | for |
 |---|---|
+| `ingest passages SOURCE FILE` | commit offline worker JSONL for a registered original. Supply --occurred-at for audio and confirm flagged PDF pages with --reviewed after checking them |
 | `ingest run FILE` | register, propose, validate, commit. `--dry-run` **first**, always |
 | `ingest pipelines` | normalization pipelines, and which are unavailable behind an extra |
 

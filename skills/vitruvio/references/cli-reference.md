@@ -162,13 +162,17 @@ Validate and commit a candidate set.
 
 Run a source through registration, proposal, validation and commit.
 
-### `vitruvio ingest run` `path` `--media-type` `--proposer` `--allowed` `--normalize-with` `--subject` `--origin` `--dry-run`
+### `vitruvio ingest run` `path` `--media-type` `--proposer` `--allowed` `--normalize-with` `--subject` `--origin` `--occurred-at` `--dry-run`
 
 Register a source, propose knowledge from it, validate and commit.
 
 ### `vitruvio ingest pipelines`
 
 List the normalization pipelines this build can run.
+
+### `vitruvio ingest passages` `source` `path` `--occurred-at` `--reviewed` `--batch`
+
+Commit an offline PDF or audio rendition against its registered original.
 
 ## `vitruvio index`
 

@@ -42,6 +42,7 @@ def run(
     normalize_with: Annotated[str | None, Parameter(name=["--normalize-with"])] = None,
     subject: str | None = None,
     origin: str | None = None,
+    occurred_at: str | None = None,
     dry_run: Annotated[bool, Parameter(name=["--dry-run"])] = False,
 ) -> ExitCode:
     """Register a source, propose knowledge from it, validate and commit.
@@ -72,6 +73,8 @@ def run(
         this document rather than everything.
     origin
         Where the source came from. Defaults to the path.
+    occurred_at
+        Recording start with timezone for automatic audio passage indexing. Without this, keep a transcript.
     dry_run
         Propose and validate, commit nothing. Run this first against any new kind of document.
     """
@@ -79,6 +82,22 @@ def run(
 
     console = current().console
     service = current().service()
+    from vitruvio.ingest.media import media_type_for
+    from vitruvio.kernel import UsageError
+
+    if media_type_for(path, media_type).startswith("audio/"):
+        from vitruvio.cli.audio import ingest_audio
+
+        if (
+            proposer != "structure"
+            or allowed is not None
+            or subject is not None
+            or normalize_with not in (None, "none")
+        ):
+            raise UsageError("audio ingestion does not use text proposal or normalization options")
+        return ingest_audio(service, path, media_type, origin, occurred_at=occurred_at, dry_run=dry_run)
+    if occurred_at is not None:
+        raise UsageError("--occurred-at requires audio")
     # `_read` rather than a bare `read_bytes`: `ingest run` used to skip even the missing-file check, so a typo
     # surfaced as an OSError from inside the write transaction rather than as a usage error before it.
     evidence = _read(service, path, media_type, origin=origin, normalize_with=normalize_with)
@@ -145,3 +164,30 @@ def pipelines() -> ExitCode:
     if missing:
         console.warn(f"unavailable here: {', '.join(missing)} -- install the [vision] extra")
     return console.emit("ingest.pipelines", result, view=table)
+
+
+@app.command(name="passages")
+def passages(
+    source: str, path: Path, *, occurred_at: str | None = None, reviewed: bool = False, batch: int = 8
+) -> ExitCode:
+    """Commit an offline PDF or audio rendition against its registered original.
+
+    Parameters
+    ----------
+    source
+        Canonical block ID from source register.
+    path
+        Worker JSONL with the original SHA-256.
+    occurred_at
+        Audio recording start in ISO 8601 with timezone.
+    reviewed
+        Confirm review of flagged PDF pages.
+    batch
+        Maximum passages committed per batch.
+    """
+    from vitruvio.ingest.evidence import contain
+
+    service = current().service()
+    with contain(path, max_bytes=256 * 1024 * 1024).open("rb") as stream:
+        result = service.commit_rendition(source, stream, occurred_at=occurred_at, reviewed=reviewed, batch=batch)
+    return current().console.emit("ingest.passages", result, view=render.fields(list(result.items())))

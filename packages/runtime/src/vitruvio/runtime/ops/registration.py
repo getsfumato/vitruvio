@@ -9,17 +9,20 @@ or a stream is not this layer's business. See ADR-0021.
 
 from __future__ import annotations
 
-from typing import Any
+from typing import Any, TypeVar
 
 from vitruvio.ingest.evidence import Evidence
-from vitruvio.kernel import ResolvedConfig
+from vitruvio.ingest.staging import MIB, MediaLimits, StagedEvidence
+from vitruvio.kernel import EvidenceRefusedError, ResolvedConfig
 from vitruvio.runtime import wire
 from vitruvio.runtime.coerce import pipeline as coerce_pipeline
 from vitruvio.runtime.mapping import translated
 from vitruvio.runtime.session import BrainSession
 
+_Input = TypeVar("_Input", Evidence, StagedEvidence)
 
-def requested(evidence: Evidence, config: ResolvedConfig) -> tuple[Evidence, Any]:
+
+def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any]:
     """
     Bound the evidence and turn it into a registration request.
 
@@ -37,14 +40,21 @@ def requested(evidence: Evidence, config: ResolvedConfig) -> tuple[Evidence, Any
     """
     from boltzmann.ingest.register import RegistrationRequest
 
-    bounded = evidence.bounded(config.project.ingest.max_bytes)
+    policy = config.project.ingest
+    bound = MediaLimits.configured(policy).ceiling(evidence.media_type, policy.max_bytes)
+    bounded = evidence.bounded(bound)
+    pipeline = coerce_pipeline(bounded.normalize_with, bounded.media_type)
+    if isinstance(bounded, StagedEvidence) and bounded.size > 16 * MIB and pipeline:
+        if bounded.normalize_with is not None:
+            raise EvidenceRefusedError("explicit normalization exceeds 16 MiB; register the original with none")
+        pipeline = None
     return bounded, RegistrationRequest(
         media_type=bounded.media_type,
         actor=config.actor(),
         origin=bounded.origin,
         license=bounded.license,
         retention_policy=bounded.retention_policy,
-        normalize_with=coerce_pipeline(bounded.normalize_with, bounded.media_type),
+        normalize_with=pipeline,
     )
 
 
@@ -63,7 +73,7 @@ class RegistrationOps:
         """The resolved configuration, read through the session that owns it."""
         return self.session.config
 
-    def register(self, evidence: Evidence) -> dict[str, Any]:
+    def register(self, evidence: Evidence | StagedEvidence) -> dict[str, Any]:
         """
         Register evidence as canonical.
 
@@ -80,9 +90,23 @@ class RegistrationOps:
             dict[str, Any]: The block's identity, whether it was a duplicate, the new version, and the pipeline that
             ran -- ``None`` when no view was produced.
         """
-        bounded, request = requested(evidence, self.config)
-        with self.session.write() as brain, translated():
-            registered = brain.register(bounded.data, request)
+        if isinstance(evidence, StagedEvidence):
+            snapshot, request = requested(evidence, self.config)
+            with self.session.write() as brain, translated(), snapshot.open_verified() as source:
+                register_stream = getattr(brain, "register_stream", None)
+                if register_stream is not None:
+                    registered = register_stream(source, request, max_bytes=snapshot.size)
+                elif snapshot.size <= 16 * MIB:
+                    data = source.read(snapshot.size + 1)
+                    if len(data) != snapshot.size:
+                        raise EvidenceRefusedError("staged evidence size changed")
+                    registered = brain.register(data, request)
+                else:
+                    raise EvidenceRefusedError("large evidence requires an SDK with register_stream")
+        else:
+            bounded, request = requested(evidence, self.config)
+            with self.session.write() as brain, translated():
+                registered = brain.register(bounded.data, request)
         return {**wire.registration(registered), "pipeline": request.normalize_with}
 
     def replace(self, evidence: Evidence, *, supersedes: str) -> dict[str, Any]:

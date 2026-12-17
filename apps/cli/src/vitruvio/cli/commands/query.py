@@ -98,6 +98,10 @@ def search(
     )
     if result["truncated"]:
         console.warn("the result is truncated: candidates were dropped, so there may be more")
+    if "plan" in result:
+        for issue in result["plan"]["degradations"]:
+            if issue["kind"] == "embedding_fallback":
+                console.warn(issue["detail"])
     return console.emit("query.search", result, view=render.bundle(result, content=content))
 
 

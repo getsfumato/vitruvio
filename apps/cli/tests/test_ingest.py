@@ -338,3 +338,26 @@ class TestTaskLifecycle:
         assert code == ExitCode.OK
         assert payload["data"]["operation"] == "rederive"
         assert any(derived in item for item in payload["data"]["requirements"])
+
+
+def test_passage_command(capsys: pytest.CaptureFixture[str], brain: Path, tmp_path: Path) -> None:
+    import hashlib
+
+    source = tmp_path / "fixture.pdf"
+    source.write_bytes(b"%PDF-fixture")
+    args = ("--brain", str(brain), "--empty-assisted-by")
+    code, result = envelope(capsys, *args, "source", "register", str(source), "--normalize-with", "none")
+    assert code == ExitCode.OK
+    block = result["data"]["block_id"]
+    path = tmp_path / "pages.jsonl"
+    page = {
+        "source_blob": "sha256:" + hashlib.sha256(source.read_bytes()).hexdigest(),
+        "locator": "page=1",
+        "pages": 1,
+        "review": True,
+        "text": "index-001 \u03a9 \u2603",
+    }
+    path.write_text(json.dumps(page))
+    code, result = envelope(capsys, *args, "ingest", "passages", block, str(path), "--reviewed")
+    assert code == ExitCode.OK
+    assert result["data"]["committed"] == 1

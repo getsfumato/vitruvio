@@ -410,6 +410,19 @@ class RegistrySpec(BaseModel):
         return value
 
 
+class AudioSpec(BaseModel):
+    """Opt-in local recognition. Model paths belong to the host, never to a project."""
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = Field(default=False, strict=True)
+    backend: Literal["whisper"] = "whisper"
+    model: str = Field(default="base", pattern=r"^[a-zA-Z0-9][a-zA-Z0-9_.-]*$")
+    language: str = Field(default="auto", pattern=r"^(auto|[a-z]{2,3})$")
+    device: Literal["cpu"] = "cpu"
+    max_seconds: int = Field(default=14400, ge=1, le=14400)
+
+
 class IngestSpec(BaseModel):
     """
     Defaults for the ingestion path.
@@ -433,6 +446,10 @@ class IngestSpec(BaseModel):
     proposer: str = "file"
     allowed_memory_types: list[MemoryType] | None = None
     max_bytes: int | None = Field(default=None, ge=1)
+    pdf_max_bytes: int = Field(default=200 << 20, ge=1)
+    audio: AudioSpec = Field(default_factory=AudioSpec)
+    audio_max_bytes: int = Field(default=500 << 20, ge=1)
+    image_max_bytes: int = Field(default=50 << 20, ge=1)
 
 
 SOURCE_NAME = re.compile(r"^[a-z0-9]+(?:[-_][a-z0-9]+)*$")
