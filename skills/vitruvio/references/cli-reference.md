@@ -170,6 +170,10 @@ Register a source, propose knowledge from it, validate and commit.
 
 List the normalization pipelines this build can run.
 
+### `vitruvio ingest passages` `source` `path` `--occurred-at` `--reviewed` `--batch`
+
+Commit an offline PDF or audio rendition against its registered original.
+
 ## `vitruvio index`
 
 Build and inspect the derived indices.

@@ -11,7 +11,7 @@ from __future__ import annotations
 
 from collections.abc import Iterable
 from datetime import date
-from typing import cast
+from typing import Any, cast
 
 from boltzmann.query.request import Query, RetrievalMode
 
@@ -167,6 +167,7 @@ class RetrievalOps:
         limit: int = 10,
         expand_depth: int = 0,
         diagnostics: bool = False,
+        include_media: bool = False,
     ) -> SearchResult:
         """
         Retrieve evidence.
@@ -188,6 +189,7 @@ class RetrievalOps:
             mode (str | None): A retrieval hint. It restricts the plans considered; it does not choose one.
             limit (int): How many matches to return.
             expand_depth (int): How far to expand along graph edges.
+            include_media (bool): Resolve original media references for returned matches.
             diagnostics (bool): Include query-scoped visual data for a human interface. Ordinary API calls leave it
                 off because projecting embeddings has a cost and is not part of an Evidence Bundle.
 
@@ -234,6 +236,47 @@ class RetrievalOps:
                     cast(DegradationResult, item.model_dump(mode="json")) for item in explanation.degradations
                 ],
             }
+            from vitruvio.indices import VectorIndex
+
+            declared = self.config.project.text_embedder
+            plan["declared_embedding"] = (
+                f"{declared.provider}/{declared.model_id or declared.model}@{declared.revision or 'unpinned'}"
+            )
+            used = [
+                index
+                for scope, indices in brain.indices.items()
+                if "vector" in plan["indices_consulted"].get(str(scope), [])
+                for index in indices
+                if isinstance(index, VectorIndex) and index.population
+            ]
+            plan["used_embeddings"] = sorted({index.expected_model_tag for index in used})
+            stored_tags = (
+                {
+                    ref.embedding_model
+                    for ref in brain.snapshot().modules.values()
+                    if ref.embedding_model and ref.index_digest
+                }
+                if mode == "semantic"
+                else set()
+            )
+            hashing = any(index.embedder.tag.is_fallback for index in used)
+            missing = mode == "semantic" and not used
+            changed = stored_tags and not stored_tags.issubset(plan["used_embeddings"])
+            if missing or changed or (hashing and (not declared.is_fallback or mode == "semantic")):
+                plan["degradations"].append(
+                    {
+                        "kind": "embedding_fallback",
+                        "detail": (
+                            "Semantic search used no vector index."
+                            if missing
+                            else "Local hashing was used for this query."
+                            if hashing
+                            else "The query model differs from the stored embedding model."
+                        ),
+                        "recall_before": None,
+                        "recall_after": None,
+                    }
+                )
             payload["plan"] = plan
             if diagnostics:
                 from vitruvio.runtime.query_diagnostics import query_diagnostics
@@ -247,7 +290,12 @@ class RetrievalOps:
                     if "graph" not in kinds:
                         kinds.append("graph")
                         kinds.sort()
-        return payload
+        if not include_media:
+            return payload
+        from vitruvio.runtime.media_results import with_media
+        from vitruvio.runtime.ops.inspection import InspectionOps
+
+        return cast(SearchResult, with_media(InspectionOps(self.session), cast(dict[str, Any], payload)))
 
     def explain(
         self,

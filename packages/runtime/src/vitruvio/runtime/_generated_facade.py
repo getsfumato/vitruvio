@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.ingest.staging import StagedEvidence
@@ -395,6 +395,14 @@ class GeneratedFacade:
 
         See :meth:`vitruvio.runtime.ops.tasks.TaskOps.commit_candidates`."""
         return self.task_ops.commit_candidates(candidates, task)
+
+    def commit_rendition(
+        self, source: str, stream: BinaryIO, *, occurred_at: str | None = None, reviewed: bool = False, batch: int = 8
+    ) -> dict[str, Any]:
+        """Validate an entire rendition before committing evidence-linked passages in batches.
+
+        See :meth:`vitruvio.runtime.ops.tasks.TaskOps.commit_rendition`."""
+        return self.task_ops.commit_rendition(source, stream, occurred_at=occurred_at, reviewed=reviewed, batch=batch)
 
     def ingest_run(
         self,
@@ -1198,6 +1206,7 @@ class GeneratedFacade:
         limit: int = 10,
         expand_depth: int = 0,
         diagnostics: bool = False,
+        include_media: bool = False,
     ) -> SearchResult:
         """Retrieve evidence.
 
@@ -1216,6 +1225,7 @@ class GeneratedFacade:
             limit=limit,
             expand_depth=expand_depth,
             diagnostics=diagnostics,
+            include_media=include_media,
         )
 
     def explain(

@@ -271,7 +271,7 @@ class TestTheCatalogueIsComplete:
         than a default somebody inherited."""
         heavy = sorted(operation.name for _, operation in operations() if operation.heavy)
 
-        assert heavy == ["bench", "index_build", "ingest_run", "migrate", "test_embedder"]
+        assert heavy == ["bench", "commit_rendition", "index_build", "ingest_run", "migrate", "test_embedder"]
 
     def test_cost_follows_the_facts_rather_than_being_declared_beside_them(self) -> None:
         costs = {operation.name: operation.cost for _, operation in operations()}
