@@ -923,3 +923,21 @@ def test_upload_resume_requires_explicit_host_and_identity(monkeypatch: pytest.M
     client.upload_journal = None
     assert registry._enable_resume(client, ref, publisher, insecure=True) is None
     assert client.upload_journal is None
+
+
+def test_token_transport_retries_only_transient_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from oras.auth import AuthenticationException
+    from requests.exceptions import Timeout
+
+    from vitruvio.runtime.registry import _TokenTransport
+
+    monkeypatch.setattr("time.sleep", lambda delay: None)
+    session = Mock()
+    transport = _TokenTransport(session)
+    session.request.side_effect = [Timeout(), Mock(status_code=503), Mock(status_code=200), Mock(status_code=403)]
+    assert transport.get("https://example.org/token").status_code == 200
+    with pytest.raises(AuthenticationException, match="refused"):
+        transport.get("https://example.org/token")
+    assert session.request.call_count == 4

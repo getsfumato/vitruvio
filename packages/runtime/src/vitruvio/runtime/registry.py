@@ -509,12 +509,47 @@ def isolate_docker_config(client: Any) -> str | None:
     return None
 
 
+class _TokenTransport:
+    """Retry only the token exchange, never the challenged upload."""
+
+    def __init__(self, session: Any) -> None:
+        self.session = session
+
+    def get(self, url: str, **kwargs: Any) -> Any:
+        return self.request("GET", url, **kwargs)
+
+    def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        import time
+
+        from oras.auth import AuthenticationException
+        from requests.exceptions import ConnectionError, Timeout
+
+        kwargs.setdefault("timeout", 15)
+        for attempt in range(3):
+            try:
+                response = self.session.request(method, url, **kwargs)
+            except (ConnectionError, Timeout):
+                pass
+            else:
+                if response.status_code < 500:
+                    if response.status_code in (401, 403):
+                        raise AuthenticationException("registry authentication renewal refused")
+                    return response
+                response.close()
+            if attempt < 2:
+                time.sleep(0.25 * (2**attempt))
+        raise AuthenticationException("registry authentication service unavailable")
+
+
 def _configure_transfers(client: Any) -> None:
     """Bound uploads on SDK 0.11+ and refresh a rejected bearer once per ORAS request."""
     if hasattr(client, "upload_chunk_size"):
         client.upload_chunk_size = 4 * 1024 * 1024
-    auth = client.registry.auth
-    authenticate = auth.authenticate_request
+    auth = getattr(getattr(client, "registry", None), "auth", None)
+    authenticate = getattr(auth, "authenticate_request", None)
+    if not callable(authenticate) or not hasattr(auth, "session"):
+        return
+    auth.session = _TokenTransport(auth.session)
 
     def on_challenge(original: Any, headers: dict[str, str], refresh: bool = False) -> Any:
         # ORAS otherwise retries a 401 with the cached token. Its PATCH payload is
@@ -523,6 +558,9 @@ def _configure_transfers(client: Any) -> None:
         if original.status_code == 401 and challenge.lower().startswith("bearer "):
             from oras.auth import AuthenticationException
 
+            for key in list(headers):
+                if key.lower() == "authorization":
+                    del headers[key]
             updated, changed = authenticate(original, headers, refresh=True)
             if not changed:
                 # ValueError would trigger ORAS transport retries, including the rejected payload.

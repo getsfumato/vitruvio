@@ -67,21 +67,6 @@ vitruvio dist pull demo/brain --tag v1 --local ./registry
 Same code path, no credentials, no rate limits. The right thing to test a round trip against before pointing anything
 at a real host.
 
-## Resuming large uploads
-
-For an authenticated Distribution registry with UUID upload sessions, set
-`VITRUVIO_RESUME_REGISTRY` to its exact host and port (for example, `localhost:5050`).
-Repeat the same push after an interruption. The client queries the registry for the accepted
-offset before resuming a blob. An expired session restarts that blob. This requires a
-pyboltzmann release with UploadJournal support. Older SDKs report a warning and restart
-incomplete blobs.
-
-The client stores the session UUID and confirmed byte count under the Vitruvio state
-directory, separate for HTTP and HTTPS. The registry account, repository and digest
-determine the checkpoint. Use a distinct registry username per account. Anonymous
-requests, delegated bearer clients and other registries skip these checkpoints.
-Unset the variable to use the standard upload path.
-
 ## Credentials, and one thing that will surprise you
 
 **A prior `docker login` does not authenticate vitruvio.** This is deliberate. The ORAS client re-reads
