@@ -225,11 +225,11 @@ def test_the_counts_in_the_skill_are_the_real_ones() -> None:
     leaves = [command for command in commands if not any(other.startswith(f"{command} ") for other in commands)]
     groups = {command.split()[0] for command in commands if " " in command}
 
-    words = {20: "Twenty", 125: "one hundred and twenty-five"}
+    words = {20: "Twenty", 126: "one hundred and twenty-six"}
     assert words[20] in text or str(len(groups)) in text, f"there are {len(groups)} groups"
-    assert words[125] in text, f"the skill does not state the command count; there are {len(leaves)}"
+    assert words[126] in text, f"the skill does not state the command count; there are {len(leaves)}"
     assert len(groups) == 20, f"the skill says twenty groups; there are now {len(groups)}"
-    assert len(leaves) == 125, f"the skill says one hundred and twenty-five commands; there are now {len(leaves)}"
+    assert len(leaves) == 126, f"the skill says one hundred and twenty-six commands; there are now {len(leaves)}"
 
 
 EVIDENCE_BUNDLE = ROOT / "skills" / "vitruvio" / "references" / "evidence-bundle.md"

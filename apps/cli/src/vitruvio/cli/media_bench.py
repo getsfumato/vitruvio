@@ -86,7 +86,7 @@ def evaluate(dataset, brain):
     )
     service = BrainService(cfg)
     service.init()
-    gold = []
+    gold: list[dict] = []
     errors = {"wer": [0, 0], "cer": [0, 0]}
     for entry in data["sources"]:
         original = checked(root, entry["file"], entry["digest"])
