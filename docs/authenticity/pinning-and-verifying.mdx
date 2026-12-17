@@ -42,6 +42,10 @@ keys. It does not infer that a machine key belongs to a person.
 
 For a chronological audit, `vitruvio history` (also available as `vitruvio brain history`) lists every reachable
 snapshot, including histories joined by reconciliation, with its actors, integrity result and authenticity state.
-`--graph` preserves the DAG view while adding actor and authorization columns. A block's row in `vitruvio browse`
-goes one step deeper: its authorship tab connects that block's creation provenance to the historical snapshot and
-signature subjects that can—or cannot—verify the asserted actor.
+`--graph` preserves the DAG view while adding actor and authorization columns. Auditing a snapshot means
+authenticating it and re-verifying the brain as it stood there, so on a long history ask for a window:
+In the human view, `--limit 20` audits only the twenty newest rows, and `--offset 20 --limit 20` the twenty after
+them. A zero limit audits no rows. Paging follows the current HEAD. Restart if the first ancestry digest changes. JSON also audits the retained window, which can differ after rollback. With `--json`, `total` says how many rows there are to page through, whatever the window. A block's row in
+`vitruvio browse` goes one step deeper: its authorship tab connects that block's creation provenance to the
+historical snapshot and signature subjects that
+can—or cannot—verify the asserted actor.

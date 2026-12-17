@@ -84,7 +84,7 @@ better than passing flags every time.
 | `brain list` | this project's brains, then every layout this machine has seen |
 | `brain verify` | every block against every module root |
 | `brain info` | per-module shape: roots, counts, registered indices |
-| `brain history` | every reachable snapshot, HEAD first, with actors, integrity and authenticity (`history` is a top-level alias) |
+| `brain history` | every reachable snapshot, HEAD first, with actors, integrity and authenticity (`history` is a top-level alias). Each row is a full audit: on a long history page with `--limit N --offset M`, which audits only the rows shown |
 | `brain migrate --to PATH` | temporary one-way recreation of a legacy brain. Dry-run first; destination must not exist |
 
 Before running `brain init` or creating a migration destination, ask the user to choose **governed** or

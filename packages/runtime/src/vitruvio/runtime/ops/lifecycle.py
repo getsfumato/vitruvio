@@ -221,19 +221,40 @@ class LifecycleOps:
                 "block_count": snapshot.block_count,
             }
 
-    def history(self, *, limit: int | None = None) -> dict[str, Any]:
+    def history(self, *, limit: int | None = None, offset: int = 0, include_snapshots: bool = True) -> dict[str, Any]:
         """
-        The retained SDK history and the complete reachable audit log.
+        The retained SDK history and the reachable audit log, audited one window at a time.
+
+        Ordering the snapshots is cheap and auditing one is not: a row is an authentication against the trust root
+        in force at its position plus a Merkle check of the brain as it stood there. So the order is settled over
+        every snapshot first and only the rows this call returns are audited, which is what makes ``limit`` a bound
+        on the work and not only on the answer. ``total``, ``retained``, ``ancestry`` and ``reachable`` always
+        describe the whole history, so a caller paging through it knows what it has not asked for yet.
 
         Args:
-            limit (int | None): How many to return.
+            limit (int | None): How many rows to return. ``None`` returns every row from ``offset`` on.
+            offset (int): How many rows to skip, counted in the order returned.
+            include_snapshots (bool): Audit the retained window too. Otherwise return an empty snapshots array.
 
         Returns:
-            dict[str, Any]: ``snapshots`` preserves the SDK's retained order for compatibility; ``commits`` is
-            the audit view, including reachable merge parents and unreadable snapshot documents, HEAD first.
+            dict[str, Any]: ``commits`` is the audit view -- reachable merge parents and discarded retained
+            snapshots included, HEAD first, unreadable snapshot documents last. ``snapshots`` is the same window
+            over the SDK's retained order, kept for compatibility. The two orders can disagree, after a rollback
+            for one, so a retained snapshot is audited for ``snapshots`` even when ``commits`` leaves it outside
+            the window; a snapshot in both is audited once. ``total`` counts every row ``commits`` can page over,
+            as ``retained`` does for ``snapshots``: neither depends on the window, and ``total`` is not derivable
+            from ``reachable``, because a retained snapshot a rollback left behind is a row without being reachable.
+
+        Raises:
+            UsageError: The window starts before zero, or holds fewer than zero rows.
         """
+        if offset < 0 or (limit is not None and limit < 0):
+            raise UsageError("a history window cannot start before zero or hold fewer than zero rows")
+        end = offset + limit if limit is not None else None
         brain = self.session.brain(Capability.INSPECT)
         with translated():
+            from boltzmann.module.snapshot import Snapshot
+
             from vitruvio.runtime.authorship import AuthorshipAudit
 
             audit = AuthorshipAudit(brain, policy=self.config.project.authenticity.build())
@@ -249,9 +270,14 @@ class LifecycleOps:
             # history is genuinely in here without appearing on the chain. Reported rather than derived, because
             # being *a* parent of something retained does not put a snapshot on either.
             chain = [str(digest) for digest in brain.ancestry()]
+            on_chain = frozenset(chain)
             reachable = sorted(str(digest) for digest in brain.reachable_history())
-            rows: list[dict[str, Any]] = []
-            for snapshot in resolved:
+            audited: dict[str, dict[str, Any]] = {}
+
+            def row(snapshot: Snapshot) -> dict[str, Any]:
+                digest = str(snapshot.digest)
+                if digest in audited:
+                    return audited[digest]
                 participants = audit.participants(snapshot)
                 try:
                     authentication = audit.authenticate(snapshot)
@@ -266,26 +292,26 @@ class LifecycleOps:
                     integrity = audit.integrity(snapshot)
                 except Exception:
                     integrity = None
-                rows.append(
-                    {
-                        **wire.snapshot(snapshot),
-                        **participants,
-                        "head": str(snapshot.digest) == head,
-                        "on_ancestry": str(snapshot.digest) in chain,
-                        "resolvable": True,
-                        "integrity": integrity,
-                        "authenticity": authentication.get("state", "unknown"),
-                        "authorized": authentication.get("state") == "authorized",
-                        "pinned": bool(authentication.get("pinned")),
-                        "attribution": authentication.get("attribution"),
-                    }
-                )
-            rows.extend(
-                {
+                audited[digest] = {
+                    **wire.snapshot(snapshot),
+                    **participants,
+                    "head": digest == head,
+                    "on_ancestry": digest in on_chain,
+                    "resolvable": True,
+                    "integrity": integrity,
+                    "authenticity": authentication.get("state", "unknown"),
+                    "authorized": authentication.get("state") == "authorized",
+                    "pinned": bool(authentication.get("pinned")),
+                    "attribution": authentication.get("attribution"),
+                }
+                return audited[digest]
+
+            def unresolved(digest: str) -> dict[str, Any]:
+                return {
                     "digest": digest,
                     "resolvable": False,
                     "head": digest == head,
-                    "on_ancestry": digest in chain,
+                    "on_ancestry": digest in on_chain,
                     "integrity": None,
                     "authenticity": "unknown",
                     "authorized": False,
@@ -295,15 +321,18 @@ class LifecycleOps:
                     "complete": False,
                     "evidence_gaps": ["snapshot document is not resolvable"],
                 }
-                for digest in audit.unresolved_history()
-            )
-        by_digest = {str(row["digest"]): row for row in rows}
-        retained_rows = [by_digest[str(snapshot.digest)] for snapshot in retained_snapshots]
-        chosen_commits = rows[:limit] if limit else rows
-        chosen_snapshots = retained_rows[:limit] if limit else retained_rows
+
+            # Sliced before anything is audited. Unreadable documents close the list, so a window that runs past
+            # the resolved rows reaches them without a second offset.
+            ordered: list[Snapshot | str] = [*resolved, *audit.unresolved_history()]
+            commits = [
+                row(entry) if isinstance(entry, Snapshot) else unresolved(entry) for entry in ordered[offset:end]
+            ]
+            snapshots = [row(snapshot) for snapshot in retained_snapshots[offset:end]] if include_snapshots else []
         return {
-            "snapshots": chosen_snapshots,
-            "commits": chosen_commits,
+            "snapshots": snapshots,
+            "commits": commits,
+            "total": len(ordered),
             "retained": len(retained_snapshots),
             "ancestry": chain,
             "reachable": reachable,

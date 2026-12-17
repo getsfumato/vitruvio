@@ -86,11 +86,11 @@ class GeneratedFacade:
         See :meth:`vitruvio.runtime.ops.lifecycle.LifecycleOps.verify`."""
         return self.lifecycle_ops.verify()
 
-    def history(self, *, limit: int | None = None) -> dict[str, Any]:
-        """The retained SDK history and the complete reachable audit log.
+    def history(self, *, limit: int | None = None, offset: int = 0, include_snapshots: bool = True) -> dict[str, Any]:
+        """The retained SDK history and the reachable audit log, audited one window at a time.
 
         See :meth:`vitruvio.runtime.ops.lifecycle.LifecycleOps.history`."""
-        return self.lifecycle_ops.history(limit=limit)
+        return self.lifecycle_ops.history(limit=limit, offset=offset, include_snapshots=include_snapshots)
 
     def info(self) -> dict[str, Any]:
         """Per-module shape: roots, block counts, and which indices are registered.

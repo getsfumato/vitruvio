@@ -835,6 +835,9 @@ class TestWhatAPullReplaces:
 
         held = consumer.module("canonical", limit=100)["block_ids"]
         assert registered["block_id"] not in held
+        page = consumer.history(limit=1, include_snapshots=False)
+        assert page["total"] > len(page["reachable"])
+        assert page["snapshots"] == []
         assert consumer.verify()["verified"] is True, "and the brain is not broken by it, only narrower"
 
     def test_the_snapshot_that_held_them_is_still_recoverable(
