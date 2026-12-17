@@ -6,7 +6,7 @@ allowed-tools: Bash(vitruvio:*), Read
 
 # The vitruvio command surface
 
-Twenty groups, one hundred and twenty-six commands. This skill is the map: which group owns a task, which command inside it, and
+Twenty groups, one hundred and twenty-five core commands plus the media extensions listed below. This skill is the map: which group owns a task, which command inside it, and
 the one flag per command that changes the answer rather than the formatting.
 
 It deliberately does **not** teach judgement. How to read a search result without over-claiming is `vitruvio-query`;
@@ -368,6 +368,7 @@ reports an exact recovery command if the commit succeeds but signing fails. `?` 
 | `completion SHELL` | a static completion script. Never calls back into vitruvio |
 | `bench` | recall and latency gates. `--tier`, `--queries`, `--gate`. Needs the `[bench]` extra |
 | `bench corpus` | generate a synthetic corpus |
+| `bench media --dataset FILE` | evaluate an external media manifest with the passage runtime |
 
 ## The exit codes decide whether to retry
 
