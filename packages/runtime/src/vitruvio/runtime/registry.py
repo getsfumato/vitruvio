@@ -35,10 +35,11 @@ import os
 import subprocess
 from contextvars import ContextVar
 from dataclasses import dataclass
+from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from vitruvio.kernel import TOKEN_URL, CredentialError, Secret, credentials_file, registry_credentials
+from vitruvio.kernel import TOKEN_URL, CredentialError, Secret, credentials_file, registry_credentials, state_home
 
 HUB_INDEX_HOSTS = frozenset({"docker.io", "index.docker.io"})
 """How people write Docker Hub, and what the registry API is not."""
@@ -508,6 +509,81 @@ def isolate_docker_config(client: Any) -> str | None:
     return None
 
 
+class _TokenTransport:
+    """Retry only the token exchange, never the challenged upload."""
+
+    def __init__(self, session: Any) -> None:
+        self.session = session
+
+    def get(self, url: str, **kwargs: Any) -> Any:
+        return self.request("GET", url, **kwargs)
+
+    def request(self, method: str, url: str, **kwargs: Any) -> Any:
+        import time
+
+        from oras.auth import AuthenticationException
+        from requests.exceptions import ConnectionError, Timeout
+
+        kwargs.setdefault("timeout", 15)
+        for attempt in range(3):
+            try:
+                response = self.session.request(method, url, **kwargs)
+            except (ConnectionError, Timeout):
+                pass
+            else:
+                if response.status_code < 500:
+                    if response.status_code in (401, 403):
+                        raise AuthenticationException("registry authentication renewal refused")
+                    return response
+                response.close()
+            if attempt < 2:
+                time.sleep(0.25 * (2**attempt))
+        raise AuthenticationException("registry authentication service unavailable")
+
+
+def _configure_transfers(client: Any) -> None:
+    """Bound uploads on SDK 0.11+ and refresh a rejected bearer once per ORAS request."""
+    if hasattr(client, "upload_chunk_size"):
+        client.upload_chunk_size = 4 * 1024 * 1024
+    auth = getattr(getattr(client, "registry", None), "auth", None)
+    authenticate = getattr(auth, "authenticate_request", None)
+    if auth is None or not callable(authenticate) or not hasattr(auth, "session"):
+        return
+    auth.session = _TokenTransport(auth.session)
+
+    def on_challenge(original: Any, headers: dict[str, str], refresh: bool = False) -> Any:
+        # ORAS otherwise retries a 401 with the cached token. Its PATCH payload is
+        # replayable bytes. Never share the refreshed token across client instances.
+        challenge = original.headers.get("Www-Authenticate", "")
+        if original.status_code == 401 and challenge.lower().startswith("bearer "):
+            from oras.auth import AuthenticationException
+
+            for key in list(headers):
+                if key.lower() == "authorization":
+                    del headers[key]
+            updated, changed = authenticate(original, headers, refresh=True)
+            if not changed:
+                # ValueError would trigger ORAS transport retries, including the rejected payload.
+                raise AuthenticationException("registry authentication renewal refused")
+            return updated, changed
+        return authenticate(original, headers, refresh=refresh)
+
+    auth.authenticate_request = on_challenge
+
+
+def _enable_resume(client: Any, reference: str, credential: Credential, *, insecure: bool) -> str | None:
+    """Use UUID sessions only for an explicitly selected Distribution registry."""
+    target = os.environ.get("VITRUVIO_RESUME_REGISTRY", "").strip()
+    if not target or target != host_of(reference) or credential.host != target or credential.anonymous:
+        return None
+    if not hasattr(client, "upload_journal"):
+        return "upload resume unavailable with this SDK; interrupted blobs will restart"
+    journal = import_module("boltzmann.distribution.uploads").UploadJournal
+    directory = state_home() / "uploads" / ("http" if insecure else "https")
+    client.upload_journal = journal(directory, credential.username)
+    return None
+
+
 def build_client(reference: str, credential: Credential, *, insecure: bool = False) -> tuple[Any, list[str]]:
     """
     An authenticated registry client, with every workaround applied.
@@ -532,13 +608,16 @@ def build_client(reference: str, credential: Credential, *, insecure: bool = Fal
 
     quiet_oras()
     client = OrasRegistryClient(insecure=insecure)
+    _configure_transfers(client)
     warnings: list[str] = []
     if warning := isolate_docker_config(client):
         warnings.append(warning)
 
+    if warning := _enable_resume(client, reference, credential, insecure=insecure):
+        warnings.append(warning)
     if not credential.anonymous:
         try:
-            client.login(credential.username, credential.token.reveal())
+            client.registry.auth.set_basic_auth(credential.username, credential.token.reveal())
         except Exception as error:
             raise CredentialError(
                 f"{credential.host} refused the credentials for {credential.username}: {error}",

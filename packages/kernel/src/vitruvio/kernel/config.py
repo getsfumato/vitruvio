@@ -433,6 +433,9 @@ class IngestSpec(BaseModel):
     proposer: str = "file"
     allowed_memory_types: list[MemoryType] | None = None
     max_bytes: int | None = Field(default=None, ge=1)
+    pdf_max_bytes: int = Field(default=200 << 20, ge=1)
+    audio_max_bytes: int = Field(default=500 << 20, ge=1)
+    image_max_bytes: int = Field(default=50 << 20, ge=1)
 
 
 SOURCE_NAME = re.compile(r"^[a-z0-9]+(?:[-_][a-z0-9]+)*$")
