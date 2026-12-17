@@ -578,6 +578,10 @@ Measure recall and latency against a corpus with known answers.
 
 Write a generated corpus to disk and keep it.
 
+### `vitruvio bench media` `--dataset` *(required)*
+
+Measure retrieval against an external media dataset.
+
 ## `vitruvio update` `--check` `--yes` `--version`
 
 Check for a newer vitruvio, and install it.
