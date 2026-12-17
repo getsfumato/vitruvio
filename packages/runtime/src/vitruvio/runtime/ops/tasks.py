@@ -379,7 +379,7 @@ class TaskOps:
         """Validate an entire rendition before committing evidence-linked passages in batches."""
         import json
         import tempfile
-        from itertools import islice
+        from itertools import groupby, islice
 
         from vitruvio.ingest.passages import passages
         from vitruvio.kernel import UsageError
@@ -394,12 +394,15 @@ class TaskOps:
         digest = metadata["blob"]
         media_type = metadata["media_type"]
         source = block["block_id"]
-        count = committed = held = 0
+        count = committed = held = empty = 0
         with tempfile.TemporaryFile("w+", encoding="utf8") as spool:
             try:
                 for item in passages(
                     stream, media_type=media_type, digest=digest, occurred_at=occurred_at, reviewed=reviewed
                 ):
+                    if "empty_page" in item:
+                        empty += 1
+                        continue
                     item["evidence"] = [source]
                     spool.write(json.dumps(item, ensure_ascii=False) + "\n")
                     count += 1
@@ -409,17 +412,75 @@ class TaskOps:
             if not count:
                 raise UsageError("rendition has no usable text")
             spool.seek(0)
-            while rows := list(islice(spool, batch)):
-                candidates = [json.loads(row) for row in rows]
-                task = self.define_task(source, allowed=[candidates[0]["memory_type"]])
-                result = self.commit_candidates(
-                    {
-                        "task_id": task["task_id"],
-                        "producer": {"kind": "pipeline", "id": "vitruvio.passages", "version": "1"},
-                        "candidates": candidates,
-                    },
-                    task,
-                )
-                committed += len(result["committed"])
-                held += result["already_held"]
-        return {"passages": count, "committed": committed, "already_held": held}
+            for version, group in groupby(map(json.loads, spool), key=lambda item: item.pop("producer_version")):
+                while candidates := list(islice(group, batch)):
+                    try:
+                        result = self._commit_passages(source, version, candidates)
+                    except UsageError as exc:
+                        raise UsageError(f"{committed} passages committed before the failing batch: {exc}") from exc
+                    committed += len(result["committed"])
+                    held += result["already_held"]
+            spool.seek(0)
+            replaced = self._supersede_passages(source, map(json.loads, spool))
+        return {
+            "passages": count,
+            "committed": committed,
+            "already_held": held,
+            "empty_pages": empty,
+            "superseded": replaced,
+        }
+
+    def _commit_passages(self, source: str, version: str, candidates: list[dict[str, Any]]) -> dict[str, Any]:
+        from vitruvio.kernel import CandidatesRejectedError, UsageError
+
+        task = self.define_task(source, allowed=[candidates[0]["memory_type"]])
+        try:
+            return self.commit_candidates(
+                {
+                    "task_id": task["task_id"],
+                    "producer": {"kind": "pipeline", "id": "vitruvio.passages", "version": version},
+                    "candidates": candidates,
+                },
+                task,
+            )
+        except CandidatesRejectedError as exc:
+            raise UsageError("candidate validation failed") from exc
+
+    def _supersede_passages(self, source: str, passages: Iterable[dict[str, Any]]) -> int:
+        """Repair interrupted supersessions on retry. Never replace a different producer or source."""
+        from boltzmann.module.ledger import Ledger
+
+        from vitruvio.runtime.ops.retention import RetentionOps
+
+        brain = self.session.brain(Capability.RETRIEVE)
+        ledger = Ledger.of(brain.modules())
+        originals = ledger.dependents.get(block_id(source), set())
+        by_locator: dict[str, list[Any]] = {}
+        for identity in originals:
+            producer = ledger.producers.get(identity)
+            if producer and producer.id == "vitruvio.passages" and ledger.is_accessible(identity):
+                by_locator.setdefault(ledger.locators.get(identity, ""), []).append(identity)
+        replaced = 0
+        for item in passages:
+            candidates = by_locator.get(item["locator"], [])
+            if len(candidates) < 2:
+                continue
+            kind = item["memory_type"]
+            module = brain.module(coerce_memory_type(kind))
+            expected = item["payload"]
+            current, previous = None, []
+            for identity in candidates:
+                payload = module.get(identity).payload()
+                if expected.get("label") != payload.get("label"):
+                    continue
+                if all(payload.get(k) == v for k, v in expected.items()):
+                    current = identity
+                else:
+                    previous.append(identity)
+            if current is not None:
+                for old in previous:
+                    RetentionOps(self.session).supersede(
+                        str(current), superseded=str(old), memory_type=kind, reason="Updated rendition"
+                    )
+                    replaced += 1
+        return replaced

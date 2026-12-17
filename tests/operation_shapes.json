@@ -4096,7 +4096,13 @@
       "committed": [
         "int"
       ],
+      "empty_pages": [
+        "int"
+      ],
       "passages": [
+        "int"
+      ],
+      "superseded": [
         "int"
       ]
     }

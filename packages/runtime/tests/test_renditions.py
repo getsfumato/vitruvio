@@ -71,12 +71,14 @@ def test_audio_passages(tmp_path: Path) -> None:
     }
     result = commit_rendition(service, source, records(header, segment, footer), occurred_at="2026-01-01T12:00:00Z")
     assert result["committed"] == 1
+    update = service.commit_rendition(source, records(header, segment, footer), occurred_at="2026-01-01T12:01:00Z")
+    assert update["superseded"] == 1
     service.index_build()
-    response = service.search("tokengamma", mode="lexical", include_media=True, memory_types=["episodic"])
+    response = service.search("tokengamma", mode="semantic", include_media=True, memory_types=["episodic"])
     assert "used_embeddings" in response["plan"]
     hit = response["matches"][0]
     assert hit["memory_type"] == "episodic"
-    assert hit["content"]["occurred_at"] == "2026-01-01T12:00:01Z"
+    assert hit["content"]["occurred_at"] == "2026-01-01T12:01:01Z"
     assert hit["media"][0]["fragment"] == "#t=1,3.5"
 
 
@@ -96,7 +98,7 @@ def test_restore_vector_and_locator_without_reingestion(tmp_path: Path) -> None:
     pulled = restored.pull("test/brain", tag="v1", local=registry)
     assert not pulled["discarded"]
     assert restored.verify()["verified"]
-    result = restored.search("tokendelta", mode="lexical", include_media=True, memory_types=["semantic"])
+    result = restored.search("tokendelta", mode="semantic", include_media=True, memory_types=["semantic"])
     assert "indices_consulted" in result["plan"]
     assert result["matches"][0]["media"][0]["block_id"] == source
     assert result["matches"][0]["media"][0]["fragment"] == "#page=1"
@@ -119,3 +121,15 @@ def test_page_identity_is_scoped_to_each_original(tmp_path: Path) -> None:
     for term, expected in (("tokenepsilon", first), ("tokenzeta", other)):
         hit = service.search(term, mode="lexical", include_media=True)["matches"][0]
         assert hit["sources"] == [{"block_id": expected, "locator": "page=1"}]
+
+
+def test_corrected_passage_supersedes_only_the_same_original_and_locator(tmp_path: Path) -> None:
+    service, source, digest = original(tmp_path, "application/pdf")
+    row = {"source_blob": digest, "pages": 1, "locator": "page=1", "text": "T001", "review": False}
+    assert service.commit_rendition(source, records(row))["committed"] == 1
+    row["text"] = "T002"
+    update = service.commit_rendition(source, records(row))
+    assert update["superseded"] == 1
+    retry = service.commit_rendition(source, records(row))
+    assert retry["superseded"] == 0
+    assert retry["already_held"] == 1

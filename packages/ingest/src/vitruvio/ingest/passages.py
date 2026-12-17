@@ -27,6 +27,15 @@ def _records(stream: BinaryIO) -> Iterator[dict[str, Any]]:
         yield row
 
 
+def _producer(row: dict[str, Any]) -> str:
+    """Keep worker provenance outside the text used by retrieval."""
+    keys = ("method", "review", "language", "pdfium", "ocr", "model", "revision", "precision", "runtime")
+    details = {k: row[k] for k in keys if k in row}
+    if any(not isinstance(v, (str, bool, type(None))) or len(str(v)) > 512 for v in details.values()):
+        raise ValueError("invalid producer metadata")
+    return json.dumps({"schema": 1, **details}, sort_keys=True, separators=(",", ":"))
+
+
 def _pages(rows: Iterator[dict[str, Any]], digest: str, reviewed: bool) -> Iterator[dict[str, Any]]:
     pages = index = 0
     for index, row in enumerate(rows, 1):
@@ -42,6 +51,9 @@ def _pages(rows: Iterator[dict[str, Any]], digest: str, reviewed: bool) -> Itera
         text = row["text"]
         if not isinstance(text, str):
             raise TypeError("expected page text")
+        if not text.strip():
+            yield {"empty_page": index}
+            continue
         number = 0
         start = 0
         while start < len(text):
@@ -54,11 +66,13 @@ def _pages(rows: Iterator[dict[str, Any]], digest: str, reviewed: bool) -> Itera
             number += 1
             if part:
                 yield {
+                    "producer_version": _producer(row),
                     "memory_type": "semantic",
                     "locator": locator,
                     "payload": {
                         "kind": "fact",
-                        "label": f"Page {index}, part {number} ({digest})",
+                        "label": f"Page {index}, part {number}",
+                        "subject": hashlib.sha256((digest + part).encode()).hexdigest(),
                         "statement": part,
                     },
                 }
@@ -107,6 +121,7 @@ def _episodes(rows: Iterator[dict[str, Any]], digest: str, occurred_at: str | No
         span = validate_locator(locator, duration_ms=round(duration * 1000))
         moment = date.astimezone(UTC) + timedelta(milliseconds=span["start_ms"])
         return {
+            "producer_version": _producer(header),
             "memory_type": "episodic",
             "locator": locator,
             "payload": {
