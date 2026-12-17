@@ -617,7 +617,7 @@ def build_client(reference: str, credential: Credential, *, insecure: bool = Fal
         warnings.append(warning)
     if not credential.anonymous:
         try:
-            client.login(credential.username, credential.token.reveal())
+            client.registry.auth.set_basic_auth(credential.username, credential.token.reveal())
         except Exception as error:
             raise CredentialError(
                 f"{credential.host} refused the credentials for {credential.username}: {error}",

@@ -941,3 +941,15 @@ def test_token_transport_retries_only_transient_failures(monkeypatch: pytest.Mon
     with pytest.raises(AuthenticationException, match="refused"):
         transport.get("https://example.org/token")
     assert session.request.call_count == 4
+
+
+def test_device_credentials_never_persist_to_docker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from vitruvio.runtime.registry import build_client
+
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path))
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    ref = "localhost:5050/example/brain"
+    client, _ = build_client(ref, credential_for(ref, username="device", token="synthetic"), insecure=True)
+    assert client.registry.auth._basic_auth
+    assert config.read_text() == "{}"
