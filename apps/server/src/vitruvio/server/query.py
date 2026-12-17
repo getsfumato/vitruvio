@@ -208,10 +208,10 @@ def ready() -> dict[str, str]:
 @app.post("/v1/search", openapi_extra=REGISTRY_HEADER_DOC)
 async def search(request: SearchRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
-        data, warnings = await asyncio.to_thread(search_with_model, installed, request.search_args())
-        if "media" not in request.include:
-            for match in data["evidence"]["matches"]:
-                match.pop("media", None)
+        args = request.search_args()
+        if "media" in request.include:
+            args["include_media"] = True
+        data, warnings = await asyncio.to_thread(search_with_model, installed, args)
         return envelope("query.search", {**installed.metadata(), **data}, warnings)
 
 

@@ -167,6 +167,7 @@ class RetrievalOps:
         limit: int = 10,
         expand_depth: int = 0,
         diagnostics: bool = False,
+        include_media: bool = False,
     ) -> SearchResult:
         """
         Retrieve evidence.
@@ -188,6 +189,7 @@ class RetrievalOps:
             mode (str | None): A retrieval hint. It restricts the plans considered; it does not choose one.
             limit (int): How many matches to return.
             expand_depth (int): How far to expand along graph edges.
+            include_media (bool): Resolve original media references for returned matches.
             diagnostics (bool): Include query-scoped visual data for a human interface. Ordinary API calls leave it
                 off because projecting embeddings has a cost and is not part of an Evidence Bundle.
 
@@ -270,6 +272,8 @@ class RetrievalOps:
                     if "graph" not in kinds:
                         kinds.append("graph")
                         kinds.sort()
+        if not include_media:
+            return payload
         from vitruvio.runtime.media_results import with_media
         from vitruvio.runtime.ops.inspection import InspectionOps
 

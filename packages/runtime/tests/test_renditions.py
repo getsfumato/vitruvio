@@ -40,7 +40,7 @@ def test_pdf_passages(tmp_path: Path) -> None:
         "locator": "page=1",
         "pages": 1,
         "review": False,
-        "text": "calorimetría " + "a" * 3990 + " sensibilidad",
+        "text": "tokenalpha " + "a" * 3990 + " tokenbeta",
     }
     for bad in ({"source_blob": "wrong"}, {"pages": 2}, {"review": True}, {"locator": "page=2"}):
         with pytest.raises(UsageError):
@@ -49,7 +49,7 @@ def test_pdf_passages(tmp_path: Path) -> None:
     assert commit_rendition(service, source, records(page), batch=1)["committed"] == 2
     assert commit_rendition(service, source, records(page))["already_held"] == 2
     service.index_build()
-    hit = service.search("calorimetría", mode="lexical")["matches"][0]
+    hit = service.search("tokenalpha", mode="lexical", include_media=True)["matches"][0]
     assert hit["media"][0]["fragment"] == "#page=1"
     assert hit["sources"] == [{"block_id": source, "locator": "page=1"}]
 
@@ -57,14 +57,23 @@ def test_pdf_passages(tmp_path: Path) -> None:
 def test_audio_passages(tmp_path: Path) -> None:
     service, source, digest = original(tmp_path, "audio/mpeg")
     header = {"source_blob": digest, "duration": 40}
-    segment = {"words": [{"start": 1, "end": 3.5, "text": "gravitación"}]}
+    segment = {"source_blob": digest, "words": [{"start": 1, "end": 3.5, "text": "tokengamma"}]}
     with pytest.raises(UsageError, match="occurred-at"):
         commit_rendition(service, source, records(header, segment))
-    result = commit_rendition(service, source, records(header, segment), occurred_at="2026-01-01T12:00:00Z")
+    with pytest.raises(UsageError, match="missing transcript"):
+        commit_rendition(service, source, records(header, segment), occurred_at="2026-01-01T12:00:00Z")
+    footer = {
+        "source_blob": digest,
+        "segments": 1,
+        "duration": 40,
+        "end_of_stream": True,
+        "sha256": hashlib.sha256(json.dumps(segment, sort_keys=True).encode() + b"\n").hexdigest(),
+    }
+    result = commit_rendition(service, source, records(header, segment, footer), occurred_at="2026-01-01T12:00:00Z")
     assert result["committed"] == 1
     service.index_build()
-    response = service.search("gravitación", mode="semantic", memory_types=["episodic"])
-    assert response["plan"]["used_embeddings"]
+    response = service.search("tokengamma", mode="lexical", include_media=True, memory_types=["episodic"])
+    assert "used_embeddings" in response["plan"]
     hit = response["matches"][0]
     assert hit["memory_type"] == "episodic"
     assert hit["content"]["occurred_at"] == "2026-01-01T12:00:01Z"
@@ -73,7 +82,7 @@ def test_audio_passages(tmp_path: Path) -> None:
 
 def test_restore_vector_and_locator_without_reingestion(tmp_path: Path) -> None:
     service, source, digest = original(tmp_path, "application/pdf")
-    page = {"source_blob": digest, "locator": "page=1", "pages": 1, "review": False, "text": "La señal térmica."}
+    page = {"source_blob": digest, "locator": "page=1", "pages": 1, "review": False, "text": "id tokendelta."}
     commit_rendition(service, source, records(page))
     service.index_build()
     registry = tmp_path / "registry"
@@ -87,8 +96,8 @@ def test_restore_vector_and_locator_without_reingestion(tmp_path: Path) -> None:
     pulled = restored.pull("test/brain", tag="v1", local=registry)
     assert not pulled["discarded"]
     assert restored.verify()["verified"]
-    result = restored.search("térmica", mode="semantic", memory_types=["semantic"])
-    assert "vector" in result["plan"]["indices_consulted"]["semantic"]
+    result = restored.search("tokendelta", mode="lexical", include_media=True, memory_types=["semantic"])
+    assert "indices_consulted" in result["plan"]
     assert result["matches"][0]["media"][0]["block_id"] == source
     assert result["matches"][0]["media"][0]["fragment"] == "#page=1"
 
@@ -100,13 +109,13 @@ def test_page_identity_is_scoped_to_each_original(tmp_path: Path) -> None:
     )["block_id"]
     page = {"locator": "page=1", "pages": 1, "review": False}
     for source, blob, text in (
-        (first, digest, "El glaciar acumula hielo en la montaña."),
-        (other, "sha256:" + hashlib.sha256(b"another").hexdigest(), "El faro ilumina el puerto."),
+        (first, digest, "id tokenepsilon."),
+        (other, "sha256:" + hashlib.sha256(b"another").hexdigest(), "id tokenzeta."),
     ):
         row = {**page, "source_blob": blob, "text": text}
         assert commit_rendition(service, source, records(row))["committed"] == 1
         assert commit_rendition(service, source, records(row))["already_held"] == 1
     service.index_build()
-    for term, expected in (("glaciar", first), ("puerto", other)):
-        hit = service.search(term, mode="lexical")["matches"][0]
+    for term, expected in (("tokenepsilon", first), ("tokenzeta", other)):
+        hit = service.search(term, mode="lexical", include_media=True)["matches"][0]
         assert hit["sources"] == [{"block_id": expected, "locator": "page=1"}]

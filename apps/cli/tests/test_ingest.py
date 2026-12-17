@@ -355,7 +355,7 @@ def test_passage_command(capsys: pytest.CaptureFixture[str], brain: Path, tmp_pa
         "locator": "page=1",
         "pages": 1,
         "review": True,
-        "text": "Prueba de señales digitales en español.",
+        "text": "index-001 \u03a9 \u2603",
     }
     path.write_text(json.dumps(page))
     code, result = envelope(capsys, *args, "ingest", "passages", block, str(path), "--reviewed")

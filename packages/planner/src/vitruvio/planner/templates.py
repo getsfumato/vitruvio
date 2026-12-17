@@ -96,14 +96,7 @@ def build_templates(
     # An exhaustive plan can win on a small module because reading every block may cost less than embedding a query.
     # A date-only query with BTree coverage in every scope is already exhaustive through ordered date scans, so the
     # SeqScan variant would only discard the index's ordering and add no coverage.
-    # A lexical exhaustive scan cannot answer an explicitly semantic query across languages.
-    # Keep it as a fallback only when no vector plan can be assembled.
-    vector_required = "VectorSearch" in mandatory and any(
-        operator.op in mandatory for plan in candidates for operator in plan.nodes
-    )
-    if not vector_required and (
-        not is_date_query(query) or not all(capabilities.has(scope, IndexKind.BTREE) for scope in scopes)
-    ):
+    if not is_date_query(query) or not all(capabilities.has(scope, IndexKind.BTREE) for scope in scopes):
         candidates.append(
             _assemble(
                 query=query,

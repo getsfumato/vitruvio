@@ -1197,6 +1197,7 @@ class GeneratedFacade:
         limit: int = 10,
         expand_depth: int = 0,
         diagnostics: bool = False,
+        include_media: bool = False,
     ) -> SearchResult:
         """Retrieve evidence.
 
@@ -1215,6 +1216,7 @@ class GeneratedFacade:
             limit=limit,
             expand_depth=expand_depth,
             diagnostics=diagnostics,
+            include_media=include_media,
         )
 
     def explain(

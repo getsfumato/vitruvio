@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 import math
+import re
 from collections.abc import Iterator
 from datetime import UTC, datetime, timedelta
 from typing import Any, BinaryIO
@@ -40,20 +42,48 @@ def _pages(rows: Iterator[dict[str, Any]], digest: str, reviewed: bool) -> Itera
         text = row["text"]
         if not isinstance(text, str):
             raise TypeError("expected page text")
-        for start in range(0, len(text), MAX_TEXT):
-            part = text[start : start + MAX_TEXT].strip()
+        number = 0
+        start = 0
+        while start < len(text):
+            end = min(start + MAX_TEXT, len(text))
+            if end < len(text) and not text[end].isspace():
+                cut = max((m.end() for m in re.finditer(r"\s+", text[start:end])), default=MAX_TEXT)
+                end = start + cut
+            part = text[start:end].strip()
+            start = end
+            number += 1
             if part:
                 yield {
                     "memory_type": "semantic",
                     "locator": locator,
                     "payload": {
                         "kind": "fact",
-                        "label": f"Page {index}, part {1 + start // MAX_TEXT} ({digest})",
+                        "label": f"Page {index}, part {number} ({digest})",
                         "statement": part,
                     },
                 }
     if not pages or index != pages:
         raise ValueError("incomplete PDF coverage")
+
+
+def _verified_segments(rows: Iterator[dict[str, Any]], digest: str, duration: float) -> Iterator[dict[str, Any]]:
+    checksum = hashlib.sha256()
+    for count, row in enumerate(rows):
+        if row.get("source_blob") != digest:
+            raise ValueError("segment source mismatch")
+        if row.get("end_of_stream") is True:
+            if (
+                row.get("segments") != count
+                or row.get("duration") != duration
+                or row.get("sha256") != checksum.hexdigest()
+                or next(rows, None) is not None
+            ):
+                raise ValueError("invalid transcript completion record")
+            break
+        checksum.update(json.dumps(row, sort_keys=True, allow_nan=False).encode() + b"\n")
+        yield row
+    else:
+        raise ValueError("missing transcript completion record")
 
 
 def _episodes(rows: Iterator[dict[str, Any]], digest: str, occurred_at: str | None) -> Iterator[dict[str, Any]]:
@@ -85,7 +115,7 @@ def _episodes(rows: Iterator[dict[str, Any]], digest: str, occurred_at: str | No
             },
         }
 
-    for row in rows:
+    for row in _verified_segments(rows, digest, duration):
         for word in row["words"]:
             start, end = float(word["start"]), float(word["end"])
             text = word["text"].strip()
