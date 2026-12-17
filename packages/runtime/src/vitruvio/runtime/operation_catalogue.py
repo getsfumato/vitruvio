@@ -239,6 +239,7 @@ OPERATION_CATALOGUE: tuple[OperationDomain, ...] = (
             Operation("task_schema", capability=_RETRIEVE),
             Operation("validate_candidates", capability=_WRITE, mutates=True),
             Operation("commit_candidates", capability=_WRITE, mutates=True),
+            Operation("commit_rendition", capability=_WRITE, mutates=True, remote=Remote.LOCAL, heavy=True),
             Operation("ingest_run", capability=_WRITE, mutates=True, heavy=True),
             Operation("pipelines"),
         ),

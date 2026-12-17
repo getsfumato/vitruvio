@@ -4084,6 +4084,23 @@
       ]
     }
   },
+  "commit_rendition": {
+    "optional": [],
+    "paths": {
+      ".": [
+        "object"
+      ],
+      "already_held": [
+        "int"
+      ],
+      "committed": [
+        "int"
+      ],
+      "passages": [
+        "int"
+      ]
+    }
+  },
   "compound_explain": {
     "optional": [
       "members[].explanation.analyzed",

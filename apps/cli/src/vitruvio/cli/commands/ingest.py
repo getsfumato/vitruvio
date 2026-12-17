@@ -167,9 +167,8 @@ def passages(
         Maximum passages committed per batch.
     """
     from vitruvio.ingest.evidence import contain
-    from vitruvio.runtime.media import commit_rendition
 
     service = current().service()
     with contain(path, max_bytes=256 * 1024 * 1024).open("rb") as stream:
-        result = commit_rendition(service, source, stream, occurred_at=occurred_at, reviewed=reviewed, batch=batch)
+        result = service.commit_rendition(source, stream, occurred_at=occurred_at, reviewed=reviewed, batch=batch)
     return current().console.emit("ingest.passages", result, view=render.fields(list(result.items())))

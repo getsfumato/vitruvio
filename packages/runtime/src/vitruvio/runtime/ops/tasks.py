@@ -8,7 +8,7 @@ flag, because an agent that could commit its own proposal is an agent whose prop
 from __future__ import annotations
 
 from collections.abc import Iterable
-from typing import Any
+from typing import Any, BinaryIO
 
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.kernel import Origin, ResolvedConfig
@@ -366,3 +366,60 @@ class TaskOps:
 
         records = describe()
         return {"pipelines": records, "available": [item["name"] for item in records if item["available"]]}
+
+    def commit_rendition(
+        self,
+        source: str,
+        stream: BinaryIO,
+        *,
+        occurred_at: str | None = None,
+        reviewed: bool = False,
+        batch: int = 8,
+    ) -> dict[str, Any]:
+        """Validate an entire rendition before committing evidence-linked passages in batches."""
+        import json
+        import tempfile
+        from itertools import islice
+
+        from vitruvio.ingest.passages import passages
+        from vitruvio.kernel import UsageError
+        from vitruvio.runtime.ops.inspection import InspectionOps
+
+        if not 1 <= batch <= 128:
+            raise UsageError("batch must be between 1 and 128")
+        block = InspectionOps(self.session).resolve(source)
+        if block["memory_type"] != "canonical":
+            raise UsageError("a rendition needs a canonical source")
+        metadata = block["payload"]
+        digest = metadata["blob"]
+        media_type = metadata["media_type"]
+        source = block["block_id"]
+        count = committed = held = 0
+        with tempfile.TemporaryFile("w+", encoding="utf8") as spool:
+            try:
+                for item in passages(
+                    stream, media_type=media_type, digest=digest, occurred_at=occurred_at, reviewed=reviewed
+                ):
+                    item["evidence"] = [source]
+                    spool.write(json.dumps(item, ensure_ascii=False) + "\n")
+                    count += 1
+            except (KeyError, TypeError, AttributeError, OverflowError, ValueError) as exc:
+                reason = str(exc) if type(exc) is ValueError else "invalid rendition data"
+                raise UsageError(reason) from exc
+            if not count:
+                raise UsageError("rendition has no usable text")
+            spool.seek(0)
+            while rows := list(islice(spool, batch)):
+                candidates = [json.loads(row) for row in rows]
+                task = self.define_task(source, allowed=[candidates[0]["memory_type"]])
+                result = self.commit_candidates(
+                    {
+                        "task_id": task["task_id"],
+                        "producer": {"kind": "pipeline", "id": "vitruvio.passages", "version": "1"},
+                        "candidates": candidates,
+                    },
+                    task,
+                )
+                committed += len(result["committed"])
+                held += result["already_held"]
+        return {"passages": count, "committed": committed, "already_held": held}

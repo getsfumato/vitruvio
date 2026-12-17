@@ -4,7 +4,7 @@ from __future__ import annotations
 from collections.abc import Iterable, Mapping, Sequence
 from functools import cached_property
 from pathlib import Path
-from typing import Any, Literal
+from typing import Any, BinaryIO, Literal
 
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.kernel import ReconcileStrategy
@@ -394,6 +394,14 @@ class GeneratedFacade:
 
         See :meth:`vitruvio.runtime.ops.tasks.TaskOps.commit_candidates`."""
         return self.task_ops.commit_candidates(candidates, task)
+
+    def commit_rendition(
+        self, source: str, stream: BinaryIO, *, occurred_at: str | None = None, reviewed: bool = False, batch: int = 8
+    ) -> dict[str, Any]:
+        """Validate an entire rendition before committing evidence-linked passages in batches.
+
+        See :meth:`vitruvio.runtime.ops.tasks.TaskOps.commit_rendition`."""
+        return self.task_ops.commit_rendition(source, stream, occurred_at=occurred_at, reviewed=reviewed, batch=batch)
 
     def ingest_run(
         self,
