@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vitruvio-planner"
-version = "0.33.0"
+version = "0.33.1"
 description = "A cost-based query planner for the Boltzmann protocol, with statistics and EXPLAIN"
 readme = "README.md"
 license = {text = "MIT"}
@@ -22,7 +22,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "pyboltzmann==0.10.1",
+    "pyboltzmann==0.11.0",
     "vitruvio-kernel",
     "vitruvio-stats",
     "vitruvio-indices",
