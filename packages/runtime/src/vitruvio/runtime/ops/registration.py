@@ -12,7 +12,7 @@ from __future__ import annotations
 from typing import Any, TypeVar
 
 from vitruvio.ingest.evidence import Evidence
-from vitruvio.ingest.staging import MIB, StagedEvidence
+from vitruvio.ingest.staging import MIB, MediaLimits, StagedEvidence
 from vitruvio.kernel import EvidenceRefusedError, ResolvedConfig
 from vitruvio.runtime import wire
 from vitruvio.runtime.coerce import pipeline as coerce_pipeline
@@ -40,7 +40,9 @@ def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any]:
     """
     from boltzmann.ingest.register import RegistrationRequest
 
-    bounded = evidence.bounded(config.project.ingest.max_bytes)
+    policy = config.project.ingest
+    bound = MediaLimits.configured(policy).ceiling(evidence.media_type, policy.max_bytes)
+    bounded = evidence.bounded(bound)
     pipeline = coerce_pipeline(bounded.normalize_with, bounded.media_type)
     if isinstance(bounded, StagedEvidence) and bounded.size > 16 * MIB and pipeline:
         if bounded.normalize_with is not None:

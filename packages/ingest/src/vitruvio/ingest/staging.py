@@ -10,7 +10,7 @@ from contextlib import contextmanager
 from dataclasses import dataclass
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from typing import BinaryIO
+from typing import Any, BinaryIO
 
 from vitruvio.ingest.evidence import contain
 from vitruvio.ingest.media import media_type_for
@@ -26,6 +26,11 @@ class MediaLimits:
     pdf: int = 200 * MIB
     audio: int = 500 * MIB
     image: int = 50 * MIB
+
+    @classmethod
+    def configured(cls, policy: Any) -> MediaLimits:
+        """Per-type limits apply independently of the global project ceiling."""
+        return cls(pdf=policy.pdf_max_bytes, audio=policy.audio_max_bytes, image=policy.image_max_bytes)
 
     def ceiling(self, media_type: str, project: int | None) -> int | None:
         """Resolve the configured ceiling, including MIME parameters."""
@@ -94,6 +99,11 @@ class _SnapshotReader:
         return chunk
 
 
+def _compatible(detected: str, declared: str) -> bool:
+    kind = declared.partition(";")[0].strip().lower()
+    return kind.startswith(detected) if detected.endswith("/") else kind == detected
+
+
 def _signature(prefix: bytes) -> str | None:
     if prefix.startswith(b"%PDF-"):
         return "application/pdf"
@@ -132,7 +142,7 @@ def stage_stream(
                 if len(prefix) < 12:
                     prefix += chunk[: 12 - len(prefix)]
                     detected = _signature(prefix)
-                    if detected and not media_type.lower().partition(";")[0].strip().startswith(detected):
+                    if detected and not _compatible(detected, media_type):
                         raise EvidenceRefusedError("evidence signature conflicts with declared media type")
                 size += len(chunk)
                 if ceiling is not None and size > ceiling:

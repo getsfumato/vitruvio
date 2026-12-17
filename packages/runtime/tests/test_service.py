@@ -592,3 +592,23 @@ def test_changed_snapshot_never_commits(service: BrainService, tmp_path: Path, c
         with pytest.raises(EvidenceRefusedError, match="staged evidence"):
             service.register(staged)
     assert service.verify()["block_count"] == before
+
+
+@pytest.mark.parametrize("size", [40, 200])
+def test_large_pdf_preserves_original_without_in_memory_normalization(
+    service: BrainService, tmp_path: Path, size: int
+) -> None:
+    from boltzmann.brain import Brain
+
+    from vitruvio.ingest.staging import MIB, stage_path
+
+    if not hasattr(Brain, "register_stream"):
+        pytest.skip("requires streaming SDK from #148")
+    path = tmp_path / "large.pdf"
+    with path.open("wb") as output:
+        output.write(b"%PDF-1.7")
+        output.truncate(size * MIB)
+    with stage_path(path) as staged:
+        result = service.register(staged)
+        assert result["pipeline"] is None
+        assert service.resolve(result["block_id"])["payload"]["blob"] == "sha256:" + staged.sha256

@@ -15,7 +15,11 @@ which of the two happened in order to find the command.
 
 from __future__ import annotations
 
+import signal
 import sys
+import threading
+from collections.abc import Iterator
+from contextlib import contextmanager
 from dataclasses import replace as with_metadata
 from pathlib import Path
 from typing import Annotated, Any
@@ -27,7 +31,7 @@ from vitruvio.cli import render
 from vitruvio.cli.context import current
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.ingest.media import EXTRA_MEDIA_TYPES, FALLBACK_MEDIA_TYPE, media_type_for
-from vitruvio.ingest.staging import stage_path, stage_stream
+from vitruvio.ingest.staging import MediaLimits, stage_path, stage_stream
 from vitruvio.kernel import ExitCode, UsageError
 
 app = App(name="source", help="Register canonical evidence.", result_action="return_value", exit_on_error=False)
@@ -55,6 +59,23 @@ def _read(service: Any, path: Path, media_type: str | None, **fields: str | None
         max_bytes=service.config.project.ingest.max_bytes,
         **fields,  # type: ignore[arg-type]
     )
+
+
+@contextmanager
+def _cancel_staging() -> Iterator[None]:
+    """Unwind temporary files on SIGTERM without replacing a host application handler."""
+    if threading.current_thread() is not threading.main_thread() or signal.getsignal(signal.SIGTERM) != signal.SIG_DFL:
+        yield
+        return
+
+    def stop(signum: int, _frame: object) -> None:
+        raise SystemExit(128 + signum)
+
+    previous = signal.signal(signal.SIGTERM, stop)
+    try:
+        yield
+    finally:
+        signal.signal(signal.SIGTERM, previous)
 
 
 @app.command(name="register")
@@ -94,13 +115,16 @@ def register(
     console = current().console
     service = current().service()
     ceiling = service.config.project.ingest.max_bytes
+    limits = MediaLimits.configured(service.config.project.ingest)
     if str(path) == "-":
         if not media_type:
             raise UsageError("stdin requires --media-type")
-        staging = stage_stream(sys.stdin.buffer, origin=origin or "stdin", media_type=media_type, max_bytes=ceiling)
+        staging = stage_stream(
+            sys.stdin.buffer, origin=origin or "stdin", media_type=media_type, max_bytes=ceiling, limits=limits
+        )
     else:
-        staging = stage_path(path, media_type=media_type, origin=origin, max_bytes=ceiling)
-    with staging as staged:
+        staging = stage_path(path, media_type=media_type, origin=origin, max_bytes=ceiling, limits=limits)
+    with _cancel_staging(), staging as staged:
         evidence = with_metadata(
             staged, license=license_id, retention_policy=retention_policy, normalize_with=normalize_with
         )
