@@ -94,6 +94,16 @@ class _SnapshotReader:
         return chunk
 
 
+def _signature(prefix: bytes) -> str | None:
+    if prefix.startswith(b"%PDF-"):
+        return "application/pdf"
+    if prefix.startswith((b"ID3", b"fLaC", b"OggS")) or prefix[8:12] == b"WAVE":
+        return "audio/"
+    if prefix.startswith((b"\x89PNG\r\n\x1a\n", b"\xff\xd8\xff", b"GIF87a", b"GIF89a")) or prefix[8:12] == b"WEBP":
+        return "image/"
+    return None
+
+
 @contextmanager
 def stage_stream(
     source: BinaryIO,
@@ -109,6 +119,7 @@ def stage_stream(
     ceiling = limits.ceiling(media_type, max_bytes)
     digest = hashlib.sha256()
     size = 0
+    prefix = b""
     with TemporaryDirectory(dir=directory, prefix="vitruvio-") as scratch:
         path = Path(scratch) / "original"
         with path.open("xb") as output:
@@ -118,6 +129,11 @@ def stage_stream(
                     raise EvidenceRefusedError("incomplete evidence stream")
                 if not chunk:
                     break
+                if len(prefix) < 12:
+                    prefix += chunk[: 12 - len(prefix)]
+                    detected = _signature(prefix)
+                    if detected and not media_type.lower().partition(";")[0].strip().startswith(detected):
+                        raise EvidenceRefusedError("evidence signature conflicts with declared media type")
                 size += len(chunk)
                 if ceiling is not None and size > ceiling:
                     raise EvidenceRefusedError(f"evidence exceeds max_bytes ({ceiling})")

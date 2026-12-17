@@ -75,3 +75,12 @@ def test_refuse_links_and_escape(tmp_path: Path) -> None:
     for path in (source, link):
         with pytest.raises(EvidenceRefusedError), stage_path(path, root=root):
             pytest.fail("outside declared root")
+
+
+@pytest.mark.parametrize("payload", [b"%PDF-1.7", b"ID3data", b"GIF89a"])
+def test_known_signatures_cannot_bypass_media_limits(payload: bytes) -> None:
+    with (
+        pytest.raises(EvidenceRefusedError, match="signature"),
+        stage_stream(BytesIO(payload), origin="stdin", media_type="application/octet-stream"),
+    ):
+        pytest.fail("unexpected admission")

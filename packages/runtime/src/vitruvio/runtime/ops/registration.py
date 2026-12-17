@@ -41,13 +41,18 @@ def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any]:
     from boltzmann.ingest.register import RegistrationRequest
 
     bounded = evidence.bounded(config.project.ingest.max_bytes)
+    pipeline = coerce_pipeline(bounded.normalize_with, bounded.media_type)
+    if isinstance(bounded, StagedEvidence) and bounded.size > 16 * MIB and pipeline:
+        if bounded.normalize_with is not None:
+            raise EvidenceRefusedError("explicit normalization exceeds 16 MiB; register the original with none")
+        pipeline = None
     return bounded, RegistrationRequest(
         media_type=bounded.media_type,
         actor=config.actor(),
         origin=bounded.origin,
         license=bounded.license,
         retention_policy=bounded.retention_policy,
-        normalize_with=coerce_pipeline(bounded.normalize_with, bounded.media_type),
+        normalize_with=pipeline,
     )
 
 
