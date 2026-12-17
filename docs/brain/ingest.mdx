@@ -64,3 +64,51 @@ vitruvio task rederive <DERIVED_BLOCK_ID>
 
 For "a better model should revisit this". It records the supersession rather than leaving two competing interpretations
 of one piece of evidence installed, and the old block stays auditable.
+
+## Local audio transcription
+
+`vitruvio ingest <audio-file>` is shorthand for `vitruvio ingest run meeting.mp3`.
+By default it registers only the original. For a file without a recognized extension, use
+`vitruvio ingest run recording --media-type audio/mpeg`. The separate `source register` command
+always stays registration-only. Use `--dry-run` to check staging without writing or running Docker.
+
+To opt in for a project, add this table to its `vitruvio.toml`:
+
+```toml
+[ingest.audio]
+enabled = true
+backend = "whisper"
+model = "base"
+language = "auto"
+device = "cpu"
+max_seconds = 14400
+```
+
+Build the offline image once from the Vitruvio checkout. Point the host at a dedicated, readable
+CTranslate2 snapshot containing real files, including `model.bin`. The model name and revision identify
+the weights you supply. They are recorded as provenance. The CLI does not fetch models.
+Use multilingual weights with `auto` or set a supported language code. Only local Whisper on CPU is supported.
+
+```sh
+docker build -t vitruvio-asr:local packages/ingest/workers/audio
+export VITRUVIO_AUDIO_MODEL_DIR=/absolute/path/to/base
+export VITRUVIO_AUDIO_REVISION=your-snapshot-revision
+```
+
+From the project directory, run one of the following:
+
+```sh
+vitruvio ingest ./meeting.mp3
+vitruvio ingest ./meeting.mp3 --occurred-at 2026-01-02T09:30:00+01:00
+```
+
+- Without a recording start, the worker publishes a private `meeting.mp3.transcript.jsonl` next to
+  the input. Move the existing file before repeating the export. The CLI never overwrites it.
+- With the real recording start and a runtime that supports `ingest passages`, the CLI commits
+  timestamped passages against the original, rebuilds the search index and reports `indexed=true`.
+  Without that importer it writes the same private file and reports `index_pending`. Once available,
+  use `ingest passages SOURCE_ID meeting.mp3.transcript.jsonl --occurred-at TIMESTAMP`
+  to import a saved transcript.
+- If the worker fails, the original stays registered. Fix the cause and run again. Registering
+  identical bytes reuses the source. For files over 16 MiB use a streaming SDK (pyboltzmann 0.12.1).
+  The worker accepts up to 500 MiB and four hours. Lower the byte ceiling with `[ingest] audio_max_bytes`.
