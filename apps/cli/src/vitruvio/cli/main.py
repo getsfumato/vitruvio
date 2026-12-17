@@ -110,6 +110,12 @@ def launcher(
             verbosity=verbose,
         )
     )
+    # A bare audio file is shorthand for the existing run command.
+    if len(tokens) >= 2 and tokens[0] == "ingest" and not tokens[1].startswith("-"):
+        from vitruvio.ingest.media import media_type_for
+
+        if media_type_for(Path(tokens[1])).startswith("audio/"):
+            return app(["ingest", "run", *tokens[1:]])
     return app(tokens)
 
 
