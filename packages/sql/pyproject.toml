@@ -4,7 +4,7 @@ build-backend = "hatchling.build"
 
 [project]
 name = "vitruvio-sql"
-version = "0.33.0"
+version = "0.33.1"
 description = "SQL queries over a Boltzmann brain: derived tables, a read-only guard, and DuckDB"
 readme = "README.md"
 license = {text = "MIT"}
@@ -22,7 +22,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "pyboltzmann==0.10.1",
+    "pyboltzmann==0.11.0",
     "vitruvio-kernel",
     # The guard. Pure Python and dependency-free: it parses the query, refuses anything that is not a read, and
     # rewrites table names onto the brain's derived tables before the engine sees a character of it.
