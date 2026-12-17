@@ -1,8 +1,9 @@
-# Local Spanish audio extraction
+# Local audio extraction
 
-Run the boundary checks from the repository root with `python -m packages.ingest.workers.audio.check`. Build and run from this directory. The model must be a local CTranslate2 directory containing real files. Copy symlinked snapshot files with dereferencing into a dedicated model directory before mounting. Only that directory is mounted read-only.
+Use a multilingual model for automatic language detection or pass --language with a supported model code. The final JSON record includes the segment count and checksum.
+Run the boundary checks from the repository root with `python -m packages.ingest.workers.audio.test_audio_windows`. Build and run from this directory. The model must be a local CTranslate2 directory containing real files. Copy symlinked snapshot files with dereferencing into a dedicated model directory before mounting. Only that directory is mounted read-only.
 
-Provide two calibration files alongside the weights. Use an authorized Spanish clip of up to 30 seconds, separate from the input, and a matching UTF-8 reference.txt. The worker checks case-insensitive word error rate without punctuation, preserving accents. A result above 5% fails before transcribing the source. That short check detects regressions and does not establish corpus-level quality.
+For optional calibration with `--max-wer 0.05`, provide two calibration files alongside the weights. Use an authorized clip of up to 30 seconds, separate from the input, and a matching UTF-8 reference.txt. The worker checks case-insensitive word error rate without punctuation, preserving accents. A result above 5% fails before transcribing the source. That short check detects regressions and does not establish corpus-level quality.
 
 ```sh
 docker build -t vitruvio-asr:local .

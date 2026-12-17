@@ -17,16 +17,16 @@ class Reference:
     def words(self, pcm: bytes) -> Iterator[Word]:
         self.index += 1
         offset = 0 if self.index == 1 else 28
-        yield Word(28.5 - offset, 29.5 - offset, "señales", 0.9)
+        yield Word(28.5 - offset, 29.5 - offset, "TOKEN1", 0.9)
         if self.index == 2:
-            yield Word(2, 3, "térmicas", 0.95)
+            yield Word(2, 3, "TOKEN2", 0.95)
 
 
-def main() -> None:
+def test_window_boundaries() -> None:
     assert stamp(3599.9999) == "01:00:00.000"
     rows = list(transcribe(BytesIO(bytes(31 * SECOND)), Reference(), 31, 31))
     assert len(rows) == 1
-    assert rows[0]["text"] == "señales térmicas"
+    assert rows[0]["text"] == "TOKEN1 TOKEN2"
     assert rows[0]["locator"] == "t=28.5,31"
     for length in (1, 30, 31, 58, 59, 180):
         spans = list(windows(BytesIO(bytes(length * SECOND)), length))
@@ -42,4 +42,4 @@ def main() -> None:
 
 
 if __name__ == "__main__":
-    main()
+    test_window_boundaries()

@@ -1,4 +1,4 @@
-"""Offline Spanish speech recognition, using bounded mono PCM windows."""
+"""Offline speech recognition, using bounded mono PCM windows."""
 
 from __future__ import annotations
 
@@ -11,6 +11,8 @@ import resource
 import subprocess
 import sys
 import tempfile
+import unicodedata
+from importlib.metadata import version
 from collections.abc import Iterator
 from dataclasses import asdict, dataclass
 from pathlib import Path
@@ -41,18 +43,26 @@ class AsrBackend(Protocol):
 class Whisper:
     """Load an explicit local CTranslate2 model. Never fall back to another precision."""
 
-    def __init__(self) -> None:
+    def __init__(self, language: str | None = None) -> None:
         from faster_whisper import WhisperModel  # type: ignore[import-not-found]
 
+        self.language = language
         self.model = WhisperModel("/model", device="cpu", compute_type="float32", cpu_threads=2, local_files_only=True)
 
     def words(self, pcm: bytes) -> Iterator[Word]:
         import numpy as np
 
         samples = np.frombuffer(pcm, dtype="<i2").astype(np.float32) / 32768
-        segments, _ = self.model.transcribe(
-            samples, language="es", word_timestamps=True, beam_size=5, condition_on_previous_text=False, vad_filter=True
+        segments, info = self.model.transcribe(
+            samples,
+            language=self.language,
+            word_timestamps=True,
+            beam_size=5,
+            condition_on_previous_text=False,
+            vad_filter=True,
         )
+        self.detected = info.language
+        self.probability = info.language_probability
         for segment in segments:
             for word in segment.words or []:
                 yield Word(word.start, word.end, word.word.strip(), word.probability)
@@ -84,6 +94,11 @@ def windows(stream: IO[bytes], limit: float) -> Iterator[tuple[bytes, float, flo
         offset += hop
 
 
+def token(text: str) -> str:
+    """Ignore punctuation drift in overlapping recognition windows."""
+    return "".join(c for c in unicodedata.normalize("NFC", text).casefold() if c.isalnum())
+
+
 def transcribe(stream: IO[bytes], model: AsrBackend, duration: float, limit: float) -> Iterator[dict[str, object]]:
     """Resolve overlap by word midpoint. Keep only the last accepted word across windows."""
     previous: Word | None = None
@@ -97,7 +112,7 @@ def transcribe(stream: IO[bytes], model: AsrBackend, duration: float, limit: flo
             if not word.text or not left <= (start + end) / 2 < right:
                 continue
             if previous:
-                if start < previous.end and previous.text.casefold() == word.text.casefold():
+                if start < previous.end and token(word.text) and token(previous.text) == token(word.text):
                     continue
                 start = max(start, previous.end)
             if end <= start:
@@ -111,6 +126,8 @@ def transcribe(stream: IO[bytes], model: AsrBackend, duration: float, limit: flo
                 "end": accepted[-1].end,
                 "text": " ".join(w.text for w in accepted),
                 "words": [asdict(w) for w in accepted],
+                "language": getattr(model, "detected", None),
+                "language_probability": getattr(model, "probability", None),
             }
     if not decoded or abs(duration - decoded) > 1:
         raise ValueError("incomplete audio coverage")
@@ -142,7 +159,11 @@ def main() -> None:
     parser.add_argument("revision")
     parser.add_argument("--max-seconds", type=int, default=14400)
     parser.add_argument("--max-bytes", type=int, default=500 * 1024 * 1024)
+    parser.add_argument("--language", help="Optional model language. Defaults to automatic detection.")
+    parser.add_argument("--max-wer", type=float, help="Optional calibration threshold for a supplied reference")
     args = parser.parse_args()
+    if args.max_wer is not None and not 0 <= args.max_wer <= 1:
+        parser.error("invalid WER threshold")
     digest = hashlib.sha256()
     with tempfile.TemporaryDirectory() as tmp:
         source = Path(tmp) / "input"
@@ -157,10 +178,8 @@ def main() -> None:
             [
                 "ffprobe",
                 *common,
-                "-select_streams",
-                "a:0",
                 "-show_entries",
-                "stream=codec_type:format=duration,format_name",
+                "stream=codec_type,duration:format=duration,format_name",
                 "-of",
                 "json",
                 str(source),
@@ -170,13 +189,16 @@ def main() -> None:
             timeout=15,
         )
         info = json.loads(probe.stdout)
-        duration = float(info["format"]["duration"])
+        streams = info["streams"]
+        if not streams or any(s["codec_type"] != "audio" for s in streams):
+            raise ValueError("expected audio-only input")
+        duration = float(streams[0].get("duration") or info["format"]["duration"])
         if not info["streams"] or not math.isfinite(duration) or not 0 < duration <= args.max_seconds:
             raise ValueError("invalid audio or duration")
-        model = Whisper()
-        wer = reference_wer(model, Path("/model"))
-        if wer > 0.05:
-            raise ValueError(f"reference WER {wer:.3f} exceeds 0.05")
+        model = Whisper(args.language)
+        wer = reference_wer(model, Path("/model")) if args.max_wer is not None else None
+        if wer is not None and args.max_wer is not None and wer > args.max_wer:
+            raise ValueError(f"reference WER {wer:.3f} exceeds {args.max_wer}")
         print(
             json.dumps(
                 {
@@ -188,7 +210,10 @@ def main() -> None:
                     "duration": duration,
                     "window": WINDOW,
                     "overlap": OVERLAP,
-                    "language": "es",
+                    "language": args.language,
+                    "schema_version": 1,
+                    "runtime": version("faster-whisper"),
+                    "sample_rate": RATE,
                     "beam_size": 5,
                     "vad": True,
                 }
@@ -213,10 +238,27 @@ def main() -> None:
         with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.DEVNULL) as child:
             assert child.stdout
             try:
+                checksum = hashlib.sha256()
+                count = 0
                 for segment in transcribe(child.stdout, model, duration, args.max_seconds):
-                    print(json.dumps(segment, ensure_ascii=False, allow_nan=False))
+                    segment["source_blob"] = "sha256:" + digest.hexdigest()
+                    line = json.dumps(segment, sort_keys=True, allow_nan=False)
+                    checksum.update(line.encode() + b"\n")
+                    print(line)
+                    count += 1
                 if child.wait(timeout=10):
                     raise ValueError("audio decoding failed")
+                print(
+                    json.dumps(
+                        {
+                            "end_of_stream": True,
+                            "segments": count,
+                            "duration": duration,
+                            "sha256": checksum.hexdigest(),
+                            "source_blob": "sha256:" + digest.hexdigest(),
+                        }
+                    )
+                )
             finally:
                 if child.poll() is None:
                     child.kill()

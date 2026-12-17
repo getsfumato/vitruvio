@@ -21,6 +21,8 @@ def main() -> None:
     previous = 0.0
     for line in sys.stdin:
         segment = json.loads(line)
+        if segment.get("end_of_stream"):
+            return
         start, end = segment["start"], segment["end"]
         if not previous <= start < end <= duration + 0.0005:
             raise ValueError("invalid transcript time range")
