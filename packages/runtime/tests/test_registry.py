@@ -854,3 +854,102 @@ class TestWhatAPullReplaces:
     ) -> None:
         registry_root, reference = published
         assert consumer.pull(reference, tag="v1", local=registry_root)["discarded"] == 0
+
+
+@pytest.mark.parametrize("renew", [True, False])
+def test_rejected_patch_refreshes_only_its_own_bearer(monkeypatch: pytest.MonkeyPatch, renew: bool) -> None:
+    """A stale bearer must never be replayed after a challenge, even if renewal fails."""
+    from requests import Response
+
+    from vitruvio.runtime.registry import build_client
+
+    ref = "localhost:5050/a/b"
+    client, _ = build_client(ref, credential_for(ref, anonymous=True), insecure=True)
+    if hasattr(client, "upload_chunk_size"):
+        assert client.upload_chunk_size == 4 * 1024 * 1024
+    registry = client.registry
+    registry.auth.set_token_auth("expired")
+    registry.auth._basic_auth = "test"
+    seen = []
+
+    def respond(method: str, url: str, **kwargs: Any) -> Any:
+        seen.append((method, kwargs["headers"].get("Authorization"), kwargs["data"]))
+        result = Response()
+        result.status_code = 401 if len(seen) == 1 else 202
+        result.headers["Www-Authenticate"] = (
+            'Bearer realm="http://localhost:8000/v2/token",service="empireo-registry",scope="repository:a/b:pull,push"'
+        )
+        return result
+
+    monkeypatch.setattr(registry.session, "request", respond)
+    monkeypatch.setattr(registry.auth, "request_token", lambda header: "new" if renew else None)
+    url = "http://localhost:5050/v2/a/b/blobs/uploads/id"
+    if renew:
+        assert registry.do_request(url, "PATCH", data=b"part").status_code == 202
+        assert seen == [("PATCH", "Bearer expired", b"part"), ("PATCH", "Bearer new", b"part")]
+    else:
+        from oras.auth import AuthenticationException
+
+        with pytest.raises(AuthenticationException, match="authentication"):
+            registry.do_request(url, "PATCH", data=b"part")
+        assert seen == [("PATCH", "Bearer expired", b"part")]
+
+
+def test_upload_resume_requires_explicit_host_and_identity(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from vitruvio.runtime import registry
+
+    ref = "localhost:5050/example/brain"
+    monkeypatch.setenv("XDG_STATE_HOME", str(tmp_path))
+    monkeypatch.setenv("VITRUVIO_RESUME_REGISTRY", "localhost:5050")
+    publisher = credential_for(ref, username="alice", token="synthetic")
+    client = SimpleNamespace(upload_journal=None)
+    for target, account in (
+        (ref, credential_for(ref, anonymous=True)),
+        ("other.test/example/brain", publisher),
+    ):
+        assert registry._enable_resume(client, target, account, insecure=False) is None
+        assert client.upload_journal is None
+    warning = registry._enable_resume(object(), ref, publisher, insecure=False)
+    assert warning
+    assert "unavailable" in warning
+    monkeypatch.setattr(registry, "import_module", lambda name: SimpleNamespace(UploadJournal=lambda d, u: (d, u)))
+    assert registry._enable_resume(client, ref, publisher, insecure=False) is None
+    assert client.upload_journal == (tmp_path / "vitruvio" / "uploads" / "https", "alice")
+    assert registry._enable_resume(client, ref, publisher, insecure=True) is None
+    assert client.upload_journal == (tmp_path / "vitruvio" / "uploads" / "http", "alice")
+    monkeypatch.delenv("VITRUVIO_RESUME_REGISTRY")
+    client.upload_journal = None
+    assert registry._enable_resume(client, ref, publisher, insecure=True) is None
+    assert client.upload_journal is None
+
+
+def test_token_transport_retries_only_transient_failures(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from oras.auth import AuthenticationException
+    from requests.exceptions import Timeout
+
+    from vitruvio.runtime.registry import _TokenTransport
+
+    monkeypatch.setattr("time.sleep", lambda delay: None)
+    session = Mock()
+    transport = _TokenTransport(session)
+    session.request.side_effect = [Timeout(), Mock(status_code=503), Mock(status_code=200), Mock(status_code=403)]
+    assert transport.get("https://example.org/token").status_code == 200
+    with pytest.raises(AuthenticationException, match="refused"):
+        transport.get("https://example.org/token")
+    assert session.request.call_count == 4
+
+
+def test_device_credentials_never_persist_to_docker(monkeypatch: pytest.MonkeyPatch, tmp_path: Path) -> None:
+    from vitruvio.runtime.registry import build_client
+
+    monkeypatch.setenv("DOCKER_CONFIG", str(tmp_path))
+    config = tmp_path / "config.json"
+    config.write_text("{}")
+    ref = "localhost:5050/example/brain"
+    client, _ = build_client(ref, credential_for(ref, username="device", token="synthetic"), insecure=True)
+    assert client.registry.auth._basic_auth
+    assert config.read_text() == "{}"
