@@ -31,7 +31,7 @@ dev = [
     { name = "import-linter", specifier = ">=2.0" },
     { name = "mypy", specifier = ">=1.8.0" },
     { name = "pre-commit", specifier = ">=3.5.0" },
-    { name = "pyboltzmann", extras = ["conformance", "authenticity"], specifier = "==0.11.0" },
+    { name = "pyboltzmann", extras = ["conformance", "authenticity"], specifier = "==0.12.1" },
     { name = "pytest", specifier = ">=8.0.0" },
     { name = "pytest-asyncio", specifier = ">=0.23.0" },
     { name = "pytest-cov", specifier = ">=5.0.0" },
@@ -2231,15 +2231,15 @@ wheels = [
 
 [[package]]
 name = "pyboltzmann"
-version = "0.11.0"
+version = "0.12.1"
 source = { registry = "https://pypi.org/simple" }
 dependencies = [
     { name = "pydantic" },
     { name = "rfc8785" },
 ]
-sdist = { url = "https://files.pythonhosted.org/packages/70/9a/c28548ae7fec9e74184cdb9a78d8628c061d9fa0a87f8cc8b969ec3a14c9/pyboltzmann-0.11.0.tar.gz", hash = "sha256:2cfbcc2c2b0442fdd67e0d632db650adeb5a0a388d2991120ace63b904f2fef6", size = 344758, upload-time = "2026-12-16T01:47:10.208Z" }
+sdist = { url = "https://files.pythonhosted.org/packages/0e/41/f6021f2577a3b31a4d626374673562d0c81b9816902a191f8e45d6bb1eea/pyboltzmann-0.12.1.tar.gz", hash = "sha256:ab36bec2c6582f70e3d7718164706cbbea46380a508cf64edb8d78f1e767cd3c", size = 346570, upload-time = "2026-12-16T18:23:06.847Z" }
 wheels = [
-    { url = "https://files.pythonhosted.org/packages/2a/8c/553c0608562df863343eef41418389579d230206278388711a4cd91224f6/pyboltzmann-0.11.0-py3-none-any.whl", hash = "sha256:533dc5bec05738b55f0d4b2e6ac5e482ced213df1230e0be70cf0810b322df1a", size = 413811, upload-time = "2026-12-16T01:47:08.321Z" },
+    { url = "https://files.pythonhosted.org/packages/c4/cc/fc786542084a0a55ef4b4923a970ada642305973f63715447d38d6b7315a/pyboltzmann-0.12.1-py3-none-any.whl", hash = "sha256:dccb8f8c25932413690ea78dd19cdaadc7688fc7a63b5b7ecc93b8bc978719cb", size = 415661, upload-time = "2026-12-16T18:23:05.123Z" },
 ]
 
 [package.optional-dependencies]
@@ -3796,7 +3796,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pyboltzmann", specifier = "==0.11.0" },
+    { name = "pyboltzmann", specifier = "==0.12.1" },
     { name = "vitruvio-indices", editable = "packages/indices" },
     { name = "vitruvio-kernel", editable = "packages/kernel" },
     { name = "vitruvio-planner", editable = "packages/planner" },
@@ -3832,7 +3832,7 @@ requires-dist = [
     { name = "httpx", marker = "extra == 'api'", specifier = ">=0.27.0" },
     { name = "numpy", specifier = ">=1.26" },
     { name = "pillow", marker = "extra == 'vision'", specifier = ">=10.0.0" },
-    { name = "pyboltzmann", specifier = "==0.11.0" },
+    { name = "pyboltzmann", specifier = "==0.12.1" },
     { name = "pydantic", specifier = ">=2.0.0,<3.0.0" },
     { name = "pypdfium2", marker = "extra == 'vision'", specifier = ">=4.30.0" },
     { name = "sentence-transformers", marker = "extra == 'local-text'", specifier = ">=5.0.0" },
@@ -3862,7 +3862,7 @@ dependencies = [
 requires-dist = [
     { name = "msgspec", specifier = ">=0.18.0" },
     { name = "numpy", specifier = ">=1.26" },
-    { name = "pyboltzmann", specifier = "==0.11.0" },
+    { name = "pyboltzmann", specifier = "==0.12.1" },
     { name = "pyroaring", specifier = ">=1.0.0" },
     { name = "snowballstemmer", specifier = ">=2.2.0" },
     { name = "usearch", specifier = ">=2.12.0" },
@@ -3891,7 +3891,7 @@ vision = [
 [package.metadata]
 requires-dist = [
     { name = "httpx", marker = "extra == 'api'", specifier = ">=0.27.0" },
-    { name = "pyboltzmann", specifier = "==0.11.0" },
+    { name = "pyboltzmann", specifier = "==0.12.1" },
     { name = "pypdfium2", marker = "extra == 'vision'", specifier = ">=4.30.0" },
     { name = "vitruvio-kernel", editable = "packages/kernel" },
 ]
@@ -3913,7 +3913,7 @@ dependencies = [
 requires-dist = [
     { name = "filelock", specifier = ">=3.13.0" },
     { name = "packaging", specifier = ">=23.0" },
-    { name = "pyboltzmann", specifier = "==0.11.0" },
+    { name = "pyboltzmann", specifier = "==0.12.1" },
     { name = "pydantic", specifier = ">=2.0.0,<3.0.0" },
     { name = "tomli-w", specifier = ">=1.0.0" },
 ]
@@ -3931,7 +3931,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pyboltzmann", specifier = "==0.11.0" },
+    { name = "pyboltzmann", specifier = "==0.12.1" },
     { name = "vitruvio-indices", editable = "packages/indices" },
     { name = "vitruvio-kernel", editable = "packages/kernel" },
     { name = "vitruvio-stats", editable = "packages/stats" },
@@ -3962,7 +3962,7 @@ sql = [
 [package.metadata]
 requires-dist = [
     { name = "keyring", marker = "extra == 'keyring'", specifier = ">=25.0.0" },
-    { name = "pyboltzmann", extras = ["oci", "authenticity"], specifier = "==0.11.0" },
+    { name = "pyboltzmann", extras = ["oci", "authenticity"], specifier = "==0.12.1" },
     { name = "vitruvio-embeddings", editable = "packages/embeddings" },
     { name = "vitruvio-indices", editable = "packages/indices" },
     { name = "vitruvio-ingest", editable = "packages/ingest" },
@@ -4012,7 +4012,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "duckdb", specifier = ">=1.3.0" },
-    { name = "pyboltzmann", specifier = "==0.11.0" },
+    { name = "pyboltzmann", specifier = "==0.12.1" },
     { name = "sqlglot", specifier = ">=30.0.0" },
     { name = "vitruvio-kernel", editable = "packages/kernel" },
 ]
@@ -4029,7 +4029,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
-    { name = "pyboltzmann", specifier = "==0.11.0" },
+    { name = "pyboltzmann", specifier = "==0.12.1" },
     { name = "pydantic", specifier = ">=2.0.0,<3.0.0" },
     { name = "vitruvio-kernel", editable = "packages/kernel" },
 ]

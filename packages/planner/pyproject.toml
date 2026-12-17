@@ -22,7 +22,7 @@ classifiers = [
     "Typing :: Typed",
 ]
 dependencies = [
-    "pyboltzmann==0.11.0",
+    "pyboltzmann==0.12.1",
     "vitruvio-kernel",
     "vitruvio-stats",
     "vitruvio-indices",
