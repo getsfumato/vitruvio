@@ -1,4 +1,4 @@
-"""Bounded PDFium and Spanish OCR worker. Input is an original PDF on stdin."""
+"""Bounded PDFium and OCR worker. Input is an original PDF on stdin."""
 
 from __future__ import annotations
 
@@ -10,26 +10,32 @@ import resource
 import subprocess
 import sys
 import tempfile
+import unicodedata
 from pathlib import Path
 from typing import Any
 
 import pypdfium2 as pdfium
 
 
-def extract(page: Any, language: str) -> tuple[str, str]:
+def extract(page: Any, language: str | None) -> tuple[str, str]:
     """Prefer native text. OCR only a limited raster when coverage is low."""
     text_page = page.get_textpage()
     try:
         if text_page.count_chars() > 1_000_000:
             return "", "excessive-text"
-        native = text_page.get_text_bounded().strip()
+        native = unicodedata.normalize("NFC", text_page.get_text_bounded().strip())
+        height = page.get_height()
+        # A header alone says little about the image underneath.
+        body = text_page.get_text_bounded(bottom=height * 0.10, top=height * 0.90)
     finally:
         text_page.close()
-    if sum(c.isalnum() for c in native) >= 20 and "\ufffd" not in native:
+    if sum(c.isalnum() for c in body) >= 20 and "\ufffd" not in native:
         return native, "pdfium"
     width, height = page.get_size()
     if not min(width, height) > 0 or not math.isfinite(max(width, height)):
         return native, "invalid-size"
+    if not language:
+        raise ValueError("OCR requires --language and installed Tesseract data")
     scale = min(300 / 72, 6000 / max(width, height), math.sqrt(16_000_000 / (width * height)))
     bitmap = page.render(scale=scale)
     try:
@@ -38,14 +44,14 @@ def extract(page: Any, language: str) -> tuple[str, str]:
             bitmap.to_pil().save(raster)
             try:
                 result = subprocess.run(
-                    ["tesseract", str(raster), "stdout", "-l", language],
+                    ["tesseract", str(raster), "stdout", "-l", language, "--dpi", str(max(1, round(scale * 72)))],
                     capture_output=True,
                     timeout=60,
                     check=True,
                 )
             except (subprocess.SubprocessError, OSError):
                 return native, "ocr-failed"
-            text = result.stdout.decode("utf-8").strip()
+            text = unicodedata.normalize("NFC", result.stdout.decode("utf-8").strip())
             if len(text) > len(native):
                 return text, "tesseract"
             return native, "pdfium-short"
@@ -58,7 +64,12 @@ def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument("--max-pages", type=int, default=2048)
     parser.add_argument("--max-bytes", type=int, default=200 * 1024 * 1024)
+    parser.add_argument("--language", help="Installed Tesseract pack or combination, required for OCR")
     args = parser.parse_args()
+    if args.language:
+        installed = subprocess.check_output(["tesseract", "--list-langs"], timeout=10).decode().splitlines()[1:]
+        if not set(args.language.split("+")).issubset(installed):
+            parser.error("requested OCR data is unavailable")
     digest = hashlib.sha256()
     with tempfile.TemporaryDirectory() as tmp:
         original = Path(tmp) / "original.pdf"
@@ -81,14 +92,15 @@ def main() -> None:
                 page = doc[i]
                 try:
                     width, height = page.get_size()
-                    text, method = extract(page, "spa")
+                    text, method = extract(page, args.language)
                     review = method != "pdfium" or sum(c.isalnum() for c in text) < 20
                     print(
                         json.dumps(
                             {
                                 "source_blob": "sha256:" + digest.hexdigest(),
                                 "locator": f"page={i + 1}",
-                                "region": [0, 0, width, height],
+                                "region": [0, 0, 1, 1],
+                                "schema_version": 1,
                                 "order": i,
                                 "pages": len(doc),
                                 "text": text,
@@ -96,7 +108,7 @@ def main() -> None:
                                 "review": review,
                                 "pdfium": str(pdfium.PDFIUM_INFO),
                                 "ocr": ocr,
-                                "language": "spa",
+                                "language": args.language if method == "tesseract" else None,
                             },
                             ensure_ascii=False,
                             allow_nan=False,

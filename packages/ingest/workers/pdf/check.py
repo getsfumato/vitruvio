@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+import os
 import subprocess
 import tempfile
 from contextlib import closing
@@ -13,12 +14,12 @@ from reportlab.pdfgen.canvas import Canvas  # type: ignore[import-untyped]
 
 
 def native(path: Path, count: int) -> None:
-    """Generate deterministic Spanish text on each page."""
+    """Generate deterministic text on each page."""
     canvas = Canvas(str(path), pagesize=(600, 300), invariant=1)
     for i in range(count):
         canvas.setFont("Helvetica", 21)
-        canvas.drawString(35, 180, "El pingüino estudia energía y señales en español.")
-        canvas.drawString(35, 135, f"La página número {i + 1} explica la teoría de Fourier.")
+        canvas.drawString(35, 180, "ABC-0123456789 XYZ-9876543210")
+        canvas.drawString(35, 135, f"ID-{i + 1} ABCDEFGHIJKLMNOPQRSTUVWXYZ")
         canvas.showPage()
     canvas.save()
 
@@ -35,18 +36,18 @@ def check(directory: Path) -> None:
         doc[0].render(scale=3).to_pil().save(scan)
     canvas = Canvas(str(mixed), pagesize=(600, 300), invariant=1)
     canvas.setFont("Helvetica", 21)
-    canvas.drawString(35, 180, "La información digital conserva la letra eñe.")
+    canvas.drawString(35, 180, "0123456789 ABCDEFGHIJKLMNOPQRSTUVWXYZ")
     canvas.showPage()
     canvas.drawImage(str(scan), 0, 0, 600, 300)
     canvas.showPage()
     canvas.showPage()
     canvas.save()
-    subprocess.run([run, mixed, output], check=True)
+    subprocess.run([run, mixed, output, "--language", os.environ["OCR_PACK"]], check=True)
     rows = [json.loads(line) for line in output.read_text().splitlines()]
     assert [r["locator"] for r in rows] == ["page=1", "page=2", "page=3"]
-    assert "información" in rows[0]["text"]
+    assert "0123456789" in rows[0]["text"]
     assert rows[1]["method"] == "tesseract"
-    assert "señales en español" in rows[1]["text"]
+    assert "0123456789" in rows[1]["text"]
     assert rows[1]["review"]
     assert rows[2]["review"]
     assert not rows[2]["text"]
@@ -62,7 +63,7 @@ def check(directory: Path) -> None:
             for i, line in enumerate(file, 1):
                 row = json.loads(line)
                 assert row["locator"] == f"page={i}"
-                assert "pingüino" in row["text"]
+                assert "ABC-0123456789" in row["text"]
                 assert not row["review"]
             assert i == n
 
