@@ -17,6 +17,23 @@ from typing import Any
 import pypdfium2 as pdfium
 
 
+def native_regions(page: Any) -> list[list[float]]:
+    """PDFium text rectangles as normalized top-left coordinates."""
+    width, height = page.get_size()
+    if min(width, height) <= 0:
+        return []
+    text = page.get_textpage()
+    try:
+        regions = []
+        for index in range(min(text.count_rects(), 8192)):
+            left, bottom, right, top = text.get_rect(index)
+            box = (left / width, 1 - top / height, right / width, 1 - bottom / height)
+            regions.append([max(0.0, min(1.0, value)) for value in box])
+        return regions
+    finally:
+        text.close()
+
+
 def extract(page: Any, language: str | None) -> tuple[str, str]:
     """Prefer native text. OCR only a limited raster when coverage is low."""
     text_page = page.get_textpage()
@@ -91,7 +108,6 @@ def main() -> None:
             for i in range(len(doc)):
                 page = doc[i]
                 try:
-                    width, height = page.get_size()
                     text, method = extract(page, args.language)
                     review = method != "pdfium" or sum(c.isalnum() for c in text) < 20
                     print(
@@ -100,6 +116,7 @@ def main() -> None:
                                 "source_blob": "sha256:" + digest.hexdigest(),
                                 "locator": f"page={i + 1}",
                                 "region": [0, 0, 1, 1],
+                                "text_regions": native_regions(page) if method == "pdfium" else [],
                                 "schema_version": 1,
                                 "order": i,
                                 "pages": len(doc),
