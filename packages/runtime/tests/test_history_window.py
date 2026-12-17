@@ -45,8 +45,8 @@ def long_history(service: BrainService, tmp_path: Path, monkeypatch: pytest.Monk
     ticks = itertools.count()
     monkeypatch.setattr(snapshot_module, "utc_timestamp", lambda: utc_timestamp(start + timedelta(seconds=next(ticks))))
     for number in range(SNAPSHOTS):
-        source = tmp_path / f"apunte-{number}.md"
-        source.write_text(f"# Apunte {number}\n\nEl apunte numero {number} dice algo distinto.\n", encoding="utf-8")
+        source = tmp_path / f"fixture-{number}.md"
+        source.write_text(f"# Fixture {number}\n\nID-{number}.\n", encoding="utf-8")
         service.register(Evidence.from_path(source, media_type="text/markdown"))
     return service
 
@@ -335,8 +335,8 @@ class TestSharedIntegrity:
         service = BrainService(resolve(brain=tmp_path / "brain", config=config_file, assisted_by=[]))
         registered = []
         for number in range(3):
-            source = tmp_path / f"apunte-{number}.md"
-            source.write_text(f"# Apunte {number}\n\nTexto {number}.\n", encoding="utf-8")
+            source = tmp_path / f"fixture-{number}.md"
+            source.write_text(f"# Fixture {number}\n\nID-{number}.\n", encoding="utf-8")
             registered.append(str(service.register(Evidence.from_path(source, media_type="text/markdown"))["block_id"]))
         service.redact(registered[0], memory_type="canonical", reason="personal data")
 
@@ -358,3 +358,15 @@ def test_zero_limit_returns_counts_without_rows(long_history: BrainService) -> N
     page = long_history.history(limit=2, offset=1, include_snapshots=False)
     assert page["snapshots"] == []
     assert page["commits"] == long_history.history()["commits"][1:3]
+
+
+def test_equal_timestamps_do_not_repeat_or_drop_commits(service: BrainService, monkeypatch: pytest.MonkeyPatch) -> None:
+    fixed = utc_timestamp(datetime.now(UTC))
+    monkeypatch.setattr(snapshot_module, "utc_timestamp", lambda: fixed)
+    for index in range(4):
+        service.register(Evidence.from_bytes(str(index).encode(), origin=f"fixture:{index}", media_type="text/plain"))
+    rows = service.history()["commits"]
+    pages = [service.history(limit=1, offset=i, include_snapshots=False)["commits"][0] for i in range(len(rows))]
+    assert digests(pages) == digests(rows)
+    assert len(set(digests(pages))) == 4
+    assert pages[0]["head"]
