@@ -13,3 +13,10 @@ saved account. Add the suggested namespace to your project if desired.
 Push and pull use ordinary OCI credentials. Use `vitruvio empireo logout`
 to revoke the token and forget it locally. If offline, revoke it later
 in Settings. Device login requires the server's public OAuth client.
+
+The CLI prefers the system keyring. Without it, the credentials file uses
+mode 0600. Do not copy it between devices. Sign in separately on each device
+so that revoking one token leaves the others working. CLI tokens last 90 days.
+After expiry, run login again. A denied or expired authorization or a failed
+connection exits with code 9. Use `vitruvio --json empireo status` to inspect
+the local credential source without displaying the token.
