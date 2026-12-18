@@ -23,8 +23,9 @@ DEVICE = {
 }
 
 
+@pytest.mark.parametrize("offline_logout", [False, True])
 @pytest.mark.parametrize("use_keyring", [False, True])
-def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring):
+def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring, offline_logout):
     from vitruvio.runtime import registry
 
     monkeypatch.setenv("VITRUVIO_EMPIREO_HOST", "empireo.sh")
@@ -57,6 +58,8 @@ def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring):
 
     def call(url, **kwargs):
         calls.append((url, kwargs))
+        if offline_logout and kwargs.get("method") == "DELETE":
+            raise CredentialError("remote unavailable")
         return next(replies)
 
     monkeypatch.setattr(empireo, "_call", call)
@@ -64,6 +67,8 @@ def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring):
         assert main(["--json", "empireo", command]) == 0
         output = capsys.readouterr()
         assert json.loads(output.out)["ok"]
+        if command == "logout":
+            assert json.loads(output.out)["data"]["revoked"] is not offline_logout
         for hidden in [pat, "never_display_this", "secret_access"]:
             assert hidden not in output.out + output.err
         if command == "login":
