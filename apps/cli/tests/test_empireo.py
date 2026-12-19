@@ -75,6 +75,9 @@ def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring, offline_logout
             path = registry.credentials_file()
             if use_keyring:
                 assert list(secrets.values()) == [pat]
+                ((_, account),) = secrets
+                assert "\x00" not in account
+                assert json.loads(account) == ["registry.empireo.sh", "alice"]
                 assert not path.exists()
             else:
                 assert path.stat().st_mode & 0o777 == 0o600

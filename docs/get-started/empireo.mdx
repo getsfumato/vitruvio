@@ -24,3 +24,12 @@ to inspect the local credential source without displaying the token.
 If remote revocation fails, logout warns you and still exits successfully
 when local removal succeeds. In scripts, check `data.revoked` in the output
 of `vitruvio --json empireo logout`. If false, revoke the token in Settings.
+
+### Upgrading from 0.37.0 with a system keyring
+
+Older clients used a NUL separator in the registry account name. GNOME
+Secret Service rejects that character. If login failed, retry with the
+updated client. If your keyring accepted the old format, log out with the
+old client before upgrading, then sign in again. If you already upgraded,
+revoke the previous token in Empireo Settings and remove the old entry
+from your keyring. File-backed credentials keep their existing format.
