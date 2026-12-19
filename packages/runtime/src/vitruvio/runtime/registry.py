@@ -174,6 +174,11 @@ SERVICE = "vitruvio-registry"
 """Keyring service name."""
 
 
+def _keyring_account(host: str, username: str) -> str:
+    """Encode both fields unambiguously without NULs, which D-Bus strings forbid."""
+    return json.dumps([host, username], ensure_ascii=True, separators=(",", ":"))
+
+
 def store(host: str, username: str, token: str) -> str:
     """
     Save a credential, preferring the system keyring.
@@ -188,7 +193,7 @@ def store(host: str, username: str, token: str) -> str:
     """
     module = _keyring()
     if module is not None:
-        module.set_password(SERVICE, f"{host}\x00{username}", token)
+        module.set_password(SERVICE, _keyring_account(host, username), token)
         _remember_username(host, username)
         return "keyring"
 
@@ -226,7 +231,7 @@ def forget(host: str) -> bool:
     usernames = _read_usernames()
     if module is not None and host in usernames:
         try:
-            module.delete_password(SERVICE, f"{host}\x00{usernames[host]}")
+            module.delete_password(SERVICE, _keyring_account(host, usernames[host]))
         except Exception as error:  # any backend failure is the same outcome to a caller: the secret is still there
             refused = f"{type(error).__name__}: {error}"
         else:
@@ -409,7 +414,7 @@ def credential_for(  # noqa: PLR0911
     module = _keyring()
     usernames = _read_usernames()
     if module is not None and host in usernames:
-        held = module.get_password(SERVICE, f"{host}\x00{usernames[host]}")
+        held = module.get_password(SERVICE, _keyring_account(host, usernames[host]))
         if held:
             return Credential(
                 host=host, username=usernames[host], token=Secret(held, source="keyring"), source="keyring"
