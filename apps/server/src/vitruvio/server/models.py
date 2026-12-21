@@ -14,6 +14,7 @@ class StrictModel(BaseModel):
 class BrainRef(StrictModel):
     repository: str = Field(min_length=1)
     tag: str = Field(min_length=1)
+    expected_manifest_digest: str | None = Field(default=None, pattern=r"^sha256:[0-9a-f]{64}$")
 
 
 class BrainConfig(StrictModel):

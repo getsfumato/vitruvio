@@ -877,3 +877,31 @@ def test_model_profile_never_bypasses_endpoint_policy(tmp_path, monkeypatch):
         brain.select_query_model(installed, tmp_path, target, BrainConfig())
     brain.select_query_model(installed, tmp_path, target, BrainConfig(embedding={"text": {"provider": "hashing"}}))
     assert installed.service is None
+
+
+@pytest.mark.asyncio
+async def test_manifest_precondition_on_cached_search(published: tuple[Path, str, BrainService]) -> None:
+    _, reference, _ = published
+    ref = {"repository": reference, "tag": "v1"}
+    payload = {"brain": ref, "text": "Original"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=query.app), base_url="http://test") as client:
+        response = await client.post("/v1/search", json=payload)
+        ref["expected_manifest_digest"] = response.json()["data"]["manifest_digest"]
+        assert (await client.post("/v1/search", json=payload)).status_code == 200
+        ref["expected_manifest_digest"] = "sha256:" + "0" * 64
+        changed = await client.post("/v1/search", json=payload)
+        assert changed.status_code == 409
+        assert changed.json()["error"]["code"] == "MANIFEST_CHANGED"
+        ref["expected_manifest_digest"] = "invalid"
+        assert (await client.post("/v1/search", json=payload)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_manifest_precondition_at_job_start(published: tuple[Path, str, BrainService]) -> None:
+    _, reference, _ = published
+    request = _document_request(reference)
+    request.brain.expected_manifest_digest = "sha256:" + "0" * 64
+    with pytest.raises(brain.ManifestChangedError):
+        await processing.process_job(
+            request, "stale", lambda *_: pytest.fail("published"), lambda *_: pytest.fail("read")
+        )

@@ -129,3 +129,7 @@ An unsigned governed head is served with a warning; a head the pull gate does no
 ## Next
 
 [The ingest API](/server/ingest-api): jobs, items, and the tag the worker publishes.
+
+## Pinning a manifest
+
+Set `brain.expected_manifest_digest` to the OCI manifest digest (sha256 followed by a colon and 64 lowercase hex digits) to require that exact version. The server checks the tag before cache reuse or job processing and verifies the installed manifest. A mismatch returns HTTP 409 with `MANIFEST_CHANGED` for queries or fails the queued job with that code. Resolve and authorize the new version before resubmitting. Omit the field to follow the tag.

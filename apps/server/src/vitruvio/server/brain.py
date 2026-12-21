@@ -41,6 +41,13 @@ class TagMovedError(VitruvioError):
     http_status = 409
 
 
+class ManifestChangedError(TagMovedError):
+    """The requested manifest is no longer at the authorized tag."""
+
+    code = "MANIFEST_CHANGED"
+    retryable = False
+
+
 class DestinationRefusedError(VitruvioError):
     """A request named a host this deployment has not approved for its credentials.
 
@@ -238,7 +245,10 @@ def resolve_remote(service: BrainService, brain: BrainRef) -> RemoteManifest:
     remote = RemoteOps(service.session)
     prepared = remote._prepare(brain.repository, tag=brain.tag, local=local_registry())
     resolved = remote._run(remote._request(prepared.client.resolve(prepared.effective, prepared.tag)))
-    return RemoteManifest(str(manifest_wire(resolved)["digest"]), remote, prepared, resolved)
+    digest = str(manifest_wire(resolved)["digest"])
+    if brain.expected_manifest_digest is not None and digest != brain.expected_manifest_digest:
+        raise ManifestChangedError("the tag no longer references the requested manifest")
+    return RemoteManifest(digest, remote, prepared, resolved)
 
 
 def installed_manifest_digest(layout: Path, tag: str) -> str | None:
@@ -263,6 +273,8 @@ def install(service: BrainService, brain: BrainRef, expected_digest: str) -> Ins
     service.init(write_config=False)
     pulled = service.pull(brain.repository, tag=brain.tag, local=local_registry())
     observed = installed_manifest_digest(service.config.brain, brain.tag)
+    if brain.expected_manifest_digest is not None and observed != brain.expected_manifest_digest:
+        raise ManifestChangedError("the installed manifest differs from the requested manifest")
     if observed != expected_digest:
         raise TagMovedError("the OCI tag moved while the brain was being installed")
     verification = service.verify()
