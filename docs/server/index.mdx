@@ -8,7 +8,7 @@ would otherwise shell out for — *search this brain*, *ingest these documents i
 installed on the caller, and without a brain installed on the server.
 
 ```bash
-docker run --rm -p 8080:8080 -e VITRUVIO_SERVER_ALLOWED_REGISTRIES=ghcr.io ghcr.io/getsfumato/vitruvio-server
+docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8080:8080 -e VITRUVIO_SERVER_ALLOWED_REGISTRIES=ghcr.io ghcr.io/getsfumato/vitruvio-server
 ```
 
 ## Three roles, one image
@@ -45,8 +45,7 @@ days of job results, and an instance that dies mid-job loses nothing another one
 - **Credentials in the environment**, the same variables the CLI reads, and an explicit list of the registries the
   server may present them to. Unset, every remote registry is refused.
 - **Redis**, for the ingest role and its worker. The query role does not use it.
-- **A private network.** The server has no HTTP authentication of its own. Put it behind a gateway that has, or keep
-  it off the public internet.
+- **A private network.** Configure [gateway and registry credentials](/server/docker#credentials) for hosted use.
 
 ## Versions
 

@@ -29,6 +29,9 @@ def parser() -> argparse.ArgumentParser:
     for role in ("query", "ingest"):
         api = roles.add_parser(role, help=ROLES[role], description=ROLES[role])
         api.add_argument(
+            "--insecure-local", action="store_true", help="allow local development without gateway credentials"
+        )
+        api.add_argument(
             "--host",
             default=os.environ.get("VITRUVIO_SERVER_HOST", DEFAULT_HOST),
             help="interface to bind (default: $VITRUVIO_SERVER_HOST, else %(default)s)",
@@ -51,6 +54,8 @@ def main(argv: Sequence[str] | None = None) -> None:
         run_worker()
         return
 
+    if args.insecure_local:
+        os.environ["VITRUVIO_SERVER_INSECURE_LOCAL"] = "1"
     import uvicorn
 
     # The import string rather than the app object: uvicorn imports it on start, so `--help` and an argument error

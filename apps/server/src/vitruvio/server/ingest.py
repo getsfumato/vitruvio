@@ -16,7 +16,7 @@ import redis.asyncio as redis
 from fastapi import FastAPI, HTTPException
 
 from vitruvio.kernel import ConfigError
-from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential
+from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential, validate_auth
 from vitruvio.server.brain import make_service
 from vitruvio.server.models import IngestionRequest
 from vitruvio.server.response import envelope, install_errors
@@ -28,6 +28,7 @@ RESULT_TTL = 7 * 24 * 60 * 60
 
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
+    validate_auth()
     client = redis.from_url(
         os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
     )

@@ -43,6 +43,14 @@ async def read_document(uri: str, max_bytes: int) -> bytes:
 
 
 def _read_s3(bucket: str, key: str, max_bytes: int) -> bytes:
+    prefixes = os.environ.get("VITRUVIO_SERVER_ALLOWED_S3_PREFIXES", "").split(",")
+    uri = f"s3://{bucket}/{key}"
+    if any(part in {".", ".."} for part in key.split("/")) or not any(
+        uri.startswith(prefix.strip().rstrip("/") + "/")
+        for prefix in prefixes
+        if prefix.strip().startswith(f"s3://{bucket}/")
+    ):
+        raise EvidenceRefusedError("S3 document is outside the approved prefixes")
     import boto3
 
     client = boto3.client("s3", endpoint_url=os.environ.get("VITRUVIO_SERVER_S3_ENDPOINT"))

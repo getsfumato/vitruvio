@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from vitruvio.kernel import ExitCode, VitruvioError
-from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential
+from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential, validate_auth
 from vitruvio.server.brain import (
     InstalledBrain,
     RemoteManifest,
@@ -84,15 +84,13 @@ class QueryCache:
         # In-flight failures have different retry semantics for callers following a mutable tag.
         if request.brain.expected_manifest_digest is not None:
             identity += "\0pinned"
-        delegated = credential.get()
-        if delegated:
-            identity += "\0" + delegated.reveal()
         return hashlib.sha256(identity.encode()).hexdigest()
 
     async def acquire(self, request: BrainRequest) -> CacheEntry:
         bind_repository(request.brain.repository, credential.get())
         remote = await asyncio.to_thread(self._resolve, request)
         key = self._key(request, remote.digest)
+        retry_shared_failure = credential.get() is not None
         while True:
             async with self._lock:
                 entry = self._entries.get(key)
@@ -114,16 +112,29 @@ class QueryCache:
             try:
                 # Shielded: a waiter that is cancelled must not cancel the future the installer still has to fill.
                 installed = await asyncio.shield(entry.ready)
+            except BaseException as error:
+                await self.release(entry)
+                # The installer may have used a different, now expired credential.
+                # Retry only once, using this request's independently resolved manifest.
+                if (
+                    retry_shared_failure
+                    and isinstance(error, VitruvioError)
+                    and error.code in {"CREDENTIAL_MISSING", "REGISTRY_FAILED"}
+                ):
+                    retry_shared_failure = False
+                    continue
+                raise
+            try:
+                if not installed.governed or await asyncio.to_thread(remote.signatures) == entry.signatures:
+                    return entry
+                # A new signature retires the old entry even when the manifest is unchanged.
+                async with self._lock:
+                    if self._entries.get(key) is entry:
+                        del self._entries[key]
             except BaseException:
+                # use() only takes ownership after acquire returns successfully.
                 await self.release(entry)
                 raise
-            if not installed.governed or await asyncio.to_thread(remote.signatures) == entry.signatures:
-                return entry
-            # Signatures are referrers, so they land without changing the manifest digest this entry is keyed by. A
-            # governed head whose referrers changed is retired; the next pass installs it afresh and sees them.
-            async with self._lock:
-                if self._entries.get(key) is entry:
-                    del self._entries[key]
             await self.release(entry)
 
     async def _install(self, entry: CacheEntry, request: BrainRequest, remote: RemoteManifest) -> None:
@@ -188,6 +199,7 @@ cache = QueryCache()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    validate_auth()
     try:
         yield
     finally:
