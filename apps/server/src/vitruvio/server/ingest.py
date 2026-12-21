@@ -59,7 +59,10 @@ async def submit(request: IngestionRequest) -> dict[str, Any]:
         raise ConfigError("ingestion requires a declared actor in config.actor")
     secret = credential.get()
     bind_repository(request.brain.repository, secret)
-    payload = request.model_dump_json()
+    # Older workers reject unknown fields, even when their value is null.
+    payload = request.model_dump_json(
+        exclude={"brain": {"expected_manifest_digest"}} if request.brain.expected_manifest_digest is None else None
+    )
     ceiling = int(os.environ.get("VITRUVIO_SERVER_MAX_JOB_BYTES", str(8 * 1024 * 1024)))
     if len(payload.encode("utf-8")) > ceiling:
         raise HTTPException(status_code=413, detail=f"job request exceeds the {ceiling} byte limit")

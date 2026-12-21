@@ -259,8 +259,9 @@ async def test_nullable_configuration_is_accepted_and_malformed_configuration_is
     assert response.json()["error"]["code"] == "CONFIG_INVALID"
 
 
+@pytest.mark.parametrize("pinned", [True, False])
 def test_install_refuses_an_artifact_other_than_the_resolved_manifest(
-    published: tuple[Path, str, BrainService], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    pinned: bool, published: tuple[Path, str, BrainService], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The tag moves A -> B -> A around the pull: B is what arrived, and A is what a second resolve would bless."""
     registry, reference, source = published
@@ -282,8 +283,12 @@ def test_install_refuses_an_artifact_other_than_the_resolved_manifest(
         return pulled
 
     monkeypatch.setattr(BrainService, "pull", pull_then_restore)
-    with pytest.raises(brain.TagMovedError):
+    if pinned:
+        ref.expected_manifest_digest = resolved.digest
+    with pytest.raises(brain.TagMovedError) as caught:
         brain.install(brain.make_service(tmp_path / "install", ref, config), ref, resolved.digest)
+    assert caught.value.code == ("MANIFEST_CHANGED" if pinned else "OCI_TAG_MOVED")
+    assert caught.value.retryable is not pinned
 
 
 @pytest.mark.asyncio
@@ -700,6 +705,9 @@ async def test_redis_job_submission_and_worker_result(monkeypatch: pytest.Monkey
         submitted = await client.post("/v1/ingestions", json=body)
         assert submitted.status_code == 202
         job_id = submitted.json()["data"]["job_id"]
+        queued = await async_client.hget(f"{ingest.JOB_PREFIX}{job_id}", "request")
+        assert queued is not None
+        assert json.loads(queued)["brain"] == body["brain"]
         waiting = await client.get(f"/v1/ingestions/{job_id}")
         assert waiting.json()["data"]["status"] == "queued"
 
@@ -877,3 +885,57 @@ def test_model_profile_never_bypasses_endpoint_policy(tmp_path, monkeypatch):
         brain.select_query_model(installed, tmp_path, target, BrainConfig())
     brain.select_query_model(installed, tmp_path, target, BrainConfig(embedding={"text": {"provider": "hashing"}}))
     assert installed.service is None
+
+
+@pytest.mark.asyncio
+async def test_manifest_precondition_on_cached_search(published: tuple[Path, str, BrainService]) -> None:
+    _, reference, _ = published
+    ref = {"repository": reference, "tag": "v1"}
+    payload = {"brain": ref, "text": "Original"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=query.app), base_url="http://test") as client:
+        response = await client.post("/v1/search", json=payload)
+        ref["expected_manifest_digest"] = response.json()["data"]["manifest_digest"]
+        assert (await client.post("/v1/search", json=payload)).status_code == 200
+        ref["expected_manifest_digest"] = "sha256:" + "0" * 64
+        changed = await client.post("/v1/search", json=payload)
+        assert changed.status_code == 409
+        assert changed.json()["error"]["code"] == "MANIFEST_CHANGED"
+        ref["expected_manifest_digest"] = "invalid"
+        assert (await client.post("/v1/search", json=payload)).status_code == 422
+
+
+@pytest.mark.asyncio
+async def test_manifest_precondition_at_job_start(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, reference, source = published
+    request = _document_request(reference)
+    digest = brain.resolve_remote(source, request.brain).digest
+    request.brain.expected_manifest_digest = digest
+    server = fakeredis.FakeServer()
+    queue = fakeredis.FakeRedis(server=server, decode_responses=True)
+    async with fakeredis.aioredis.FakeRedis(server=server, decode_responses=True) as client:
+        monkeypatch.setattr(ingest.app.state, "redis", client, raising=False)
+        job_id = (await ingest.submit(request))["data"]["job_id"]
+        key = f"{ingest.JOB_PREFIX}{job_id}"
+        queued = await client.hget(key, "request")
+        assert queued is not None
+        assert json.loads(queued)["brain"]["expected_manifest_digest"] == digest
+
+        source.register(Evidence.from_bytes(b"Moved", origin="test:moved", media_type="text/plain"))
+        await source.push_async(reference, tag="v1", local=registry)
+        assert (
+            brain.resolve_remote(source, request.brain.model_copy(update={"expected_manifest_digest": None})).digest
+            != digest
+        )
+        consumer = worker.Worker(queue)
+        batches: Any = queue.xreadgroup(worker.GROUP, consumer.name, {ingest.STREAM: ">"})
+        await asyncio.to_thread(consumer._deliver, *batches[0][1][0])
+        record = await client.hgetall(key)
+        assert record["status"] == "failed"
+        error = json.loads(record["error"])
+        assert error["code"] == "MANIFEST_CHANGED"
+        assert error["retryable"] is False
+        assert "prepared" not in record
+        assert "result" not in record
+        assert queue.xpending(ingest.STREAM, worker.GROUP)["pending"] == 0

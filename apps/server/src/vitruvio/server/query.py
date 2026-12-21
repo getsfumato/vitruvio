@@ -81,6 +81,9 @@ class QueryCache:
             sort_keys=True,
             separators=(",", ":"),
         )
+        # In-flight failures have different retry semantics for callers following a mutable tag.
+        if request.brain.expected_manifest_digest is not None:
+            identity += "\0pinned"
         delegated = credential.get()
         if delegated:
             identity += "\0" + delegated.reveal()
