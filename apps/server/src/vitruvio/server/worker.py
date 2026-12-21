@@ -214,8 +214,8 @@ class Worker:
 
         scope = delegated_bearer.set(None)
         try:
-            if raw := values.pop("registry_bearer", None):
-                bind_repository(request.brain.repository, Secret(raw, "job"))
+            raw = values.pop("registry_bearer", None)
+            bind_repository(request.brain.repository, Secret(raw, "job") if raw else None)
             return self._execute(job_id, lease, key, values, request)
         except VitruvioError as error:
             self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))

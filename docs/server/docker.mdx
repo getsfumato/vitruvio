@@ -4,7 +4,7 @@ description: "One image. Start the query API in one command, bring up ingest and
 ---
 
 ```bash
-docker run --rm -p 8080:8080 -e VITRUVIO_SERVER_ALLOWED_REGISTRIES=ghcr.io ghcr.io/getsfumato/vitruvio-server
+docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8080:8080 -e VITRUVIO_SERVER_ALLOWED_REGISTRIES=ghcr.io ghcr.io/getsfumato/vitruvio-server
 ```
 
 That is the query API on `localhost:8080`, allowed to read brains from `ghcr.io`. There is nothing to install: the
@@ -45,12 +45,14 @@ anywhere.
 ```yaml
 # Vitruvio Server: the query API, the ingest API, the ingest worker, and the Redis the last two share.
 #
-#   docker compose -f apps/server/compose.yaml up
+#   VITRUVIO_SERVER_INSECURE_LOCAL=1 docker compose -f apps/server/compose.yaml up
 #
 # VITRUVIO_VERSION pins the image tag (default: latest). Variables listed without a value are passed through from
 # the shell or a .env next to this file, and only when set there.
 
 x-env: &env
+  VITRUVIO_SERVER_INSECURE_LOCAL:
+  VITRUVIO_SERVER_ALLOWED_S3_PREFIXES:
   VITRUVIO_SERVER_ALLOWED_REGISTRIES: ${VITRUVIO_SERVER_ALLOWED_REGISTRIES:-ghcr.io,docker.io}
   # Read by ingest and worker; query ignores it.
   VITRUVIO_SERVER_REDIS_URL: redis://redis:6379/0
@@ -80,8 +82,11 @@ services:
 
   query:
     <<: *server
+    environment:
+      <<: *env
+      VITRUVIO_SERVER_AUTH_TOKEN:
     command: ["query"]
-    ports: ["${VITRUVIO_QUERY_PORT:-8080}:8080"]
+    ports: ["127.0.0.1:${VITRUVIO_QUERY_PORT:-8080}:8080"]
     # python-slim has no curl; urlopen raises on any non-2xx, which is the non-zero exit.
     healthcheck: &http-health
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=3)"]
@@ -92,8 +97,11 @@ services:
 
   ingest:
     <<: *server
+    environment:
+      <<: *env
+      VITRUVIO_SERVER_AUTH_TOKEN:
     command: ["ingest"]
-    ports: ["${VITRUVIO_INGEST_PORT:-8081}:8080"]
+    ports: ["127.0.0.1:${VITRUVIO_INGEST_PORT:-8081}:8080"]
     depends_on:
       redis: { condition: service_healthy }
     # Its /health/ready pings Redis, so this covers the dependency too.
@@ -118,7 +126,7 @@ volumes:
 ```
 
 ```bash
-docker compose up                       # query on 8080, ingest on 8081, a worker, Redis
+VITRUVIO_SERVER_INSECURE_LOCAL=1 docker compose up                       # query on 8080, ingest on 8081, a worker, Redis
 curl -s localhost:8081/health/ready     # ingest's readiness also pings Redis
 ```
 
@@ -136,8 +144,8 @@ The file reads a few things from the shell, or from a `.env` beside it:
 The image's entrypoint is the `vitruvio-server` command and its default argument is `query`:
 
 ```bash
-docker run --rm -p 8080:8080 ghcr.io/getsfumato/vitruvio-server             # query
-docker run --rm -p 8081:8080 ghcr.io/getsfumato/vitruvio-server ingest      # ingest API
+docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8080:8080 ghcr.io/getsfumato/vitruvio-server             # query
+docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8081:8080 ghcr.io/getsfumato/vitruvio-server ingest      # ingest API
 docker run --rm --init       ghcr.io/getsfumato/vitruvio-server worker      # ingest worker
 docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 ```
@@ -190,8 +198,12 @@ operator wrote rather than to the request:
   it. On Linux: `-v "$SSH_AUTH_SOCK:/ssh-agent" -e SSH_AUTH_SOCK=/ssh-agent`. On macOS Docker Desktop the host
   socket cannot be mounted; use `-v /run/host-services/ssh-auth.sock:/ssh-agent` instead.
 
-**The server has no HTTP authentication.** Anyone who can reach the port can read every brain the credentials can.
-Deploy it on a private network or behind a gateway that authenticates.
+Hosted APIs require `VITRUVIO_SERVER_AUTH_TOKEN` and a matching `Authorization: Bearer ...` outside health probes.
+Supply `X-Registry-Authorization: Bearer ...` for each registry operation. Workers require this delegation on queued jobs too.
+Drain legacy jobs before upgrading. Keep Redis and both APIs private. Only isolated development may use
+`--insecure-local` or `VITRUVIO_SERVER_INSECURE_LOCAL=1` across all roles to allow ambient credentials.
+Set `VITRUVIO_SERVER_ALLOWED_S3_PREFIXES` to comma-separated directory URIs such as `s3://data/docs/` on workers.
+S3 access is denied by default.
 
 ## Pin, upgrade, build
 

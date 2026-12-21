@@ -23,7 +23,7 @@ npx skills add getsfumato/vitruvio
 ## Run it as a server
 
 ```console
-docker run --rm -p 8080:8080 -e VITRUVIO_SERVER_ALLOWED_REGISTRIES=ghcr.io ghcr.io/getsfumato/vitruvio-server
+docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8080:8080 -e VITRUVIO_SERVER_ALLOWED_REGISTRIES=ghcr.io ghcr.io/getsfumato/vitruvio-server
 ```
 
 The query API, and with [`apps/server/compose.yaml`](apps/server/compose.yaml) the ingest API and its worker too:

@@ -13,14 +13,14 @@ reference.
 One container, the query API only:
 
 ```sh
-docker run --rm -p 8080:8080 -e VITRUVIO_SERVER_ALLOWED_REGISTRIES=ghcr.io ghcr.io/getsfumato/vitruvio-server
+docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8080:8080 -e VITRUVIO_SERVER_ALLOWED_REGISTRIES=ghcr.io ghcr.io/getsfumato/vitruvio-server
 curl -s localhost:8080/health/ready
 ```
 
 Everything — query, ingest, worker and the Redis they share — from a checkout:
 
 ```sh
-docker compose -f apps/server/compose.yaml up
+VITRUVIO_SERVER_INSECURE_LOCAL=1 docker compose -f apps/server/compose.yaml up
 ```
 
 That publishes query on `8080` and ingest on `8081`. Registry credentials come from the shell or from a `.env`
@@ -40,8 +40,8 @@ uv run vitruvio-server worker
 `ghcr.io/getsfumato/vitruvio-server` has `vitruvio-server` as its entrypoint and `query` as its default argument:
 
 ```sh
-docker run --rm -p 8080:8080 ghcr.io/getsfumato/vitruvio-server            # query
-docker run --rm -p 8081:8080 ghcr.io/getsfumato/vitruvio-server ingest     # ingest API
+docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8080:8080 ghcr.io/getsfumato/vitruvio-server            # query
+docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8081:8080 ghcr.io/getsfumato/vitruvio-server ingest     # ingest API
 docker run --rm --init       ghcr.io/getsfumato/vitruvio-server worker     # ingest worker
 docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 ```
@@ -105,8 +105,7 @@ for both. The server therefore only presents credentials to destinations the ope
   `config.embedding.<kind>.base_url`, compared exactly after trimming a trailing slash. A request that names no
   `base_url` uses the provider's own endpoint, which needs no listing. Any other endpoint is refused the same way.
 
-**The server has no HTTP authentication of its own.** Deploy it on a private network or behind a gateway that
-authenticates.
+Keep both APIs on a private network. See Gateway credentials below before upgrading.
 
 ## API
 
@@ -179,8 +178,12 @@ The gateway can delegate a short-lived OCI pull or draft token using
 `X-Registry-Authorization: Bearer ...`. Restrict the registry allowlist,
 strip incoming client credentials at the gateway and use a private network.
 The delegated token is bound to the normalized request repository. Query
-installations are isolated by credential and re-resolve the manifest per call.
-Without delegation, existing environment-based credentials still apply.
+installations reuse verified bytes only after resolving the manifest with the current credential on every call.
+Both APIs refuse startup without a gateway token. Delegation is mandatory for hosted registry operations and jobs.
+Drain older jobs before upgrading. For isolated development only, set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on
+all roles (or use `--insecure-local` for a standalone API) to permit ambient credentials and unauthenticated
+access when no gateway token is configured. Workers deny S3 unless `VITRUVIO_SERVER_ALLOWED_S3_PREFIXES`
+lists approved comma-separated directory URIs such as `s3://data/docs/`.
 
 Redis is a secret-bearing service. Restrict access, protect transport and
 disable command logging. A queued job retains its token until terminal state

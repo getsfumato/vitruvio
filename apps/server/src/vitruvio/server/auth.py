@@ -18,6 +18,16 @@ HEADER = "X-Registry-Authorization"
 credential: ContextVar[Secret | None] = ContextVar("registry_header", default=None)
 
 
+def insecure_local() -> bool:
+    return os.environ.get("VITRUVIO_SERVER_INSECURE_LOCAL") == "1"
+
+
+def validate_auth() -> None:
+    token = os.environ.get("VITRUVIO_SERVER_AUTH_TOKEN", "")
+    if not token.strip() and not insecure_local():
+        raise RuntimeError("Set VITRUVIO_SERVER_AUTH_TOKEN or explicitly opt into --insecure-local")
+
+
 def install_auth(app: FastAPI) -> None:
     """Keep the gateway token separate from the delegated registry identity."""
 
@@ -26,6 +36,8 @@ def install_auth(app: FastAPI) -> None:
         expected = os.environ.get("VITRUVIO_SERVER_AUTH_TOKEN")
         if request.url.path in {"/health/live", "/health/ready"}:
             return await call_next(request)
+        if not (expected or "").strip() and not insecure_local():
+            return JSONResponse({"detail": "authentication unavailable"}, 503)
         if expected and not secrets.compare_digest(
             request.headers.get("authorization", "").encode(), f"Bearer {expected}".encode()
         ):
@@ -60,6 +72,8 @@ def bind_repository(repository: str, secret: Secret | None) -> None:
     """Bind once at the HTTP or job boundary, before creating worker threads."""
     from vitruvio.server.brain import DestinationRefusedError, local_registry, require_approved_registry
 
+    if secret is None and not insecure_local():
+        raise DestinationRefusedError("a delegated registry credential is required")
     if secret:
         if local_registry() is not None:
             raise DestinationRefusedError("registry credentials cannot target a filesystem")

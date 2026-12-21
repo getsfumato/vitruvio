@@ -27,6 +27,12 @@ ed25519 = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519
 serialization = pytest.importorskip("cryptography.hazmat.primitives.serialization")
 
 
+@pytest.fixture(autouse=True)
+def local_server(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_INSECURE_LOCAL", "1")
+    monkeypatch.delenv("VITRUVIO_SERVER_AUTH_TOKEN", raising=False)
+
+
 @pytest.fixture
 def published(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[tuple[Path, str, BrainService]]:
     registry = tmp_path / "registry"
@@ -857,7 +863,8 @@ async def test_delegation_is_request_scoped(monkeypatch):
             attempt("registry.example/alice/a", "another-secret"),
             attempt("blocked.example/bob/b", "blocked-secret"),
         )
-    assert len(set(observed.values())) == 3
+    assert observed["alice-secret"] == observed["another-secret"]
+    assert observed["alice-secret"] != observed["bob-secret"]
     assert "blocked-secret" not in observed
     assert delegated_bearer.get() is None
 
@@ -939,3 +946,71 @@ async def test_manifest_precondition_at_job_start(
         assert "prepared" not in record
         assert "result" not in record
         assert queue.xpending(ingest.STREAM, worker.GROUP)["pending"] == 0
+
+
+@pytest.mark.parametrize("app", [query.app, ingest.app])
+async def test_hosted_requires_credentials(app: Any, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("VITRUVIO_SERVER_INSECURE_LOCAL")
+    with pytest.raises(RuntimeError, match="AUTH_TOKEN"):
+        async with app.router.lifespan_context(app):
+            pytest.fail("started without a token")
+    monkeypatch.setenv("VITRUVIO_SERVER_AUTH_TOKEN", "gateway")
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+        url = "/v1/brain/state" if app is query.app else "/v1/ingestions"
+        payload = (
+            _document_request("example/brain").model_dump()
+            if app is ingest.app
+            else {"brain": {"repository": "example/brain", "tag": "v1"}}
+        )
+        assert (await client.post(url, json=payload)).status_code == 401
+        response = await client.post(url, json=payload, headers={"Authorization": "Bearer gateway"})
+        assert response.status_code == 403
+
+
+async def test_cache_reauthorizes_before_reusing_install(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from unittest.mock import Mock
+
+    from vitruvio.server.auth import credential
+
+    _, reference, _ = published
+    original = query.cache._resolve
+    install = Mock(wraps=query.install)
+    monkeypatch.setattr(query, "install", install)
+    # A local OCI registry provides the bytes. Simulate its per-token authorization at resolution.
+    monkeypatch.setattr(query, "bind_repository", lambda *_: None)
+    observed = []
+
+    def authorize(request: SearchRequest) -> brain.RemoteManifest:
+        token = credential.get()
+        assert token is not None
+        observed.append(token.reveal())
+        if token.reveal() == "denied":
+            raise brain.DestinationRefusedError("denied")
+        return original(request)
+
+    monkeypatch.setattr(query.cache, "_resolve", authorize)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=query.app), base_url="http://test") as client:
+        for token, status in [("first", 200), ("renewed", 200), ("denied", 403)]:
+            response = await client.post(
+                "/v1/search",
+                json={"brain": {"repository": reference, "tag": "v1"}, "text": "Original"},
+                headers={"X-Registry-Authorization": f"Bearer {token}"},
+            )
+            assert response.status_code == status
+    assert observed == ["first", "renewed", "denied"]
+    assert install.call_count == 1
+
+
+async def test_s3_requires_explicit_prefix(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.kernel import EvidenceRefusedError
+    from vitruvio.server.documents import read_document
+
+    monkeypatch.delenv("VITRUVIO_SERVER_ALLOWED_S3_PREFIXES", raising=False)
+    with pytest.raises(EvidenceRefusedError):
+        await read_document("s3://data/docs/a", 100)
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_S3_PREFIXES", "s3://data/docs/")
+    for uri in ("s3://other/docs/a", "s3://data/docs-old/a", "s3://data/docs/../private"):
+        with pytest.raises(EvidenceRefusedError):
+            await read_document(uri, 100)

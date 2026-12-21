@@ -1,11 +1,13 @@
 # Vitruvio Server: the query API, the ingest API, the ingest worker, and the Redis the last two share.
 #
-#   docker compose -f apps/server/compose.yaml up
+#   VITRUVIO_SERVER_INSECURE_LOCAL=1 docker compose -f apps/server/compose.yaml up
 #
 # VITRUVIO_VERSION pins the image tag (default: latest). Variables listed without a value are passed through from
 # the shell or a .env next to this file, and only when set there.
 
 x-env: &env
+  VITRUVIO_SERVER_INSECURE_LOCAL:
+  VITRUVIO_SERVER_ALLOWED_S3_PREFIXES:
   VITRUVIO_SERVER_ALLOWED_REGISTRIES: ${VITRUVIO_SERVER_ALLOWED_REGISTRIES:-ghcr.io,docker.io}
   # Read by ingest and worker; query ignores it.
   VITRUVIO_SERVER_REDIS_URL: redis://redis:6379/0
@@ -35,8 +37,11 @@ services:
 
   query:
     <<: *server
+    environment:
+      <<: *env
+      VITRUVIO_SERVER_AUTH_TOKEN:
     command: ["query"]
-    ports: ["${VITRUVIO_QUERY_PORT:-8080}:8080"]
+    ports: ["127.0.0.1:${VITRUVIO_QUERY_PORT:-8080}:8080"]
     # python-slim has no curl; urlopen raises on any non-2xx, which is the non-zero exit.
     healthcheck: &http-health
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8080/health/ready', timeout=3)"]
@@ -47,8 +52,11 @@ services:
 
   ingest:
     <<: *server
+    environment:
+      <<: *env
+      VITRUVIO_SERVER_AUTH_TOKEN:
     command: ["ingest"]
-    ports: ["${VITRUVIO_INGEST_PORT:-8081}:8080"]
+    ports: ["127.0.0.1:${VITRUVIO_INGEST_PORT:-8081}:8080"]
     depends_on:
       redis: { condition: service_healthy }
     # Its /health/ready pings Redis, so this covers the dependency too.

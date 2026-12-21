@@ -15,7 +15,7 @@ from typing import Any
 from fastapi import FastAPI
 
 from vitruvio.kernel import ExitCode, VitruvioError
-from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential
+from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential, validate_auth
 from vitruvio.server.brain import (
     InstalledBrain,
     RemoteManifest,
@@ -84,9 +84,6 @@ class QueryCache:
         # In-flight failures have different retry semantics for callers following a mutable tag.
         if request.brain.expected_manifest_digest is not None:
             identity += "\0pinned"
-        delegated = credential.get()
-        if delegated:
-            identity += "\0" + delegated.reveal()
         return hashlib.sha256(identity.encode()).hexdigest()
 
     async def acquire(self, request: BrainRequest) -> CacheEntry:
@@ -188,6 +185,7 @@ cache = QueryCache()
 
 @asynccontextmanager
 async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
+    validate_auth()
     try:
         yield
     finally:

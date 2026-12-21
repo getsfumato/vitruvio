@@ -111,6 +111,8 @@ needs an SSH agent holding those keys: mount the socket and set `SSH_AUTH_SOCK`,
 
 ## Documents from S3
 
+Workers deny S3 by default. Set `VITRUVIO_SERVER_ALLOWED_S3_PREFIXES` to approved comma-separated directory URIs such as `s3://data/docs/`.
+
 `s3://bucket/key` is read with the worker's AWS identity — the standard variables, an instance role, whatever
 boto3 finds. `VITRUVIO_SERVER_S3_ENDPOINT` points it at an S3-compatible store.
 
