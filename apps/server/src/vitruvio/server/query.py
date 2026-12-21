@@ -90,6 +90,7 @@ class QueryCache:
         bind_repository(request.brain.repository, credential.get())
         remote = await asyncio.to_thread(self._resolve, request)
         key = self._key(request, remote.digest)
+        retry_shared_failure = credential.get() is not None
         while True:
             async with self._lock:
                 entry = self._entries.get(key)
@@ -111,8 +112,17 @@ class QueryCache:
             try:
                 # Shielded: a waiter that is cancelled must not cancel the future the installer still has to fill.
                 installed = await asyncio.shield(entry.ready)
-            except BaseException:
+            except BaseException as error:
                 await self.release(entry)
+                # The installer may have used a different, now expired credential.
+                # Retry only once, using this request's independently resolved manifest.
+                if (
+                    retry_shared_failure
+                    and isinstance(error, VitruvioError)
+                    and error.code in {"CREDENTIAL_MISSING", "REGISTRY_FAILED"}
+                ):
+                    retry_shared_failure = False
+                    continue
                 raise
             if not installed.governed or await asyncio.to_thread(remote.signatures) == entry.signatures:
                 return entry

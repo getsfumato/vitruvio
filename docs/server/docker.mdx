@@ -146,7 +146,7 @@ The image's entrypoint is the `vitruvio-server` command and its default argument
 ```bash
 docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8080:8080 ghcr.io/getsfumato/vitruvio-server             # query
 docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8081:8080 ghcr.io/getsfumato/vitruvio-server ingest      # ingest API
-docker run --rm --init       ghcr.io/getsfumato/vitruvio-server worker      # ingest worker
+docker run --rm --init -e VITRUVIO_SERVER_INSECURE_LOCAL=1 ghcr.io/getsfumato/vitruvio-server worker      # ingest worker
 docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 ```
 
@@ -232,9 +232,9 @@ From a checkout, the same command runs directly:
 
 ```bash
 uv sync --all-packages
-uv run vitruvio-server query                  # 127.0.0.1:8080
-uv run vitruvio-server ingest --port 8081     # needs a Redis on VITRUVIO_SERVER_REDIS_URL
-uv run vitruvio-server worker
+VITRUVIO_SERVER_INSECURE_LOCAL=1 uv run vitruvio-server query                  # 127.0.0.1:8080
+VITRUVIO_SERVER_INSECURE_LOCAL=1 uv run vitruvio-server ingest --port 8081     # needs a Redis on VITRUVIO_SERVER_REDIS_URL
+VITRUVIO_SERVER_INSECURE_LOCAL=1 uv run vitruvio-server worker
 ```
 
 Outside the image the default bind is loopback; pass `--host 0.0.0.0` or set `VITRUVIO_SERVER_HOST` to expose it.

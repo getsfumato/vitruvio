@@ -30,9 +30,9 @@ From a checkout, without Docker:
 
 ```sh
 uv sync --all-packages
-uv run vitruvio-server query                 # 127.0.0.1:8080
-uv run vitruvio-server ingest --port 8081    # needs a Redis on VITRUVIO_SERVER_REDIS_URL
-uv run vitruvio-server worker
+VITRUVIO_SERVER_INSECURE_LOCAL=1 uv run vitruvio-server query                 # 127.0.0.1:8080
+VITRUVIO_SERVER_INSECURE_LOCAL=1 uv run vitruvio-server ingest --port 8081    # needs a Redis on VITRUVIO_SERVER_REDIS_URL
+VITRUVIO_SERVER_INSECURE_LOCAL=1 uv run vitruvio-server worker
 ```
 
 ## One image, three roles
@@ -42,7 +42,7 @@ uv run vitruvio-server worker
 ```sh
 docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8080:8080 ghcr.io/getsfumato/vitruvio-server            # query
 docker run --rm -e VITRUVIO_SERVER_INSECURE_LOCAL=1 -p 127.0.0.1:8081:8080 ghcr.io/getsfumato/vitruvio-server ingest     # ingest API
-docker run --rm --init       ghcr.io/getsfumato/vitruvio-server worker     # ingest worker
+docker run --rm --init -e VITRUVIO_SERVER_INSECURE_LOCAL=1 ghcr.io/getsfumato/vitruvio-server worker     # ingest worker
 docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 ```
 

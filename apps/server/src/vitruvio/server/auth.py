@@ -31,6 +31,11 @@ def validate_auth() -> None:
 def install_auth(app: FastAPI) -> None:
     """Keep the gateway token separate from the delegated registry identity."""
 
+    app.description = (
+        "Hosted requests require Authorization: Bearer <gateway token> except for health probes. "
+        "Registry operations also require a delegated X-Registry-Authorization bearer."
+    )
+
     @app.middleware("http")
     async def authenticate(request: Request, call_next: Callable[[Request], Awaitable[Response]]) -> Response:
         expected = os.environ.get("VITRUVIO_SERVER_AUTH_TOKEN")
@@ -57,14 +62,19 @@ def install_auth(app: FastAPI) -> None:
 
 
 REGISTRY_HEADER_DOC: dict[str, Any] = {
+    "responses": {
+        "401": {"description": "Missing or invalid gateway bearer"},
+        "403": {"description": "Missing delegation or refused destination"},
+    },
     "parameters": [
         {
             "name": HEADER,
             "in": "header",
             "required": False,
+            "description": "Bearer token required for hosted registry access. Optional only in insecure local mode.",
             "schema": {"type": "string", "format": "password", "writeOnly": True},
         }
-    ]
+    ],
 }
 
 

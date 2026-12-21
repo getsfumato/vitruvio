@@ -1014,3 +1014,66 @@ async def test_s3_requires_explicit_prefix(monkeypatch: pytest.MonkeyPatch) -> N
     for uri in ("s3://other/docs/a", "s3://data/docs-old/a", "s3://data/docs/../private"):
         with pytest.raises(EvidenceRefusedError):
             await read_document(uri, 100)
+
+
+async def test_s3_approved_directory(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from vitruvio.server.documents import read_document
+
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_S3_PREFIXES", "s3://data/docs/")
+    stream = Mock()
+    stream.iter_chunks.return_value = [b"allowed"]
+    client = Mock()
+    client.get_object.return_value = {"Body": stream}
+    monkeypatch.setattr("boto3.client", Mock(return_value=client))
+    assert await read_document("s3://data/docs/a", 100) == b"allowed"
+    client.get_object.assert_called_once_with(Bucket="data", Key="docs/a")
+    stream.close.assert_called_once()
+
+
+async def test_waiter_retries_after_installers_credential_expires(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vitruvio.kernel import CredentialError, Secret
+    from vitruvio.server.auth import credential
+
+    _, reference, _ = published
+    request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
+    monkeypatch.setattr(query, "bind_repository", lambda *_: None)
+    original = query.install
+    started = threading.Event()
+    release = threading.Event()
+    attempts = []
+
+    def install(service: BrainService, ref: BrainRef, digest: str) -> brain.InstalledBrain:
+        token = credential.get()
+        assert token is not None
+        attempts.append(token.reveal())
+        if token.reveal() == "old":
+            started.set()
+            assert release.wait(10)
+            raise CredentialError("expired")
+        return original(service, ref, digest)
+
+    async def search(token: str) -> dict[str, Any]:
+        scope = credential.set(Secret(token, "test"))
+        try:
+            return await query.search(request)
+        finally:
+            credential.reset(scope)
+
+    monkeypatch.setattr(query, "install", install)
+    first = asyncio.create_task(search("old"))
+    assert await asyncio.to_thread(started.wait, 10)
+    second = asyncio.create_task(search("fresh"))
+    try:
+        async with asyncio.timeout(10):
+            while not any(entry.users == 2 for entry in query.cache._entries.values()):
+                await asyncio.sleep(0.01)
+    finally:
+        release.set()
+    with pytest.raises(CredentialError):
+        await first
+    assert (await second)["ok"]
+    assert attempts == ["old", "fresh"]
