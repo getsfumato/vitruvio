@@ -40,6 +40,13 @@ def _registry_call(fn: Callable[[], T]) -> asyncio.Future[T]:
     return asyncio.get_running_loop().run_in_executor(_REGISTRY, copy_context().run, fn)
 
 
+async def _read(fn: Callable[[], T]) -> T:
+    # During shutdown all tasks can be cancelled together. Hold the underlying
+    # executor future directly so a task cannot report completion ahead of its thread.
+    work = asyncio.get_running_loop().run_in_executor(None, copy_context().run, fn)
+    return await _finish_before_release(work)
+
+
 async def _finish_before_release(work: asyncio.Future[T]) -> T:
     """A cancelled client must not remove a directory while a thread still uses it."""
     try:
@@ -222,11 +229,13 @@ class QueryCache:
             self._evict()
 
     def _evict(self) -> None:
+        resident = sum(entry.directory is not None for entry in self._entries.values())
         for key, entry in list(self._entries.items()):
-            if len(self._entries) <= self.capacity:
+            if resident <= self.capacity:
                 break
             if entry.users == 0 and entry.ready.done():
                 self._entries.pop(key)
+                resident -= 1
                 entry.dispose()
 
     @asynccontextmanager
@@ -276,9 +285,7 @@ async def search(request: SearchRequest) -> dict[str, Any]:
         args = request.search_args()
         if "media" in request.include:
             args["include_media"] = True
-        data, warnings = await _finish_before_release(
-            asyncio.create_task(asyncio.to_thread(search_with_model, installed, args))
-        )
+        data, warnings = await _read(lambda: search_with_model(installed, args))
         return envelope("query.search", {**installed.metadata(), **data}, warnings)
 
 
@@ -287,21 +294,19 @@ async def explain(request: SearchRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
         args = request.search_args()
         args.pop("diagnostics")
-        data = await _finish_before_release(asyncio.create_task(asyncio.to_thread(installed.service.explain, **args)))
+        data = await _read(lambda: installed.service.explain(**args))
         return envelope("query.explain", {**installed.metadata(), "explanation": data}, installed.warnings)
 
 
 @app.post("/v1/brain/state", openapi_extra=REGISTRY_HEADER_DOC)
 async def state(request: BrainRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
-        data = await _finish_before_release(asyncio.create_task(asyncio.to_thread(installed.service.state)))
+        data = await _read(installed.service.state)
         return envelope("brain.state", {**installed.metadata(), "state": data}, installed.warnings)
 
 
 @app.post("/v1/blocks/resolve", openapi_extra=REGISTRY_HEADER_DOC)
 async def resolve_block(request: ResolveRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
-        data = await _finish_before_release(
-            asyncio.create_task(asyncio.to_thread(installed.service.resolve, request.block_id))
-        )
+        data = await _read(lambda: installed.service.resolve(request.block_id))
         return envelope("inspect.resolve", {**installed.metadata(), "block": data}, installed.warnings)

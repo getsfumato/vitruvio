@@ -1181,3 +1181,51 @@ async def test_registry_executor_propagates_request_context() -> None:
         assert (await query._registry_call(lambda: threading.current_thread().name)).startswith("registry")
     finally:
         credential.reset(scope)
+
+
+async def test_shutdown_waits_for_blocking_reader(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, reference, _ = published
+    request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
+    started = threading.Event()
+    finish = threading.Event()
+
+    def blocking(*_args: Any) -> tuple[dict[str, Any], list[str]]:
+        started.set()
+        assert finish.wait(10)
+        return {}, []
+
+    monkeypatch.setattr(query, "search_with_model", blocking)
+    existing = asyncio.all_tasks()
+    reader = asyncio.create_task(query.search(request))
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        entry = next(iter(query.cache._entries.values()))
+        assert entry.directory is not None
+        root = Path(entry.directory.name)
+        query.cache.close()
+        for task in asyncio.all_tasks() - existing:
+            task.cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert root.exists()
+        assert entry.users == 1
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+    assert not root.exists()
+
+
+async def test_pending_slot_does_not_evict_warm_layout(published: tuple[Path, str, BrainService]) -> None:
+    _, reference, _ = published
+    request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
+    cache = query.QueryCache(capacity=1)
+    try:
+        async with cache.use(request) as warm:
+            cache._entries["waiting"] = query.CacheEntry("waiting", asyncio.get_running_loop().create_future(), users=1)
+        async with cache.use(request) as hit:
+            assert hit is warm
+    finally:
+        cache.close()
