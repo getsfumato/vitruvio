@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
 import os
 import tempfile
@@ -67,8 +68,13 @@ async def submit(request: IngestionRequest) -> dict[str, Any]:
     ceiling = int(os.environ.get("VITRUVIO_SERVER_MAX_JOB_BYTES", str(8 * 1024 * 1024)))
     if len(payload.encode("utf-8")) > ceiling:
         raise HTTPException(status_code=413, detail=f"job request exceeds the {ceiling} byte limit")
-    with tempfile.TemporaryDirectory(prefix="vitruvio-validate-") as work:
-        make_service(Path(work), request.brain, request.config, assisted_by=request.assisted_by)
+
+    def validate_config() -> None:
+        with tempfile.TemporaryDirectory(prefix="vitruvio-validate-") as work:
+            service = make_service(Path(work), request.brain, request.config, assisted_by=request.assisted_by)
+            service.session.close()
+
+    await asyncio.to_thread(validate_config)
 
     job_id = uuid.uuid4().hex
     key = f"{JOB_PREFIX}{job_id}"

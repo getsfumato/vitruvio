@@ -6,11 +6,13 @@ import asyncio
 import hashlib
 import json
 import tempfile
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
+from concurrent.futures import ThreadPoolExecutor
 from contextlib import asynccontextmanager
+from contextvars import copy_context
 from dataclasses import dataclass, field
 from pathlib import Path
-from typing import Any
+from typing import Any, TypeVar
 
 from fastapi import FastAPI
 
@@ -29,6 +31,31 @@ from vitruvio.server.brain import (
 from vitruvio.server.models import BrainRequest, ResolveRequest, SearchRequest
 from vitruvio.server.response import envelope, install_errors
 
+T = TypeVar("T")
+_REGISTRY = ThreadPoolExecutor(max_workers=8, thread_name_prefix="registry")
+
+
+def _registry_call(fn: Callable[[], T]) -> asyncio.Future[T]:
+    # Executor submission must propagate the per-request delegated bearer.
+    return asyncio.get_running_loop().run_in_executor(_REGISTRY, copy_context().run, fn)
+
+
+async def _finish_before_release(work: asyncio.Future[T]) -> T:
+    """A cancelled client must not remove a directory while a thread still uses it."""
+    try:
+        return await asyncio.shield(work)
+    except asyncio.CancelledError:
+        while not work.done():
+            try:
+                await asyncio.shield(work)
+            except asyncio.CancelledError:
+                continue
+            except Exception:
+                break
+        if not work.cancelled():
+            work.exception()
+        raise
+
 
 class InstallInterruptedError(VitruvioError):
     """The request that was installing a brain went away before the install finished; the others waited on it."""
@@ -42,11 +69,17 @@ class InstallInterruptedError(VitruvioError):
 @dataclass(slots=True)
 class CacheEntry:
     key: str
-    directory: tempfile.TemporaryDirectory[str]
     ready: asyncio.Future[InstalledBrain]
+    directory: tempfile.TemporaryDirectory[str] | None = None
     users: int = 0
     signatures: list[str] = field(default_factory=list)
     """The manifest's referrers when the entry was installed; a governed head is refreshed when they change."""
+
+    def dispose(self) -> None:
+        if self.ready.done() and not self.ready.cancelled() and self.ready.exception() is None:
+            self.installed.service.session.close()
+        if self.directory is not None:
+            self.directory.cleanup()
 
     @property
     def installed(self) -> InstalledBrain:
@@ -62,7 +95,10 @@ class QueryCache:
     are already cached. Two requests that miss on the same key share one installation through the entry's future.
     """
 
-    def __init__(self, capacity: int = 4) -> None:
+    def __init__(self, capacity: int = 4, *, max_installs: int = 2) -> None:
+        if max_installs < 1:
+            raise ValueError("max_installs must be positive")
+        self._install_slots = asyncio.Semaphore(max_installs)
         self.capacity = capacity
         self._entries: dict[str, CacheEntry] = {}
         self._lock = asyncio.Lock()
@@ -88,7 +124,7 @@ class QueryCache:
 
     async def acquire(self, request: BrainRequest) -> CacheEntry:
         bind_repository(request.brain.repository, credential.get())
-        remote = await asyncio.to_thread(self._resolve, request)
+        remote = await _registry_call(lambda: self._resolve(request))
         key = self._key(request, remote.digest)
         retry_shared_failure = credential.get() is not None
         while True:
@@ -98,7 +134,6 @@ class QueryCache:
                 if entry is None:
                     entry = CacheEntry(
                         key,
-                        tempfile.TemporaryDirectory(prefix="vitruvio-query-"),
                         asyncio.get_running_loop().create_future(),
                     )
                     self._entries[key] = entry
@@ -125,7 +160,7 @@ class QueryCache:
                     continue
                 raise
             try:
-                if not installed.governed or await asyncio.to_thread(remote.signatures) == entry.signatures:
+                if not installed.governed or await _registry_call(remote.signatures) == entry.signatures:
                     return entry
                 # A new signature retires the old entry even when the manifest is unchanged.
                 async with self._lock:
@@ -138,15 +173,29 @@ class QueryCache:
             await self.release(entry)
 
     async def _install(self, entry: CacheEntry, request: BrainRequest, remote: RemoteManifest) -> None:
+        def populate() -> tuple[list[str], InstalledBrain]:
+            # List before pull so a new signature always forces a subsequent refresh.
+            signatures = remote.signatures()
+            entry.directory = tempfile.TemporaryDirectory(prefix="vitruvio-query-")
+            root = Path(entry.directory.name)
+            service = make_service(root, request.brain, request.config)
+            try:
+                installed = install(service, request.brain, remote.digest)
+                select_query_model(installed, root, request.brain, request.config)
+                return signatures, installed
+            except BaseException:
+                service.session.close()
+                raise
+
         try:
-            # Listed before the pull rather than after: a signature that lands in between is then in the pull and
-            # absent from the listing, which costs one spurious refresh instead of a stale authenticity.
-            signatures = await asyncio.to_thread(remote.signatures)
-            service = make_service(Path(entry.directory.name), request.brain, request.config)
-            installed = await asyncio.to_thread(install, service, request.brain, remote.digest)
-            await asyncio.to_thread(
-                select_query_model, installed, Path(entry.directory.name), request.brain, request.config
-            )
+            async with self._install_slots:
+                work = _registry_call(populate)
+                try:
+                    signatures, installed = await _finish_before_release(work)
+                except asyncio.CancelledError:
+                    if not work.cancelled() and work.exception() is None:
+                        work.result()[1].service.session.close()
+                    raise
         except BaseException as error:
             async with self._lock:
                 if self._entries.get(entry.key) is entry:
@@ -169,7 +218,7 @@ class QueryCache:
             entry.users -= 1
             if entry.users == 0 and self._entries.get(entry.key) is not entry:
                 # Retired or failed: nothing can find it again, so the last user disposes of it.
-                entry.directory.cleanup()
+                entry.dispose()
             self._evict()
 
     def _evict(self) -> None:
@@ -178,7 +227,7 @@ class QueryCache:
                 break
             if entry.users == 0 and entry.ready.done():
                 self._entries.pop(key)
-                entry.directory.cleanup()
+                entry.dispose()
 
     @asynccontextmanager
     async def use(self, request: BrainRequest) -> AsyncIterator[InstalledBrain]:
@@ -190,7 +239,8 @@ class QueryCache:
 
     def close(self) -> None:
         for entry in self._entries.values():
-            entry.directory.cleanup()
+            if not entry.users:
+                entry.dispose()
         self._entries.clear()
 
 
@@ -226,7 +276,9 @@ async def search(request: SearchRequest) -> dict[str, Any]:
         args = request.search_args()
         if "media" in request.include:
             args["include_media"] = True
-        data, warnings = await asyncio.to_thread(search_with_model, installed, args)
+        data, warnings = await _finish_before_release(
+            asyncio.create_task(asyncio.to_thread(search_with_model, installed, args))
+        )
         return envelope("query.search", {**installed.metadata(), **data}, warnings)
 
 
@@ -235,19 +287,21 @@ async def explain(request: SearchRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
         args = request.search_args()
         args.pop("diagnostics")
-        data = await asyncio.to_thread(installed.service.explain, **args)
+        data = await _finish_before_release(asyncio.create_task(asyncio.to_thread(installed.service.explain, **args)))
         return envelope("query.explain", {**installed.metadata(), "explanation": data}, installed.warnings)
 
 
 @app.post("/v1/brain/state", openapi_extra=REGISTRY_HEADER_DOC)
 async def state(request: BrainRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
-        data = await asyncio.to_thread(installed.service.state)
+        data = await _finish_before_release(asyncio.create_task(asyncio.to_thread(installed.service.state)))
         return envelope("brain.state", {**installed.metadata(), "state": data}, installed.warnings)
 
 
 @app.post("/v1/blocks/resolve", openapi_extra=REGISTRY_HEADER_DOC)
 async def resolve_block(request: ResolveRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
-        data = await asyncio.to_thread(installed.service.resolve, request.block_id)
+        data = await _finish_before_release(
+            asyncio.create_task(asyncio.to_thread(installed.service.resolve, request.block_id))
+        )
         return envelope("inspect.resolve", {**installed.metadata(), "block": data}, installed.warnings)

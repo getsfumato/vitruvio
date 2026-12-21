@@ -116,11 +116,15 @@ governed brain served from an unsigned head says so there.
 
 ## How a brain is cached
 
-Each request resolves its tag against the registry, so a moved tag is noticed at once. The resolved manifest
-digest, together with the request's config, is the cache key: at most four installed layouts are kept, in
-temporary directories, and the least recently used is dropped. Two requests that miss on the same key share one
-pull. A pull whose downloaded manifest is not the one that was resolved is refused with `OCI_TAG_MOVED` rather than
-served under the wrong digest.
+Each request resolves its tag with its own registry credentials before cache lookup. The cache key includes
+repository, resolved manifest digest, configuration and whether the caller pinned the manifest. Callers sharing
+a key share one pull. A moved tag returns `MANIFEST_CHANGED` for pinned requests and `OCI_TAG_MOVED` for
+unpinned requests when the downloaded manifest differs from the resolution.
+
+Each query process uses eight registry threads and admits two concurrent installations. Requests waiting for
+an installation slot do not allocate a layout. The cache targets four layouts and evicts idle entries first.
+Active readers keep their layouts until blocking work finishes, including after client cancellation.
+Registry work runs separately from the default executor used by local searches.
 
 A governed brain is also checked for signatures published after it was cached. Signatures are referrers, so they
 do not move the manifest digest; a head whose referrers changed is re-installed so the new authenticity is seen.

@@ -1113,4 +1113,71 @@ async def test_governed_revalidation_releases_entry(
     cache.capacity = 0
     cache._evict()
     assert not cache._entries
+    assert entry.directory is not None
     assert not Path(entry.directory.name).exists()
+
+
+async def test_cancelled_install_keeps_directory_and_slot_until_pull_returns(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, reference, _ = published
+    cache = query.QueryCache(max_installs=1, capacity=0)
+    entered = threading.Event()
+    finish = threading.Event()
+    original = query.install
+    paths: list[Path] = []
+    services: list[BrainService] = []
+
+    def paused(service: BrainService, ref: BrainRef, digest: str) -> brain.InstalledBrain:
+        paths.append(service.config.brain)
+        services.append(service)
+        if len(paths) == 1:
+            entered.set()
+            assert finish.wait(10)
+            assert paths[0].exists()
+        return original(service, ref, digest)
+
+    monkeypatch.setattr(query, "install", paused)
+
+    async def read(actor: str) -> None:
+        request = SearchRequest.model_validate(
+            {"brain": {"repository": reference, "tag": "v1"}, "config": {"actor": {"id": actor}}, "text": "Original"}
+        )
+        async with cache.use(request):
+            pass
+
+    first = asyncio.create_task(read("first@example.org"))
+    assert await asyncio.to_thread(entered.wait, 10)
+    second = asyncio.create_task(read("second@example.org"))
+    try:
+        async with asyncio.timeout(10):
+            while len(cache._entries) < 2:
+                await asyncio.sleep(0.01)
+        first.cancel()
+        await asyncio.sleep(0)
+        assert cache._install_slots.locked()
+        assert sum(entry.directory is not None for entry in cache._entries.values()) == 1
+        assert len(paths) == 1
+        assert paths[0].parent.exists()
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    assert len(paths) == 2
+    assert all(not path.exists() for path in paths)
+    assert all(not service.session._cache for service in services)
+    assert not cache._entries
+
+
+async def test_registry_executor_propagates_request_context() -> None:
+    from vitruvio.kernel import Secret
+    from vitruvio.server.auth import credential
+
+    token = Secret("test", "test")
+    scope = credential.set(token)
+    try:
+        assert await query._registry_call(credential.get) is token
+        assert (await query._registry_call(lambda: threading.current_thread().name)).startswith("registry")
+    finally:
+        credential.reset(scope)
