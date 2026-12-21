@@ -261,8 +261,7 @@ async def test_nullable_configuration_is_accepted_and_malformed_configuration_is
 
 @pytest.mark.parametrize("pinned", [True, False])
 def test_install_refuses_an_artifact_other_than_the_resolved_manifest(
-    pinned: bool,
-    published: tuple[Path, str, BrainService], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    pinned: bool, published: tuple[Path, str, BrainService], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The tag moves A -> B -> A around the pull: B is what arrived, and A is what a second resolve would bless."""
     registry, reference, source = published
