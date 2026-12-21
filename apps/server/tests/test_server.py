@@ -706,6 +706,7 @@ async def test_redis_job_submission_and_worker_result(monkeypatch: pytest.Monkey
         assert submitted.status_code == 202
         job_id = submitted.json()["data"]["job_id"]
         queued = await async_client.hget(f"{ingest.JOB_PREFIX}{job_id}", "request")
+        assert queued is not None
         assert json.loads(queued)["brain"] == body["brain"]
         waiting = await client.get(f"/v1/ingestions/{job_id}")
         assert waiting.json()["data"]["status"] == "queued"
@@ -917,7 +918,9 @@ async def test_manifest_precondition_at_job_start(
         monkeypatch.setattr(ingest.app.state, "redis", client, raising=False)
         job_id = (await ingest.submit(request))["data"]["job_id"]
         key = f"{ingest.JOB_PREFIX}{job_id}"
-        assert json.loads(await client.hget(key, "request"))["brain"]["expected_manifest_digest"] == digest
+        queued = await client.hget(key, "request")
+        assert queued is not None
+        assert json.loads(queued)["brain"]["expected_manifest_digest"] == digest
 
         source.register(Evidence.from_bytes(b"Moved", origin="test:moved", media_type="text/plain"))
         await source.push_async(reference, tag="v1", local=registry)
