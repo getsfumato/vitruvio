@@ -1077,3 +1077,40 @@ async def test_waiter_retries_after_installers_credential_expires(
         await first
     assert (await second)["ok"]
     assert attempts == ["old", "fresh"]
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_governed_revalidation_releases_entry(
+    governed: tuple[Path, str, BrainService, Party], monkeypatch: pytest.MonkeyPatch, cancel: bool
+) -> None:
+    registry, reference, source, _ = governed
+    source.push(reference, tag="v1", local=registry)
+    request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
+    cache = query.QueryCache()
+    async with cache.use(request):
+        pass
+    entry = next(iter(cache._entries.values()))
+    started = threading.Event()
+    finish = threading.Event()
+
+    def interrupted(_remote: brain.RemoteManifest) -> list[str]:
+        started.set()
+        if cancel:
+            assert finish.wait(10)
+        raise TimeoutError
+
+    monkeypatch.setattr(brain.RemoteManifest, "signatures", interrupted)
+    task = asyncio.create_task(cache.acquire(request))
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        if cancel:
+            task.cancel()
+        with pytest.raises(asyncio.CancelledError if cancel else TimeoutError):
+            await task
+    finally:
+        finish.set()
+    assert entry.users == 0
+    cache.capacity = 0
+    cache._evict()
+    assert not cache._entries
+    assert not Path(entry.directory.name).exists()

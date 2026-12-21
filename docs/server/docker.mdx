@@ -200,8 +200,10 @@ operator wrote rather than to the request:
 
 Hosted APIs require `VITRUVIO_SERVER_AUTH_TOKEN` and a matching `Authorization: Bearer ...` outside health probes.
 Supply `X-Registry-Authorization: Bearer ...` for each registry operation. Workers require this delegation on queued jobs too.
-Drain legacy jobs before upgrading. Keep Redis and both APIs private. Only isolated development may use
-`--insecure-local` or `VITRUVIO_SERVER_INSECURE_LOCAL=1` across all roles to allow ambient credentials.
+Drain legacy jobs before upgrading. Keep Redis and both APIs private. For isolated development only,
+set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on all roles to allow ambient credentials.
+The query and ingest APIs also accept `--insecure-local`. The worker requires the environment variable.
+Filesystem registries (`VITRUVIO_SERVER_LOCAL_REGISTRY`) require explicit local mode without delegated credentials.
 Set `VITRUVIO_SERVER_ALLOWED_S3_PREFIXES` to comma-separated directory URIs such as `s3://data/docs/` on workers.
 S3 access is denied by default.
 

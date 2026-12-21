@@ -124,13 +124,17 @@ class QueryCache:
                     retry_shared_failure = False
                     continue
                 raise
-            if not installed.governed or await asyncio.to_thread(remote.signatures) == entry.signatures:
-                return entry
-            # Signatures are referrers, so they land without changing the manifest digest this entry is keyed by. A
-            # governed head whose referrers changed is retired; the next pass installs it afresh and sees them.
-            async with self._lock:
-                if self._entries.get(key) is entry:
-                    del self._entries[key]
+            try:
+                if not installed.governed or await asyncio.to_thread(remote.signatures) == entry.signatures:
+                    return entry
+                # A new signature retires the old entry even when the manifest is unchanged.
+                async with self._lock:
+                    if self._entries.get(key) is entry:
+                        del self._entries[key]
+            except BaseException:
+                # use() only takes ownership after acquire returns successfully.
+                await self.release(entry)
+                raise
             await self.release(entry)
 
     async def _install(self, entry: CacheEntry, request: BrainRequest, remote: RemoteManifest) -> None:
