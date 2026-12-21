@@ -201,8 +201,9 @@ Pin the version on anything that is not a laptop:
 docker pull ghcr.io/getsfumato/vitruvio-server:<version>
 ```
 
-Upgrading is changing the tag. There is no state on the instance to migrate, and two versions can run side by side
-during a rollout.
+Upgrade all workers before enabling submissions with `brain.expected_manifest_digest`.
+Older workers reject pinned jobs. Unpinned jobs retain the previous queue format during a rolling upgrade.
+Before rolling workers back, stop pinned submissions and drain pinned jobs.
 
 To build the image yourself, from a checkout of the repository:
 

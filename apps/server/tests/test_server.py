@@ -705,6 +705,8 @@ async def test_redis_job_submission_and_worker_result(monkeypatch: pytest.Monkey
         submitted = await client.post("/v1/ingestions", json=body)
         assert submitted.status_code == 202
         job_id = submitted.json()["data"]["job_id"]
+        queued = await async_client.hget(f"{ingest.JOB_PREFIX}{job_id}", "request")
+        assert json.loads(queued)["brain"] == body["brain"]
         waiting = await client.get(f"/v1/ingestions/{job_id}")
         assert waiting.json()["data"]["status"] == "queued"
 
@@ -902,11 +904,35 @@ async def test_manifest_precondition_on_cached_search(published: tuple[Path, str
 
 
 @pytest.mark.asyncio
-async def test_manifest_precondition_at_job_start(published: tuple[Path, str, BrainService]) -> None:
-    _, reference, _ = published
+async def test_manifest_precondition_at_job_start(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    registry, reference, source = published
     request = _document_request(reference)
-    request.brain.expected_manifest_digest = "sha256:" + "0" * 64
-    with pytest.raises(brain.ManifestChangedError):
-        await processing.process_job(
-            request, "stale", lambda *_: pytest.fail("published"), lambda *_: pytest.fail("read")
+    digest = brain.resolve_remote(source, request.brain).digest
+    request.brain.expected_manifest_digest = digest
+    server = fakeredis.FakeServer()
+    queue = fakeredis.FakeRedis(server=server, decode_responses=True)
+    async with fakeredis.aioredis.FakeRedis(server=server, decode_responses=True) as client:
+        monkeypatch.setattr(ingest.app.state, "redis", client, raising=False)
+        job_id = (await ingest.submit(request))["data"]["job_id"]
+        key = f"{ingest.JOB_PREFIX}{job_id}"
+        assert json.loads(await client.hget(key, "request"))["brain"]["expected_manifest_digest"] == digest
+
+        source.register(Evidence.from_bytes(b"Moved", origin="test:moved", media_type="text/plain"))
+        await source.push_async(reference, tag="v1", local=registry)
+        assert (
+            brain.resolve_remote(source, request.brain.model_copy(update={"expected_manifest_digest": None})).digest
+            != digest
         )
+        consumer = worker.Worker(queue)
+        batches: Any = queue.xreadgroup(worker.GROUP, consumer.name, {ingest.STREAM: ">"})
+        await asyncio.to_thread(consumer._deliver, *batches[0][1][0])
+        record = await client.hgetall(key)
+        assert record["status"] == "failed"
+        error = json.loads(record["error"])
+        assert error["code"] == "MANIFEST_CHANGED"
+        assert error["retryable"] is False
+        assert "prepared" not in record
+        assert "result" not in record
+        assert queue.xpending(ingest.STREAM, worker.GROUP)["pending"] == 0
