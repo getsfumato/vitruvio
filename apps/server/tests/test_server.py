@@ -259,7 +259,9 @@ async def test_nullable_configuration_is_accepted_and_malformed_configuration_is
     assert response.json()["error"]["code"] == "CONFIG_INVALID"
 
 
+@pytest.mark.parametrize("pinned", [True, False])
 def test_install_refuses_an_artifact_other_than_the_resolved_manifest(
+    pinned: bool,
     published: tuple[Path, str, BrainService], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     """The tag moves A -> B -> A around the pull: B is what arrived, and A is what a second resolve would bless."""
@@ -282,8 +284,12 @@ def test_install_refuses_an_artifact_other_than_the_resolved_manifest(
         return pulled
 
     monkeypatch.setattr(BrainService, "pull", pull_then_restore)
-    with pytest.raises(brain.TagMovedError):
+    if pinned:
+        ref.expected_manifest_digest = resolved.digest
+    with pytest.raises(brain.TagMovedError) as caught:
         brain.install(brain.make_service(tmp_path / "install", ref, config), ref, resolved.digest)
+    assert caught.value.code == ("MANIFEST_CHANGED" if pinned else "OCI_TAG_MOVED")
+    assert caught.value.retryable is not pinned
 
 
 @pytest.mark.asyncio
