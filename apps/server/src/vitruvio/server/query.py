@@ -14,6 +14,7 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, TypeVar
 
+from anyio import CancelScope
 from fastapi import FastAPI
 
 from vitruvio.kernel import ExitCode, VitruvioError
@@ -52,13 +53,16 @@ async def _finish_before_release(work: asyncio.Future[T]) -> T:
     try:
         return await asyncio.shield(work)
     except asyncio.CancelledError:
-        while not work.done():
-            try:
-                await asyncio.shield(work)
-            except asyncio.CancelledError:
-                continue
-            except Exception:
-                break
+        # AnyIO cancellation is level-triggered. Shield the drain from the
+        # cancelled scope while still tolerating explicit asyncio task.cancel().
+        with CancelScope(shield=True):
+            while not work.done():
+                try:
+                    await asyncio.shield(work)
+                except asyncio.CancelledError:
+                    continue
+                except Exception:
+                    break
         if not work.cancelled():
             work.exception()
         raise
@@ -194,15 +198,19 @@ class QueryCache:
                 service.session.close()
                 raise
 
+        cancelled = None
         try:
             async with self._install_slots:
                 work = _registry_call(populate)
                 try:
                     signatures, installed = await _finish_before_release(work)
-                except asyncio.CancelledError:
-                    if not work.cancelled() and work.exception() is None:
-                        work.result()[1].service.session.close()
-                    raise
+                except asyncio.CancelledError as error:
+                    if work.cancelled() or work.exception() is not None:
+                        raise
+                    # The pull succeeded. Publish it to surviving callers before
+                    # propagating cancellation to the original caller alone.
+                    signatures, installed = work.result()
+                    cancelled = error
         except BaseException as error:
             async with self._lock:
                 if self._entries.get(entry.key) is entry:
@@ -217,6 +225,13 @@ class QueryCache:
             raise
         entry.signatures = signatures
         entry.ready.set_result(installed)
+        if cancelled is not None:
+            with CancelScope(shield=True):
+                async with self._lock:
+                    if entry.users == 1 and self._entries.get(entry.key) is entry:
+                        del self._entries[entry.key]
+                await self.release(entry)
+            raise cancelled
         async with self._lock:
             self._evict()
 

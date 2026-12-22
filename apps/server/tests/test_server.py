@@ -1229,3 +1229,67 @@ async def test_pending_slot_does_not_evict_warm_layout(published: tuple[Path, st
             assert hit is warm
     finally:
         cache.close()
+
+
+async def test_cancelled_anyio_scope_drains_without_spinning(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    import anyio
+
+    loop = asyncio.get_running_loop()
+    work: asyncio.Future[None] = loop.create_future()
+    shield = Mock(wraps=asyncio.shield)
+    monkeypatch.setattr(asyncio, "shield", shield)
+    with anyio.CancelScope() as scope:
+        scope.cancel()
+        loop.call_later(0.05, work.set_result, None)
+        await query._finish_before_release(work)
+        pytest.fail("cancellation was swallowed")
+    assert scope.cancelled_caught
+    assert work.done()
+    assert not work.cancelled()
+    assert shield.call_count <= 3
+
+
+async def test_cancelled_installer_preserves_success_for_waiter(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, reference, _ = published
+    request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
+    cache = query.QueryCache(capacity=0)
+    entered = threading.Event()
+    finish = threading.Event()
+    original = query.install
+    pulls = 0
+
+    def paused(service: BrainService, ref: BrainRef, digest: str) -> brain.InstalledBrain:
+        nonlocal pulls
+        pulls += 1
+        entered.set()
+        assert finish.wait(10)
+        return original(service, ref, digest)
+
+    monkeypatch.setattr(query, "install", paused)
+    owner = asyncio.create_task(cache.acquire(request))
+    assert await asyncio.to_thread(entered.wait, 10)
+    entry = next(iter(cache._entries.values()))
+    waiter = asyncio.create_task(cache.acquire(request))
+    try:
+        async with asyncio.timeout(10):
+            while entry.users != 2:
+                await asyncio.sleep(0.01)
+        owner.cancel()
+        await asyncio.sleep(0)
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert await waiter is entry
+    assert entry.users == 1
+    assert pulls == 1
+    assert entry.directory is not None
+    assert Path(entry.directory.name).exists()
+    assert entry.installed.service.verify()["verified"]
+    await cache.release(entry)
+    assert not cache._entries
+    assert not Path(entry.directory.name).exists()
