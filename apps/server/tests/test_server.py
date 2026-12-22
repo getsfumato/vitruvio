@@ -1113,4 +1113,183 @@ async def test_governed_revalidation_releases_entry(
     cache.capacity = 0
     cache._evict()
     assert not cache._entries
+    assert entry.directory is not None
+    assert not Path(entry.directory.name).exists()
+
+
+async def test_cancelled_install_keeps_directory_and_slot_until_pull_returns(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, reference, _ = published
+    cache = query.QueryCache(max_installs=1, capacity=0)
+    entered = threading.Event()
+    finish = threading.Event()
+    original = query.install
+    paths: list[Path] = []
+    services: list[BrainService] = []
+
+    def paused(service: BrainService, ref: BrainRef, digest: str) -> brain.InstalledBrain:
+        paths.append(service.config.brain)
+        services.append(service)
+        if len(paths) == 1:
+            entered.set()
+            assert finish.wait(10)
+            assert paths[0].exists()
+        return original(service, ref, digest)
+
+    monkeypatch.setattr(query, "install", paused)
+
+    async def read(actor: str) -> None:
+        request = SearchRequest.model_validate(
+            {"brain": {"repository": reference, "tag": "v1"}, "config": {"actor": {"id": actor}}, "text": "Original"}
+        )
+        async with cache.use(request):
+            pass
+
+    first = asyncio.create_task(read("first@example.org"))
+    assert await asyncio.to_thread(entered.wait, 10)
+    second = asyncio.create_task(read("second@example.org"))
+    try:
+        async with asyncio.timeout(10):
+            while len(cache._entries) < 2:
+                await asyncio.sleep(0.01)
+        first.cancel()
+        await asyncio.sleep(0)
+        assert cache._install_slots.locked()
+        assert sum(entry.directory is not None for entry in cache._entries.values()) == 1
+        assert len(paths) == 1
+        assert paths[0].parent.exists()
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await first
+    await second
+    assert len(paths) == 2
+    assert all(not path.exists() for path in paths)
+    assert all(not service.session._cache for service in services)
+    assert not cache._entries
+
+
+async def test_registry_executor_propagates_request_context() -> None:
+    from vitruvio.kernel import Secret
+    from vitruvio.server.auth import credential
+
+    token = Secret("test", "test")
+    scope = credential.set(token)
+    try:
+        assert await query._registry_call(credential.get) is token
+        assert (await query._registry_call(lambda: threading.current_thread().name)).startswith("registry")
+    finally:
+        credential.reset(scope)
+
+
+async def test_shutdown_waits_for_blocking_reader(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, reference, _ = published
+    request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
+    started = threading.Event()
+    finish = threading.Event()
+
+    def blocking(*_args: Any) -> tuple[dict[str, Any], list[str]]:
+        started.set()
+        assert finish.wait(10)
+        return {}, []
+
+    monkeypatch.setattr(query, "search_with_model", blocking)
+    existing = asyncio.all_tasks()
+    reader = asyncio.create_task(query.search(request))
+    try:
+        assert await asyncio.to_thread(started.wait, 10)
+        entry = next(iter(query.cache._entries.values()))
+        assert entry.directory is not None
+        root = Path(entry.directory.name)
+        query.cache.close()
+        for task in asyncio.all_tasks() - existing:
+            task.cancel()
+        await asyncio.sleep(0)
+        await asyncio.sleep(0)
+        assert root.exists()
+        assert entry.users == 1
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await reader
+    assert not root.exists()
+
+
+async def test_pending_slot_does_not_evict_warm_layout(published: tuple[Path, str, BrainService]) -> None:
+    _, reference, _ = published
+    request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
+    cache = query.QueryCache(capacity=1)
+    try:
+        async with cache.use(request) as warm:
+            cache._entries["waiting"] = query.CacheEntry("waiting", asyncio.get_running_loop().create_future(), users=1)
+        async with cache.use(request) as hit:
+            assert hit is warm
+    finally:
+        cache.close()
+
+
+async def test_cancelled_anyio_scope_drains_without_spinning(monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    import anyio
+
+    loop = asyncio.get_running_loop()
+    work: asyncio.Future[None] = loop.create_future()
+    shield = Mock(wraps=asyncio.shield)
+    monkeypatch.setattr(asyncio, "shield", shield)
+    with anyio.CancelScope() as scope:
+        scope.cancel()
+        loop.call_later(0.05, work.set_result, None)
+        await query._finish_before_release(work)
+        pytest.fail("cancellation was swallowed")
+    assert scope.cancelled_caught
+    assert work.done()
+    assert not work.cancelled()
+    assert shield.call_count <= 3
+
+
+async def test_cancelled_installer_preserves_success_for_waiter(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, reference, _ = published
+    request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
+    cache = query.QueryCache(capacity=0)
+    entered = threading.Event()
+    finish = threading.Event()
+    original = query.install
+    pulls = 0
+
+    def paused(service: BrainService, ref: BrainRef, digest: str) -> brain.InstalledBrain:
+        nonlocal pulls
+        pulls += 1
+        entered.set()
+        assert finish.wait(10)
+        return original(service, ref, digest)
+
+    monkeypatch.setattr(query, "install", paused)
+    owner = asyncio.create_task(cache.acquire(request))
+    assert await asyncio.to_thread(entered.wait, 10)
+    entry = next(iter(cache._entries.values()))
+    waiter = asyncio.create_task(cache.acquire(request))
+    try:
+        async with asyncio.timeout(10):
+            while entry.users != 2:
+                await asyncio.sleep(0.01)
+        owner.cancel()
+        await asyncio.sleep(0)
+    finally:
+        finish.set()
+    with pytest.raises(asyncio.CancelledError):
+        await owner
+    assert await waiter is entry
+    assert entry.users == 1
+    assert pulls == 1
+    assert entry.directory is not None
+    assert Path(entry.directory.name).exists()
+    assert entry.installed.service.verify()["verified"]
+    await cache.release(entry)
+    assert not cache._entries
     assert not Path(entry.directory.name).exists()

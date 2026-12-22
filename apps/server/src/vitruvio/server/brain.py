@@ -318,7 +318,9 @@ def select_query_model(installed: InstalledBrain, root: Path, brain: BrainRef, c
     mapping = json.loads(os.environ.get("VITRUVIO_SERVER_EMBEDDING_PROFILES", "{}"))
     if declared[0] in mapping:
         selected = config.model_copy(update={"embedding": mapping[declared[0]]})
-        installed.service = make_service(root, brain, selected)
+        replacement = make_service(root, brain, selected)
+        installed.service.session.close()
+        installed.service = replacement
 
 
 def search_with_model(installed: InstalledBrain, args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:

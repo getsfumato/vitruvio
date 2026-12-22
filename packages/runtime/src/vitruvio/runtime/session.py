@@ -120,6 +120,14 @@ class BrainSession:
                 self._cache[capability] = opened
             return opened
 
+    def close(self) -> None:
+        """Release cached SDK compositions after the final user leaves.
+
+        The current SDK has no explicit Brain.close. Drop the owning references
+        and allow a later call to open a fresh composition.
+        """
+        self.invalidate()
+
     def invalidate(self) -> None:
         """
         Forget every opened brain.

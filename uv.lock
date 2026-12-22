@@ -3978,6 +3978,7 @@ name = "vitruvio-server"
 version = "0.37.3"
 source = { editable = "apps/server" }
 dependencies = [
+    { name = "anyio" },
     { name = "boto3" },
     { name = "fastapi" },
     { name = "httpx" },
@@ -3989,6 +3990,7 @@ dependencies = [
 
 [package.metadata]
 requires-dist = [
+    { name = "anyio", specifier = ">=4.0.0" },
     { name = "boto3", specifier = ">=1.35.0" },
     { name = "fastapi", specifier = ">=0.115.0" },
     { name = "httpx", specifier = ">=0.27.0" },
