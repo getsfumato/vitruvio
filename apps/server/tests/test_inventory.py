@@ -34,7 +34,10 @@ def test_query_inventory_matches_catalogue_and_openapi() -> None:
                 ("Excluded —", "Local only —", "Administrative —", "Structural —", "Deferred read —")
             )
     registered = [
-        (route.path, method) for route in app.routes if isinstance(route, APIRoute) for method in route.methods
+        (route.path, method)
+        for route in app.routes
+        if isinstance(route, APIRoute)
+        for method in (route.methods or set())
     ]
     assert sorted(registered) == sorted(
         [("/health/live", "GET"), ("/health/ready", "GET"), *((path, "POST") for path in routes)]
