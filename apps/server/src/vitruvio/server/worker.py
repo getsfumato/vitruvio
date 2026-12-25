@@ -78,6 +78,13 @@ def _failure(error: Exception) -> dict[str, Any]:
     }
 
 
+def _attempt_count(value: str) -> int:
+    count = int(value)
+    if count < 0:
+        raise ValueError("invalid attempt count")
+    return count
+
+
 def _expired(raw: str) -> bool:
     """An unverified JWT can only shorten a job's life. The registry still authorizes every request."""
     try:
@@ -227,6 +234,7 @@ class Worker:
         if not values or values["status"] in TERMINAL:
             return True
         try:
+            attempts = _attempt_count(values.get("attempts", "0"))
             request = IngestionRequest.model_validate_json(values["request"])
         except Exception as error:
             # The request survives until a terminal state is recorded, so this is a hash somebody edited by hand.
@@ -243,7 +251,6 @@ class Worker:
             raw = values.pop("registry_bearer", None)
             if raw and _expired(raw):
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
-            attempts = int(values.get("attempts", "0"))
             if attempts >= self.max_attempts:
                 return self._stop(key, lease, "RETRIES_EXHAUSTED")
             self._write(key, lease, attempts=str(attempts + 1))
@@ -278,7 +285,7 @@ class Worker:
         except Exception as error:
             return self._fail(key, lease, request, error)
 
-    def _fail(self, key: str, lease: Lease, request: IngestionRequest, error: Exception) -> bool:
+    def _fail(self, key: str, lease: Lease, request: IngestionRequest, error: Exception) -> bool:  # noqa: PLR0911
         """
         Finalize a failed attempt -- unless its push may have landed, in which case the registry decides.
 
@@ -294,11 +301,13 @@ class Worker:
                 return self._stop(key, lease, "RETRIES_EXHAUSTED")
             return False
 
+        if _expired(latest.get("registry_bearer", "")):
+            return self._stop(key, lease, "CREDENTIAL_EXPIRED")
         if "prepared" in latest:
             try:
                 recovered = asyncio.run(self._recover(latest, request))
             except VitruvioError as check:
-                if check.retryable:
+                if check.retryable or _expired(latest.get("registry_bearer", "")):
                     return retry()
                 error = check
             except Exception:
@@ -307,7 +316,7 @@ class Worker:
                 if recovered is not None:
                     self._finish(key, lease, status=recovered["status"], result=json.dumps(recovered))
                     return True
-        elif isinstance(error, VitruvioError) and error.retryable:
+        if isinstance(error, VitruvioError) and error.retryable:
             return retry()
         try:
             self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))

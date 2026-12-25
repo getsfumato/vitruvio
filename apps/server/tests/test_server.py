@@ -1300,6 +1300,7 @@ async def test_cancelled_installer_preserves_success_for_waiter(
     [
         ("a.eyJleHAiOjB9.b", "0", "CREDENTIAL_EXPIRED"),
         ("opaque", "3", "RETRIES_EXHAUSTED"),
+        ("opaque", "broken", "INTERNAL"),
     ],
 )
 def test_worker_terminal_guards(bearer: str, attempts: str, code: str) -> None:
