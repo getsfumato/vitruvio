@@ -5,6 +5,7 @@ on:
       - 'apps/server/src/**'
       - 'packages/embeddings/**'
       - 'packages/indices/**'
+      - 'packages/planner/**'
       - 'packages/runtime/src/vitruvio/runtime/ops/retrieval.py'
       - '.github/workflows/semantic.yml'
       - 'apps/server/tests/test_semantic.py'

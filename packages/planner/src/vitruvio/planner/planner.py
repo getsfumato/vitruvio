@@ -259,8 +259,13 @@ class CostBasedPlanner:
         # Cost and score every plan first, and check the *validity* rule -- which is absolute and never relaxed --
         # before deciding what the recall floor should be.
         scored: list[tuple[Plan, Any, float, bool, str | None]] = []
+        # Pulled layouts can omit the local stats catalogue. A missing count does not make a scan free.
+        costing = dict(self.statistics)
+        for kind, module in modules.items():
+            if kind.value not in costing:
+                costing[kind.value] = ModuleStats(memory_type=kind.value, cardinality=len(module.block_ids))
         for plan in candidates:
-            estimates = estimate(plan, self.statistics, self.calibration)
+            estimates = estimate(plan, costing, self.calibration)
             recall = plan_recall(plan, estimates, intent.authority)
             valid, reason = Objective.admissible(plan, len(available), exact_intent=intent.is_exact)
             scored.append((plan, estimates, recall, valid, reason))

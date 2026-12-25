@@ -31,7 +31,9 @@ async def test_semantic_parity(tmp_path, monkeypatch):
         }
     }
     ref = BrainRef(repository="example/parity", tag="v1")
-    source = brain.make_service(tmp_path / "source", ref, BrainConfig(embedding=profile), assisted_by=[])
+    source = brain.make_service(
+        tmp_path / "source", ref, BrainConfig(embedding=profile, planner={"objective_lambda": 0.0}), assisted_by=[]
+    )
 
     def publish():
         source.init(write_config=False)
@@ -40,14 +42,18 @@ async def test_semantic_parity(tmp_path, monkeypatch):
             registered = source.register(
                 Evidence.from_bytes(raw, origin=f"test:{i}", media_type="application/pdf", normalize_with="none")
             )
-            page = {
-                "source_blob": "sha256:" + hashlib.sha256(raw).hexdigest(),
-                "locator": "page=1",
-                "pages": 1,
-                "review": False,
-                "text": text,
-            }
-            commit_rendition(source, registered["block_id"], BytesIO(json.dumps(page).encode() + b"\n"))
+            records = BytesIO()
+            for n in range(1, 41):
+                page = {
+                    "source_blob": "sha256:" + hashlib.sha256(raw).hexdigest(),
+                    "locator": f"page={n}",
+                    "pages": 40,
+                    "review": False,
+                    "text": f"{text} sample {n}",
+                }
+                records.write(json.dumps(page).encode() + b"\n")
+            records.seek(0)
+            commit_rendition(source, registered["block_id"], records)
         source.index_build()
         source.push(ref.repository, tag=ref.tag, local=registry)
         return brain.declared_models(source)
@@ -55,9 +61,18 @@ async def test_semantic_parity(tmp_path, monkeypatch):
     try:
         (tag,) = await asyncio.to_thread(publish)
         monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", json.dumps({tag: profile}))
-        for config in (BrainConfig(), BrainConfig(embedding={}), BrainConfig(embedding=profile)):
+        for config in (
+            BrainConfig(),
+            BrainConfig(embedding={}),
+            BrainConfig(embedding=profile, planner={"objective_lambda": 0.0}),
+        ):
             request = SearchRequest(
-                brain=ref, config=config, memory_types=["semantic"], text="space exploration", mode="semantic", limit=3
+                brain=ref,
+                config=config.model_copy(update={"planner": {"objective_lambda": 0.0}}),
+                memory_types=["semantic"],
+                text="space exploration",
+                mode="semantic",
+                limit=3,
             )
             local = await asyncio.to_thread(source.search, **request.search_args())
             remote = (await query.search(request))["data"]
