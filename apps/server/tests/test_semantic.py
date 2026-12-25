@@ -1,0 +1,58 @@
+"""CPU integration against immutable model weights in a disposable registry."""
+
+import asyncio
+import json
+import os
+
+import pytest
+
+from vitruvio.ingest.evidence import Evidence
+from vitruvio.server import brain, query
+from vitruvio.server.models import BrainConfig, BrainRef, SearchRequest
+
+
+@pytest.mark.skipif("E5_SNAPSHOT" not in os.environ, reason="requires the CPU model job")
+async def test_semantic_parity(tmp_path, monkeypatch):
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    monkeypatch.setenv("VITRUVIO_SERVER_INSECURE_LOCAL", "1")
+    monkeypatch.setenv("VITRUVIO_SERVER_LOCAL_REGISTRY", str(registry))
+    profile = {
+        "text": {
+            "provider": "local-st",
+            "model": "intfloat/multilingual-e5-base",
+            "device": "cpu",
+            "dims": 768,
+            "runtime_model": os.environ["E5_SNAPSHOT"],
+            "revision": os.environ["E5_REVISION"],
+        }
+    }
+    ref = BrainRef(repository="example/parity", tag="v1")
+    source = brain.make_service(tmp_path / "source", ref, BrainConfig(embedding=profile))
+
+    def publish():
+        source.init(write_config=False)
+        for i, text in enumerate(("orbital telescope", "lunar spacecraft", "marine currents", "forest ecology")):
+            source.register(Evidence.from_bytes(text.encode(), origin=f"test:{i}", media_type="text/plain"))
+        source.index_build()
+        source.push(ref.repository, tag=ref.tag, local=registry)
+        return brain.declared_models(source)
+
+    try:
+        (tag,) = await asyncio.to_thread(publish)
+        monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", json.dumps({tag: profile}))
+        for config in ({}, {"embedding": {}}, {"embedding": profile}):
+            request = SearchRequest(
+                brain=ref, config=BrainConfig(**config), text="space exploration", mode="semantic", limit=3
+            )
+            local = await asyncio.to_thread(source.search, **request.search_args())
+            remote = (await query.search(request))["data"]
+            assert remote["embedding"] == {"semantic": True, "declared": [tag], "effective": [tag]}
+            expected = local["matches"]
+            actual = remote["evidence"]["matches"]
+            assert len(expected) >= 2
+            assert [m["block_id"] for m in actual] == [m["block_id"] for m in expected]
+            assert [m["score"] for m in actual] == pytest.approx([m["score"] for m in expected], abs=1e-5)
+    finally:
+        query.cache.close()
+        source.session.close()
