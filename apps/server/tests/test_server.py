@@ -604,6 +604,15 @@ async def test_a_push_whose_outcome_cannot_be_checked_leaves_the_job_recoverable
     assert "prepared" in values
     assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
     assert client.get(f"{worker.LEASE_PREFIX}uncertainjob") is None
+    assert values["attempts"] == "1"
+    for _ in range(2):
+        await asyncio.to_thread(consumer._deliver, message_id, fields)
+    final = client.hgetall(key)
+    assert final["status"] == "failed"
+    assert final["attempts"] == "3"
+    assert json.loads(final["error"])["code"] == "RETRIES_EXHAUSTED"
+    assert "request" not in final
+    assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 0
 
 
 def test_an_interrupted_attempt_keeps_the_request_for_the_next_claim(monkeypatch: pytest.MonkeyPatch) -> None:
