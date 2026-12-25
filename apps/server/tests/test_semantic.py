@@ -56,3 +56,15 @@ async def test_semantic_parity(tmp_path, monkeypatch):
     finally:
         query.cache.close()
         source.session.close()
+
+
+@pytest.mark.parametrize("tags", [[], ["other"], ["known", "other"]])
+def test_no_implicit_profile_for_unknown_or_ambiguous_snapshot(tags, monkeypatch, tmp_path):
+    from types import SimpleNamespace
+
+    monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", '{"known":{"text":{"provider":"hashing"}}}')
+    monkeypatch.setattr(brain, "declared_models", lambda _: tags)
+    original = object()
+    installed = SimpleNamespace(service=original)
+    brain.select_query_model(installed, tmp_path, BrainRef(repository="example/parity", tag="v1"), BrainConfig())
+    assert installed.service is original

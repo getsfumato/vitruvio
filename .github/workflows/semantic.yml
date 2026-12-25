@@ -2,6 +2,10 @@ name: Semantic parity
 on:
   pull_request:
     paths:
+      - 'apps/server/src/**'
+      - 'packages/embeddings/**'
+      - 'packages/indices/**'
+      - 'packages/runtime/src/vitruvio/runtime/ops/retrieval.py'
       - '.github/workflows/semantic.yml'
       - 'apps/server/tests/test_semantic.py'
   workflow_dispatch:
@@ -20,9 +24,9 @@ jobs:
           uv pip install 'sentence-transformers>=5,<6'
           .venv/bin/python - <<'PY'
           import os
-          from huggingface_hub import snapshot_download, model_info
+          from huggingface_hub import snapshot_download
           model = 'intfloat/multilingual-e5-base'
-          revision = model_info(model).sha
+          revision = 'd128750597153bb5987e10b1c3493a34e5a4502a'
           print(revision)
           path = snapshot_download(model, revision=revision, allow_patterns=['*.json', '*.safetensors', '*.model', '*.txt'])
           with open(os.environ['GITHUB_ENV'], 'a') as f:
