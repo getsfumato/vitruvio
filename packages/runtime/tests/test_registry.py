@@ -956,3 +956,23 @@ def test_device_credentials_never_persist_to_docker(monkeypatch: pytest.MonkeyPa
     client, _ = build_client(ref, credential_for(ref, username="device", token="synthetic"), insecure=True)
     assert client.registry.auth._basic_auth
     assert config.read_text() == "{}"
+
+
+def test_upload_plan_and_confirmed_progress() -> None:
+    import asyncio
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock, Mock
+
+    from vitruvio.runtime.registry import _observe_upload
+
+    lines: list[str] = []
+    response = SimpleNamespace(status_code=202, headers={"Range": "0-4095"})
+    transport = SimpleNamespace(do_request=Mock(return_value=response))
+    client = SimpleNamespace(registry=transport, push=AsyncMock(return_value="digest"))
+    _observe_upload(client, lines.append)
+    manifest = SimpleNamespace(config=SimpleNamespace(size=10), layers=[SimpleNamespace(size=4096)])
+    assert asyncio.run(client.push("repo", "tag", manifest, None)) == "digest"
+    assert transport.do_request("private-url", "PATCH") is response
+    response.status_code = 403
+    transport.do_request("private-url", "PATCH")
+    assert lines == ["Push plan: 2 blobs, 4106 bytes before deduplication", "Blob progress: 4096 bytes acknowledged"]

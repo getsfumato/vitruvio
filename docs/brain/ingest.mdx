@@ -110,5 +110,5 @@ vitruvio ingest ./meeting.mp3 --occurred-at 2026-01-02T09:30:00+01:00
   use `ingest passages SOURCE_ID meeting.mp3.transcript.jsonl --occurred-at TIMESTAMP`
   to import a saved transcript.
 - If the worker fails, the original stays registered. Fix the cause and run again. Registering
-  identical bytes reuses the source. For files over 16 MiB use a streaming SDK (pyboltzmann 0.12.1).
+  identical bytes reuses the source. For files over 16 MiB use a streaming SDK (pyboltzmann 0.14.0).
   The worker accepts up to 500 MiB and four hours. Lower the byte ceiling with `[ingest] audio_max_bytes`.
