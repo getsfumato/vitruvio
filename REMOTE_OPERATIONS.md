@@ -2,6 +2,7 @@
 
 Only the four named endpoints are enabled. Protocol eligibility alone grants no permission.
 The independent Empireo MCP allowlist stays at twelve tools. No generic dispatch is supported.
+Capabilities use 0 for inspect, 1 for browse, 2 for retrieve, 3 for write and None for no session.
 
 | Operation | Remote | Mutates | Capability | Result | Disposition |
 |---|---|---|---|---|---|

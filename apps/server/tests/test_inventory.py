@@ -20,3 +20,22 @@ def test_query_inventory_matches_catalogue_and_openapi() -> None:
     assert {path: set(methods) for path, methods in paths.items() if not path.startswith("/health/")} == {
         path: {"post"} for path in routes
     }
+    from fastapi.routing import APIRoute
+
+    assert sorted((row[0], row[-1]) for row in rows if row[-1] in routes) == [
+        ("InspectionOps.resolve", "/v1/blocks/resolve"),
+        ("LifecycleOps.state", "/v1/brain/state"),
+        ("RetrievalOps.explain", "/v1/explain"),
+        ("RetrievalOps.search", "/v1/search"),
+    ]
+    for row in rows:
+        if row[-1] not in routes:
+            assert row[-1].startswith(
+                ("Excluded —", "Local only —", "Administrative —", "Structural —", "Deferred read —")
+            )
+    registered = [
+        (route.path, method) for route in app.routes if isinstance(route, APIRoute) for method in route.methods
+    ]
+    assert sorted(registered) == sorted(
+        [("/health/live", "GET"), ("/health/ready", "GET"), *((path, "POST") for path in routes)]
+    )
