@@ -140,11 +140,10 @@ def push(
         only name one.
     """
     console = current().console
-    import sys
 
     from vitruvio.runtime.registry import transfer_reporter
 
-    token = transfer_reporter.set(lambda line: print(line, file=sys.stderr, flush=True))
+    token = transfer_reporter.set(console.note)
     try:
         if all_:
             return _push_all(

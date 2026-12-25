@@ -563,8 +563,8 @@ def _observe_upload(client: Any, report: Callable[[str], None]) -> None:
     def observe(url: str, method: str = "GET", *args: Any, **kwargs: Any) -> Any:
         response = request(url, method, *args, **kwargs)
         if method.upper() == "PATCH" and response.status_code == 202:
-            end = response.headers.get("Range", "").rsplit("-", 1)[-1]
-            if end.isascii() and end.isdigit() and len(end) <= 20:
+            start, _, end = response.headers.get("Range", "").removeprefix("bytes=").partition("-")
+            if start == "0" and end.isascii() and end.isdigit() and len(end) <= 20:
                 report(f"Blob progress: {int(end) + 1} bytes acknowledged")
         return response
 

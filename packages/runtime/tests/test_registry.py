@@ -973,6 +973,8 @@ def test_upload_plan_and_confirmed_progress() -> None:
     manifest = SimpleNamespace(config=SimpleNamespace(size=10), layers=[SimpleNamespace(size=4096)])
     assert asyncio.run(client.push("repo", "tag", manifest, None)) == "digest"
     assert transport.do_request("private-url", "PATCH") is response
+    response.headers["Range"] = "9-8191"
+    transport.do_request("private-url", "PATCH")
     response.status_code = 403
     transport.do_request("private-url", "PATCH")
     assert lines == ["Push plan: 2 blobs, 4106 bytes before deduplication", "Blob progress: 4096 bytes acknowledged"]
