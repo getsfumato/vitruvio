@@ -31,7 +31,7 @@ async def test_semantic_parity(tmp_path, monkeypatch):
         }
     }
     ref = BrainRef(repository="example/parity", tag="v1")
-    source = brain.make_service(tmp_path / "source", ref, BrainConfig(embedding=profile))
+    source = brain.make_service(tmp_path / "source", ref, BrainConfig(embedding=profile), assisted_by=[])
 
     def publish():
         source.init(write_config=False)
