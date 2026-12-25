@@ -199,3 +199,35 @@ class TestExitCodes:
         code, refused = cli(capsys, config, "branch", "switch", "x")
         assert code == ExitCode.RECONCILE
         assert refused["error"]["code"] == "RECONCILE_OPEN"
+
+
+@pytest.mark.parametrize("flag", ["--json", "--quiet", "--no-color"])
+def test_push_progress_modes(
+    flag: str,
+    capsys: pytest.CaptureFixture[str],
+    brain: tuple[Path, Any],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+) -> None:
+    from vitruvio.runtime.registry import transfer_reporter
+
+    original = BrainService.push
+
+    def publish(service: BrainService, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        report = transfer_reporter.get()
+        assert report is not None
+        report("Blob progress: 4096 bytes acknowledged")
+        return original(service, *args, **kwargs)
+
+    monkeypatch.setattr(BrainService, "push", publish)
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    assert (
+        main([flag, "--config", str(brain[0]), "dist", "push", "demo/brain", "--local", str(registry)]) == ExitCode.OK
+    )
+    captured = capsys.readouterr()
+    assert ("Blob progress" in captured.err) == (flag == "--no-color")
+    assert "Blob progress" not in captured.out
+    if flag == "--json":
+        assert json.loads(captured.out)["data"]["digest"]
+    assert transfer_reporter.get() is None
