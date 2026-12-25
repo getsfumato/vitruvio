@@ -1293,3 +1293,23 @@ async def test_cancelled_installer_preserves_success_for_waiter(
     await cache.release(entry)
     assert not cache._entries
     assert not Path(entry.directory.name).exists()
+
+
+@pytest.mark.parametrize(
+    ("bearer", "attempts", "code"),
+    [
+        ("a.eyJleHAiOjB9.b", "0", "CREDENTIAL_EXPIRED"),
+        ("opaque", "3", "RETRIES_EXHAUSTED"),
+    ],
+)
+def test_worker_terminal_guards(bearer: str, attempts: str, code: str) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    key, message, fields = _queue(client, _document_request("example.org/team/brain"), "guarded")
+    client.hset(key, mapping={"registry_bearer": bearer, "attempts": attempts})
+    worker.Worker(client)._deliver(message, fields)
+    values = client.hgetall(key)
+    assert values["status"] == "failed"
+    assert json.loads(values["error"])["code"] == code
+    assert "registry_bearer" not in values
+    assert "request" not in values
+    assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 0

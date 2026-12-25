@@ -14,11 +14,13 @@ Two things a worker can get wrong are guarded structurally rather than by conven
 from __future__ import annotations
 
 import asyncio
+import base64
 import json
 import logging
 import os
 import tempfile
 import threading
+import time
 import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
@@ -76,6 +78,17 @@ def _failure(error: Exception) -> dict[str, Any]:
     }
 
 
+def _expired(raw: str) -> bool:
+    """An unverified JWT can only shorten a job's life. The registry still authorizes every request."""
+    try:
+        _, payload, _ = raw.split(".")
+        claims = json.loads(base64.urlsafe_b64decode(payload + "==="))
+        expiry = claims.get("exp") if isinstance(claims, dict) else None
+        return isinstance(expiry, (int, float)) and expiry <= time.time()
+    except (ValueError, RecursionError):
+        return False  # Opaque credential.
+
+
 class Lease:
     """
     One attempt's ownership of a job, fenced by a token every state change is conditioned on.
@@ -120,6 +133,9 @@ class Lease:
 
 class Worker:
     def __init__(self, client: redis.Redis) -> None:
+        self.max_attempts = int(os.environ.get("VITRUVIO_WORKER_MAX_ATTEMPTS", "3"))
+        if self.max_attempts < 1:
+            raise ValueError("VITRUVIO_WORKER_MAX_ATTEMPTS must be positive")
         self.client = client
         self.name = f"worker-{uuid.uuid4().hex[:12]}"
         try:
@@ -194,6 +210,16 @@ class Worker:
         result["status"] = "partial" if result["failed"] else "completed"
         return result
 
+    def _stop(self, key: str, lease: Lease, code: str) -> bool:
+        message = (
+            "delegation expired; submit a newly authorized request"
+            if code == "CREDENTIAL_EXPIRED"
+            else "attempt limit reached; verify any prepared output before resubmitting"
+        )
+        error = {"code": code, "message": message, "retryable": False, "hint": None}
+        self._finish(key, lease, status="failed", error=json.dumps(error))
+        return True
+
     def _run_job(self, job_id: str, lease: Lease) -> bool:
         """Drive one job to a terminal state. True when the delivery can be acknowledged."""
         key = f"{JOB_PREFIX}{job_id}"
@@ -215,8 +241,16 @@ class Worker:
         scope = delegated_bearer.set(None)
         try:
             raw = values.pop("registry_bearer", None)
+            if raw and _expired(raw):
+                return self._stop(key, lease, "CREDENTIAL_EXPIRED")
+            attempts = int(values.get("attempts", "0"))
+            if attempts >= self.max_attempts:
+                return self._stop(key, lease, "RETRIES_EXHAUSTED")
+            self._write(key, lease, attempts=str(attempts + 1))
             bind_repository(request.brain.repository, Secret(raw, "job") if raw else None)
             return self._execute(job_id, lease, key, values, request)
+        except OwnershipLostError:
+            raise
         except VitruvioError as error:
             self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
             return True
@@ -252,21 +286,29 @@ class Worker:
         cannot answer: the delivery stays pending and the check runs again on the next claim.
         """
         latest = cast(dict[str, str], self.client.hgetall(key))
+
+        def retry() -> bool:
+            if _expired(latest.get("registry_bearer", "")):
+                return self._stop(key, lease, "CREDENTIAL_EXPIRED")
+            if int(latest.get("attempts", "0")) >= self.max_attempts:
+                return self._stop(key, lease, "RETRIES_EXHAUSTED")
+            return False
+
         if "prepared" in latest:
             try:
                 recovered = asyncio.run(self._recover(latest, request))
             except VitruvioError as check:
                 if check.retryable:
-                    logger.warning("job %s: publication outcome is uncertain (%s); left pending", key, check.message)
-                    return False
+                    return retry()
                 error = check
             except Exception:
-                logger.exception("job %s: could not check the prepared output; left pending", key)
-                return False
+                return retry()
             else:
                 if recovered is not None:
                     self._finish(key, lease, status=recovered["status"], result=json.dumps(recovered))
                     return True
+        elif isinstance(error, VitruvioError) and error.retryable:
+            return retry()
         try:
             self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
         except OwnershipLostError:
@@ -298,7 +340,10 @@ class Worker:
         beat = threading.Thread(target=self._heartbeat, args=(message_id, lease, done), daemon=True)
         beat.start()
         try:
-            terminal = self._run_job(job_id, lease)
+            try:
+                terminal = self._run_job(job_id, lease)
+            except OwnershipLostError:
+                return
             if terminal and not lease.guarded(
                 lambda pipe: pipe.xack(STREAM, GROUP, message_id),
                 lambda pipe: pipe.xdel(STREAM, message_id),
