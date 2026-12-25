@@ -85,6 +85,13 @@ async def test_semantic_parity(tmp_path, monkeypatch):
             assert len(expected) >= 2
             assert [m["block_id"] for m in actual] == [m["block_id"] for m in expected]
             assert [m["score"] for m in actual] == pytest.approx([m["score"] for m in expected], abs=1e-5)
+        source.session.close()
+        source = brain.make_service(tmp_path / "source", ref, BrainConfig(embedding=profile))
+        default = SearchRequest(brain=ref, text="orbital telescope", memory_types=["semantic"], limit=3)
+        baseline = await asyncio.to_thread(source.search, **default.search_args())
+        hosted = (await query.search(default))["data"]["evidence"]
+        assert baseline["matches"]
+        assert [m["block_id"] for m in hosted["matches"]] == [m["block_id"] for m in baseline["matches"]]
     finally:
         query.cache.close()
         source.session.close()

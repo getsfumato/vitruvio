@@ -253,17 +253,17 @@ class CostBasedPlanner:
         predicates = self._predicates(query, scopes, capabilities)
         intent = self._classify(query, modules, scopes, capabilities)
 
-        candidates = self._enumerate(query, scopes, capabilities, intent)
-        available = self._generators(query, scopes, capabilities)
-
-        # Cost and score every plan first, and check the *validity* rule -- which is absolute and never relaxed --
-        # before deciding what the recall floor should be.
-        scored: list[tuple[Plan, Any, float, bool, str | None]] = []
         # Pulled layouts can omit the local stats catalogue. A missing count does not make a scan free.
         costing = dict(self.statistics)
         for kind, module in modules.items():
             if kind.value not in costing:
                 costing[kind.value] = ModuleStats(memory_type=kind.value, cardinality=len(module.block_ids))
+        candidates = self._enumerate(query, scopes, capabilities, intent, statistics=costing)
+        available = self._generators(query, scopes, capabilities)
+
+        # Cost and score every plan first, and check the *validity* rule -- which is absolute and never relaxed --
+        # before deciding what the recall floor should be.
+        scored: list[tuple[Plan, Any, float, bool, str | None]] = []
         for plan in candidates:
             estimates = estimate(plan, costing, self.calibration)
             recall = plan_recall(plan, estimates, intent.authority)
@@ -385,7 +385,7 @@ class CostBasedPlanner:
                     freshness=self.statistics[scope].freshness.state if scope in self.statistics else "absent",
                     reason=self.statistics[scope].freshness.reason if scope in self.statistics else None,
                     root=self.statistics[scope].version.root if scope in self.statistics else None,
-                    cardinality=self.statistics[scope].cardinality if scope in self.statistics else 0,
+                    cardinality=costing[scope].cardinality if scope in costing else 0,
                     built_at=self.statistics[scope].version.built_at or None if scope in self.statistics else None,
                 )
                 for scope in scopes
@@ -601,6 +601,8 @@ class CostBasedPlanner:
         scopes: Sequence[str],
         capabilities: Capabilities,
         intent: Any,
+        *,
+        statistics: Mapping[str, ModuleStats] | None = None,
     ) -> list[Plan]:
         """
         Generate the candidate plans this query's capabilities permit.
@@ -617,7 +619,7 @@ class CostBasedPlanner:
             scopes=scopes,
             capabilities=capabilities,
             intent=intent,
-            statistics=self.statistics,
+            statistics=self.statistics if statistics is None else statistics,
             config=self.config,
         )
 
