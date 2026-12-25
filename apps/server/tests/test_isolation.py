@@ -1,6 +1,8 @@
 """Exercise the hosted HTTP boundary and actual cache with a scoped registry double."""
 
 import asyncio
+import logging
+import threading
 from types import SimpleNamespace
 from unittest.mock import Mock
 
@@ -10,15 +12,20 @@ from vitruvio.runtime.registry import delegated_bearer
 from vitruvio.server import brain, query
 
 
-async def test_two_private_repositories(monkeypatch, caplog):
+async def test_two_private_repositories(monkeypatch, caplog):  # noqa: PLR0915
     monkeypatch.delenv("VITRUVIO_SERVER_INSECURE_LOCAL", raising=False)
     monkeypatch.delenv("VITRUVIO_SERVER_LOCAL_REGISTRY", raising=False)
     monkeypatch.setenv("VITRUVIO_SERVER_AUTH_TOKEN", "gateway")
     monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", "registry.example")
+    caplog.set_level(logging.DEBUG)
+    entered, resume = threading.Event(), threading.Event()
     cache = query.QueryCache()
     monkeypatch.setattr(query, "cache", cache)
     a, b = "registry.example/alice/book", "registry.example/bob/book"
     grants = {a: "alice-secret", b: "bob-secret"}
+    c = "registry.example/carol/book"
+    grants[c] = "carol-secret"
+    secrets = (*grants.values(), "rotated-secret", "Bearer gateway")
     installs = []
 
     def authorize(repository):
@@ -33,6 +40,9 @@ async def test_two_private_repositories(monkeypatch, caplog):
         return SimpleNamespace(digest="sha256:" + "a" * 64, signatures=list)
 
     def install(service, ref, digest):
+        if ref.repository == c:
+            entered.set()
+            assert resume.wait(10)
         authorize(ref.repository)
         installs.append(ref.repository)
         service.state.return_value = {"repository": ref.repository}
@@ -52,7 +62,7 @@ async def test_two_private_repositories(monkeypatch, caplog):
                     headers={"Authorization": "Bearer gateway", "X-Registry-Authorization": "Bearer " + token},
                 )
                 assert response.status_code == status, response.text
-                assert token not in response.text
+                assert all(secret not in response.text for secret in secrets)
                 if status == 200:
                     assert response.json()["data"]["state"]["repository"] == repository
 
@@ -64,8 +74,18 @@ async def test_two_private_repositories(monkeypatch, caplog):
             await asyncio.gather(read(a, "alice-secret", 403), read(a, grants[a], 200))
             del grants[b]
             await read(b, "bob-secret", 403)
-        assert sorted(installs) == [a, b]
+            inflight = asyncio.create_task(read(c, grants[c], 403))
+            try:
+                assert await asyncio.to_thread(entered.wait, 5)
+                del grants[c]
+            finally:
+                resume.set()
+            await inflight
+            await read(c, "carol-secret", 403)
+            grants[c] = "rotated-secret"
+            await read(c, grants[c], 200)
+        assert sorted(installs) == [a, b, c]
         assert delegated_bearer.get() is None
-        assert "-secret" not in caplog.text
+        assert all(secret not in caplog.text for secret in secrets)
     finally:
         cache.close()
