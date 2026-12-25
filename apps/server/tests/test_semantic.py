@@ -1,12 +1,15 @@
 """CPU integration against immutable model weights in a disposable registry."""
 
 import asyncio
+import hashlib
 import json
 import os
+from io import BytesIO
 
 import pytest
 
 from vitruvio.ingest.evidence import Evidence
+from vitruvio.runtime.media import commit_rendition
 from vitruvio.server import brain, query
 from vitruvio.server.models import BrainConfig, BrainRef, SearchRequest
 
@@ -33,7 +36,18 @@ async def test_semantic_parity(tmp_path, monkeypatch):
     def publish():
         source.init(write_config=False)
         for i, text in enumerate(("orbital telescope", "lunar spacecraft", "marine currents", "forest ecology")):
-            source.register(Evidence.from_bytes(text.encode(), origin=f"test:{i}", media_type="text/plain"))
+            raw = f"fixture-{i}".encode()
+            registered = source.register(
+                Evidence.from_bytes(raw, origin=f"test:{i}", media_type="application/pdf", normalize_with="none")
+            )
+            page = {
+                "source_blob": "sha256:" + hashlib.sha256(raw).hexdigest(),
+                "locator": "page=1",
+                "pages": 1,
+                "review": False,
+                "text": text,
+            }
+            commit_rendition(source, registered["block_id"], BytesIO(json.dumps(page).encode() + b"\n"))
         source.index_build()
         source.push(ref.repository, tag=ref.tag, local=registry)
         return brain.declared_models(source)
@@ -41,13 +55,16 @@ async def test_semantic_parity(tmp_path, monkeypatch):
     try:
         (tag,) = await asyncio.to_thread(publish)
         monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", json.dumps({tag: profile}))
-        for config in ({}, {"embedding": {}}, {"embedding": profile}):
+        for config in (BrainConfig(), BrainConfig(embedding={}), BrainConfig(embedding=profile)):
             request = SearchRequest(
-                brain=ref, config=BrainConfig(**config), text="space exploration", mode="semantic", limit=3
+                brain=ref, config=config, memory_types=["semantic"], text="space exploration", mode="semantic", limit=3
             )
             local = await asyncio.to_thread(source.search, **request.search_args())
             remote = (await query.search(request))["data"]
-            assert remote["embedding"] == {"semantic": True, "declared": [tag], "effective": [tag]}
+            assert remote["embedding"] == {"semantic": True, "declared": [tag], "effective": [tag]}, (
+                local["plan"],
+                remote["evidence"]["plan"],
+            )
             expected = local["matches"]
             actual = remote["evidence"]["matches"]
             assert len(expected) >= 2
@@ -60,11 +77,11 @@ async def test_semantic_parity(tmp_path, monkeypatch):
 
 @pytest.mark.parametrize("tags", [[], ["other"], ["known", "other"]])
 def test_no_implicit_profile_for_unknown_or_ambiguous_snapshot(tags, monkeypatch, tmp_path):
-    from types import SimpleNamespace
+    from unittest.mock import Mock
 
     monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", '{"known":{"text":{"provider":"hashing"}}}')
     monkeypatch.setattr(brain, "declared_models", lambda _: tags)
     original = object()
-    installed = SimpleNamespace(service=original)
+    installed = Mock(spec=brain.InstalledBrain, service=original)
     brain.select_query_model(installed, tmp_path, BrainRef(repository="example/parity", tag="v1"), BrainConfig())
     assert installed.service is original
