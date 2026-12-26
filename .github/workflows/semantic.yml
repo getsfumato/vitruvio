@@ -1,0 +1,36 @@
+name: Semantic parity
+on:
+  pull_request:
+    paths:
+      - 'apps/server/src/**'
+      - 'packages/embeddings/**'
+      - 'packages/indices/**'
+      - 'packages/planner/**'
+      - 'packages/runtime/src/vitruvio/runtime/ops/retrieval.py'
+      - '.github/workflows/semantic.yml'
+      - 'apps/server/tests/test_semantic.py'
+  workflow_dispatch:
+permissions:
+  contents: read
+jobs:
+  cpu:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+      - uses: astral-sh/setup-uv@v5
+      - run: uv sync --frozen --all-packages --python 3.11
+      - run: |
+          uv pip install torch --index-url https://download.pytorch.org/whl/cpu
+          uv pip install 'sentence-transformers>=5,<6'
+          .venv/bin/python - <<'PY'
+          import os
+          from huggingface_hub import snapshot_download
+          model = 'intfloat/multilingual-e5-base'
+          revision = 'd128750597153bb5987e10b1c3493a34e5a4502a'
+          print(revision)
+          path = snapshot_download(model, revision=revision, allow_patterns=['*.json', '*.safetensors', '*.model', '*.txt'])
+          with open(os.environ['GITHUB_ENV'], 'a') as f:
+              print(f'E5_SNAPSHOT={path}\nE5_REVISION={revision}', file=f)
+          PY
+      - run: HF_HUB_OFFLINE=1 .venv/bin/python -m pytest --no-cov apps/server/tests/test_semantic.py
