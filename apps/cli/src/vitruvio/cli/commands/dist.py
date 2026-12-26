@@ -140,22 +140,29 @@ def push(
         only name one.
     """
     console = current().console
-    if all_:
-        return _push_all(
-            tag=tag,
-            modules=module,
-            force=force,
-            anonymous=anonymous,
-            insecure=insecure,
-            local=local,
-            reference=reference,
-        )
 
-    result = (
-        current()
-        .service()
-        .push(reference, tag=tag, modules=module, force=force, anonymous=anonymous, insecure=insecure, local=local)
-    )
+    from vitruvio.runtime.registry import transfer_reporter
+
+    token = transfer_reporter.set(console.note)
+    try:
+        if all_:
+            return _push_all(
+                tag=tag,
+                modules=module,
+                force=force,
+                anonymous=anonymous,
+                insecure=insecure,
+                local=local,
+                reference=reference,
+            )
+
+        result = (
+            current()
+            .service()
+            .push(reference, tag=tag, modules=module, force=force, anonymous=anonymous, insecure=insecure, local=local)
+        )
+    finally:
+        transfer_reporter.reset(token)
     _warn(result)
     view = render.fields(
         [

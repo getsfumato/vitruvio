@@ -33,6 +33,7 @@ import base64
 import json
 import os
 import subprocess
+from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
 from importlib import import_module
@@ -546,6 +547,31 @@ class _TokenTransport:
         raise AuthenticationException("registry authentication service unavailable")
 
 
+transfer_reporter: ContextVar[Callable[[str], None] | None] = ContextVar("transfer_reporter", default=None)
+
+
+def _observe_upload(client: Any, report: Callable[[str], None]) -> None:
+    """Report manifest size and acknowledged offsets without exposing signed upload URLs."""
+    push = client.push
+    request = client.registry.do_request
+
+    async def publish(reference: str, tag: str, manifest: Any, store: Any) -> Any:
+        blobs = [manifest.config, *manifest.layers]
+        report(f"Push plan: {len(blobs)} blobs, {sum(blob.size for blob in blobs)} bytes before deduplication")
+        return await push(reference, tag, manifest, store)
+
+    def observe(url: str, method: str = "GET", *args: Any, **kwargs: Any) -> Any:
+        response = request(url, method, *args, **kwargs)
+        if method.upper() == "PATCH" and response.status_code == 202:
+            start, _, end = response.headers.get("Range", "").removeprefix("bytes=").partition("-")
+            if start == "0" and end.isascii() and end.isdigit() and len(end) <= 20:
+                report(f"Blob progress: {int(end) + 1} bytes acknowledged")
+        return response
+
+    client.push = publish
+    client.registry.do_request = observe
+
+
 def _configure_transfers(client: Any) -> None:
     """Bound uploads on SDK 0.11+ and refresh a rejected bearer once per ORAS request."""
     if hasattr(client, "upload_chunk_size"):
@@ -614,6 +640,8 @@ def build_client(reference: str, credential: Credential, *, insecure: bool = Fal
     quiet_oras()
     client = OrasRegistryClient(insecure=insecure)
     _configure_transfers(client)
+    if report := transfer_reporter.get():
+        _observe_upload(client, report)
     warnings: list[str] = []
     if warning := isolate_docker_config(client):
         warnings.append(warning)
