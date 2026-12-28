@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import os
 import tempfile
 from collections.abc import AsyncIterator, Callable
 from concurrent.futures import ThreadPoolExecutor
@@ -17,11 +18,12 @@ from typing import Any, TypeVar
 from anyio import CancelScope
 from fastapi import FastAPI
 
-from vitruvio.kernel import ExitCode, VitruvioError
+from vitruvio.kernel import ConfigError, ExitCode, VitruvioError
 from vitruvio.runtime.ops.remote import RemoteArtifact
 from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential, validate_auth
 from vitruvio.server.brain import (
     InstalledBrain,
+    explain_with_model,
     install,
     make_service,
     portable_config,
@@ -33,6 +35,7 @@ from vitruvio.server.models import BrainRequest, ResolveRequest, SearchRequest
 from vitruvio.server.response import envelope, install_errors
 
 T = TypeVar("T")
+GIB = 1024**3
 _REGISTRY = ThreadPoolExecutor(max_workers=8, thread_name_prefix="registry")
 
 
@@ -83,6 +86,8 @@ class CacheEntry:
     ready: asyncio.Future[InstalledBrain]
     directory: tempfile.TemporaryDirectory[str] | None = None
     users: int = 0
+    size: int = 0
+    """Bytes of its layout on disk, measured once it is installed. Reads do not add to it."""
     signatures: list[str] = field(default_factory=list)
     """The manifest's referrers when the entry was installed; a governed head is refreshed when they change."""
 
@@ -106,9 +111,10 @@ class QueryCache:
     are already cached. Two requests that miss on the same key share one installation through the entry's future.
     """
 
-    def __init__(self, capacity: int = 4, *, max_installs: int = 2) -> None:
+    def __init__(self, capacity: int = 4, *, max_bytes: int = 2 * GIB, max_installs: int = 2) -> None:
         if max_installs < 1:
             raise ValueError("max_installs must be positive")
+        self.max_bytes = max_bytes
         self._install_slots = asyncio.Semaphore(max_installs)
         self.capacity = capacity
         self._entries: dict[str, CacheEntry] = {}
@@ -191,6 +197,7 @@ class QueryCache:
             try:
                 installed = install(service, request.brain, remote.digest)
                 select_query_model(installed, root, request.brain, request.config)
+                entry.size = sum(path.lstat().st_size for path in root.rglob("*") if path.is_file())
                 return signatures, installed
             except BaseException:
                 service.session.close()
@@ -242,13 +249,18 @@ class QueryCache:
             self._evict()
 
     def _evict(self) -> None:
+        """Drop the least recently used brains until both limits hold, but never the newest for
+        its size: a brain larger than the byte limit would otherwise be pulled again for every request."""
         resident = sum(entry.directory is not None for entry in self._entries.values())
+        held = sum(entry.size for entry in self._entries.values())
+        newest = next(reversed(self._entries), None)
         for key, entry in list(self._entries.items()):
-            if resident <= self.capacity:
+            if resident <= self.capacity and (held <= self.max_bytes or key == newest):
                 break
             if entry.users == 0 and entry.ready.done():
                 self._entries.pop(key)
                 resident -= 1
+                held -= entry.size
                 entry.dispose()
 
     @asynccontextmanager
@@ -266,7 +278,19 @@ class QueryCache:
         self._entries.clear()
 
 
-cache = QueryCache()
+def _limit(variable: str, default: int) -> int:
+    raw = os.environ.get(variable, "").strip()
+    if not raw:
+        return default
+    if not raw.isascii() or not raw.isdigit() or int(raw) < 1:
+        raise ConfigError(f"{variable} must be a positive whole number, not {raw!r}")
+    return int(raw)
+
+
+cache = QueryCache(
+    _limit("VITRUVIO_SERVER_QUERY_CACHE_ENTRIES", 4),
+    max_bytes=_limit("VITRUVIO_SERVER_QUERY_CACHE_BYTES", 2 * GIB),
+)
 
 
 @asynccontextmanager
@@ -307,8 +331,8 @@ async def explain(request: SearchRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
         args = request.search_args()
         args.pop("diagnostics")
-        data = await _read(lambda: installed.service.explain(**args))
-        return envelope("query.explain", {**installed.metadata(), "explanation": data}, installed.warnings)
+        data, warnings = await _read(lambda: explain_with_model(installed, args))
+        return envelope("query.explain", {**installed.metadata(), **data}, warnings)
 
 
 @app.post("/v1/brain/state", openapi_extra=REGISTRY_HEADER_DOC)

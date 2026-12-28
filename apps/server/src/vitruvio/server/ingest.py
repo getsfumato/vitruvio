@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import uuid
@@ -15,8 +16,9 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import redis.asyncio as redis
-from fastapi import FastAPI, Header, HTTPException
-from redis.exceptions import WatchError
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+from redis.exceptions import RedisError, WatchError
 
 from vitruvio.kernel import ConfigError, ExitCode, UsageError, VitruvioError
 from vitruvio.server.auth import (
@@ -29,7 +31,9 @@ from vitruvio.server.auth import (
 )
 from vitruvio.server.brain import make_service
 from vitruvio.server.models import IngestionRequest
-from vitruvio.server.response import envelope, install_errors
+from vitruvio.server.response import envelope, failure, install_errors
+
+logger = logging.getLogger(__name__)
 
 STREAM = "vitruvio:ingest:jobs"
 JOB_PREFIX = "vitruvio:ingest:job:"
@@ -60,6 +64,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Vitruvio Ingest API", version="1", lifespan=lifespan)
 install_errors(app)
+
+
+@app.exception_handler(RedisError)
+async def queue_unavailable(request: Request, error: RedisError) -> JSONResponse:
+    """Redis is down, or full: with ``noeviction`` it refuses a job rather than forget another one."""
+    logger.warning("the job queue refused a request: %s", error)
+    return failure(
+        request.url.path,
+        503,
+        "QUEUE_UNAVAILABLE",
+        type(error).__name__,
+        "the job queue is unavailable",
+        hint=None,
+        retryable=True,
+    )
 
 
 @app.get("/health/live")

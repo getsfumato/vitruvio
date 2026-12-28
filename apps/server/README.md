@@ -46,9 +46,16 @@ docker run --rm --init -e VITRUVIO_SERVER_INSECURE_LOCAL=1 ghcr.io/getsfumato/vi
 docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 ```
 
-`--init` for the worker: it installs no signal handler and runs as PID 1, so without an init process `docker stop`
-waits out the grace period and kills it. Harmless — an abandoned job is reclaimed through its lease — but slow.
-`compose.yaml` sets `init: true` for the same reason.
+`docker stop` ends the worker at once: it removes its scratch space and releases its lease, and another worker claims
+the interrupted job after two idle minutes. `--init` reaps the processes a job may leave behind. `compose.yaml` sets
+`init: true`, a memory limit for each service and a size limit for each log.
+
+### Resource limits
+
+`compose.yaml` reads these from the environment: `VITRUVIO_QUERY_MEMORY` (2g), `VITRUVIO_INGEST_MEMORY` (512m),
+`VITRUVIO_WORKER_MEMORY` (2g) and `VITRUVIO_REDIS_MAXMEMORY` (256mb). A query needs memory for every brain it keeps
+open, so raise its limit together with the query cache. A full Redis refuses new jobs with a retryable
+`503 QUEUE_UNAVAILABLE` and never forgets a queued one.
 
 Every release publishes the image under its version and `latest`, for `linux/amd64` and `linux/arm64`. The
 `vitruvio-server` distribution inside carries the same version as the CLI release it was cut with; `install.sh`
@@ -84,6 +91,8 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_LOCAL_REGISTRY` | unset | a filesystem registry of OCI layouts for development and tests; addressed by path, no credentials, exempt from the allowlist |
 | `VITRUVIO_SERVER_INSECURE` | false | `true` allows a plain-HTTP registry |
 | `VITRUVIO_REGISTRY_TIMEOUT` | `30` | seconds a registry may stay silent on a read before the request fails with a retryable `REGISTRY_FAILED`; the CLI reads it too. Uploads get the larger of this and 300. It bounds silence, so a slow transfer that keeps moving is never cut off |
+| `VITRUVIO_SERVER_QUERY_CACHE_ENTRIES` | `4` | installed brains query keeps between requests |
+| `VITRUVIO_SERVER_QUERY_CACHE_BYTES` | 2 GiB | their total size on disk. The most recent brain is kept even when it is larger |
 
 Do not set the CLI's selection variables — `VITRUVIO_ACTOR_ID`, `VITRUVIO_BRAIN`, `VITRUVIO_CONFIG`,
 `VITRUVIO_PROJECT` — in the server's environment. The request supplies the brain and the actor; an override is

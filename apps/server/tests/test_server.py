@@ -2047,3 +2047,174 @@ def test_signing_a_draft_is_refused_and_the_default_still_needs_a_key(
                 request.model_copy(update={"publish": "signed"}), "signed", lambda *_: None, lambda *_: None
             )
         )
+
+
+def _resident(cache: query.QueryCache, name: str, size: int) -> query.CacheEntry:
+    import tempfile
+    from unittest.mock import Mock
+
+    ready: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    ready.set_result(Mock())
+    entry = query.CacheEntry(name, ready, tempfile.TemporaryDirectory(), size=size)
+    cache._entries[name] = entry
+    return entry
+
+
+@pytest.mark.asyncio
+async def test_the_cache_holds_its_byte_limit_and_still_keeps_a_brain_that_exceeds_it() -> None:
+    cache = query.QueryCache(4, max_bytes=100)
+    entries = {name: _resident(cache, name, size) for name, size in (("old", 60), ("used", 30), ("new", 30))}
+    entries["used"].users = 1
+    cache._evict()
+    assert list(cache._entries) == ["used", "new"], "least recently used first, and only until it fits"
+    huge = _resident(cache, "huge", 500)
+    cache._evict()
+    assert list(cache._entries) == ["used", "huge"], "a brain in use is never dropped"
+    entries["used"].users = 0
+    cache._evict()
+    assert list(cache._entries) == ["huge"], "dropping it would only mean pulling it again for the next request"
+    assert huge.directory is not None
+    assert Path(huge.directory.name).exists()
+    cache.close()
+
+
+@pytest.mark.asyncio
+async def test_an_installed_brain_is_measured(published: tuple[Path, str, BrainService]) -> None:
+    _, reference, _ = published
+    cache = query.QueryCache()
+    request = SearchRequest(brain=BrainRef(repository=reference, tag="v1"))
+    async with cache.use(request):
+        (entry,) = cache._entries.values()
+        assert entry.directory is not None
+        on_disk = sum(path.stat().st_size for path in Path(entry.directory.name).rglob("*") if path.is_file())
+        assert entry.size == on_disk > 0
+    cache.close()
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "2GiB"])
+def test_a_cache_limit_that_is_not_a_number_is_refused(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_QUERY_CACHE_BYTES", value)
+    with pytest.raises(ConfigError, match="positive whole number"):
+        query._limit("VITRUVIO_SERVER_QUERY_CACHE_BYTES", 1)
+
+
+@pytest.mark.asyncio
+async def test_a_document_is_held_in_memory_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tracemalloc
+
+    from vitruvio.server.documents import read_document
+
+    size = 32 * 1024 * 1024
+    _resolver(monkeypatch, ["93.184.215.14"])
+
+    async def respond(_transport: Any, _request: httpx.Request) -> httpx.Response:
+        async def body() -> Any:
+            for _ in range(size // 65536):
+                yield bytes(65536)
+
+        return httpx.Response(200, content=body())
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    tracemalloc.start()
+    try:
+        assert len(await read_document("https://files.example.org/a", size)) == size
+        assert tracemalloc.get_traced_memory()[1] < size * 1.2
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.asyncio
+async def test_explain_reports_the_embedding_it_would_use(published: tuple[Path, str, BrainService]) -> None:
+    _, reference, _ = published
+    payload = {"brain": {"repository": reference, "tag": "v1"}, "text": "Original"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=query.app), base_url="http://test") as client:
+        explained = (await client.post("/v1/explain", json=payload)).json()
+        searched = (await client.post("/v1/search", json=payload)).json()
+    assert explained["data"]["embedding"] == searched["data"]["embedding"]
+    assert explained["data"]["embedding"]["semantic"] is False
+    assert any("Semantic ranking was not used" in warning for warning in explained["warnings"])
+
+
+def test_only_consumers_that_hold_nothing_are_retired(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    survivor = worker.Worker(client)
+    for name in ("dead", "holding"):
+        client.xgroup_createconsumer(ingest.STREAM, worker.GROUP, name)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+    client.xreadgroup(worker.GROUP, "holding", {ingest.STREAM: ">"})
+
+    def names() -> set[str]:
+        return {consumer["name"] for consumer in client.xinfo_consumers(ingest.STREAM, worker.GROUP)}
+
+    survivor.sweep()
+    assert {"dead", "holding"} <= names(), "neither has been silent for long"
+    monkeypatch.setattr(worker, "DEAD_CONSUMER_MS", -1)
+    survivor.sweep()
+    assert "dead" not in names()
+    assert "holding" in names()
+    assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
+
+
+def test_a_terminated_worker_cleans_up_and_leaves_its_job_to_another(tmp_path: Path) -> None:
+    """A real process and a real signal, against a Redis that speaks the protocol."""
+    import signal
+    import subprocess
+    import sys
+
+    from fakeredis import TcpFakeServer
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    server = TcpFakeServer(("127.0.0.1", 0), server_type="redis")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"redis://127.0.0.1:{server.server_address[1]}/0"
+    script = (
+        "import sys, tempfile, time\n"
+        "from vitruvio.server import worker\n"
+        "def job(self, job_id, lease):\n"
+        "    with tempfile.TemporaryDirectory():\n"
+        "        print('started', flush=True); time.sleep(60)\n"
+        "worker.Worker._run_job = job\n"
+        "sys.exit(worker.main())\n"
+    )
+    environment = {**__import__("os").environ, "VITRUVIO_SERVER_REDIS_URL": url, "TMPDIR": str(scratch)}
+    client = worker.redis.from_url(url, decode_responses=True)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+    process = subprocess.Popen([sys.executable, "-c", script], env=environment, stdout=subprocess.PIPE, text=True)
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline() == "started\n"
+        assert list(scratch.iterdir())
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=10) == 0
+    finally:
+        process.kill()
+        process.wait()
+        assert process.stdout is not None
+        process.stdout.close()
+    assert list(scratch.iterdir()) == []
+    assert not client.exists(f"{worker.LEASE_PREFIX}a")
+    assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
+    client.close()
+    server.shutdown()
+    server.server_close()
+
+
+@pytest.mark.asyncio
+async def test_a_full_queue_is_a_retryable_answer(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    _, reference, _ = published
+
+    async def full(*_args: Any) -> Any:
+        raise OutOfMemoryError("command not allowed when used memory > 'maxmemory'")
+
+    monkeypatch.setattr(ingest, "_enqueue", full)
+    monkeypatch.setattr(ingest.app.state, "redis", None, raising=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ingest.app), base_url="http://test") as client:
+        response = await client.post("/v1/ingestions", json=_submission(reference))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "QUEUE_UNAVAILABLE"
+    assert response.json()["error"]["retryable"] is True

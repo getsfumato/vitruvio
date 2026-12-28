@@ -22,14 +22,17 @@ x-env: &env
 x-server: &server
   image: ghcr.io/getsfumato/vitruvio-server:${VITRUVIO_VERSION:-latest}
   restart: unless-stopped
-  # The worker installs no SIGTERM handler and runs as PID 1; tini forwards the signal so `stop` is prompt.
   init: true
+  # Without a limit, a container's log grows until the disk is full.
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
   environment: *env
 
 services:
   redis:
     image: redis:7-alpine
     volumes: [redis-data:/data]
+    # noeviction: when Redis is full it refuses a new job with 503. Any other policy could forget a queued one.
+    command: ["redis-server", "--maxmemory", "${VITRUVIO_REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "noeviction"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -41,7 +44,10 @@ services:
     environment:
       <<: *env
       VITRUVIO_SERVER_AUTH_TOKEN:
+      VITRUVIO_SERVER_QUERY_CACHE_ENTRIES:
+      VITRUVIO_SERVER_QUERY_CACHE_BYTES:
     command: ["query"]
+    mem_limit: ${VITRUVIO_QUERY_MEMORY:-2g}
     ports: ["127.0.0.1:${VITRUVIO_QUERY_PORT:-8080}:8080"]
     # python-slim has no curl; urlopen raises on any non-2xx, which is the non-zero exit.
     healthcheck: &http-health
@@ -57,6 +63,7 @@ services:
       <<: *env
       VITRUVIO_SERVER_AUTH_TOKEN:
     command: ["ingest"]
+    mem_limit: ${VITRUVIO_INGEST_MEMORY:-512m}
     ports: ["127.0.0.1:${VITRUVIO_INGEST_PORT:-8081}:8080"]
     depends_on:
       redis: { condition: service_healthy }
@@ -66,6 +73,7 @@ services:
   worker:
     <<: *server
     command: ["worker"]
+    mem_limit: ${VITRUVIO_WORKER_MEMORY:-2g}
     depends_on:
       redis: { condition: service_healthy }
     # No healthcheck: the worker has no port, and a Redis ping would say "can reach Redis", not "is making

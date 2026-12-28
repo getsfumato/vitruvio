@@ -17,7 +17,9 @@ import asyncio
 import base64
 import json
 import logging
+import math
 import os
+import signal
 import tempfile
 import threading
 import time
@@ -41,6 +43,8 @@ LEASE_PREFIX = "vitruvio:ingest:lease:"
 LEASE_TTL_MS = 120_000
 """How long a job stays owned without a heartbeat; also how idle a delivery must be before another worker claims it."""
 HEARTBEAT_SECONDS = 10
+DEAD_CONSUMER_MS = 60 * 60 * 1000
+"""How long a consumer that holds nothing may be silent before its name is removed from the group."""
 EXIT_IDLE = 3
 """``worker --once`` found nothing to run."""
 EXIT_PENDING = 4
@@ -423,9 +427,44 @@ class Worker:
         )
         return str(claimed[0]), list(claimed[1])
 
+    def _retire(self, name: str) -> bool:
+        """
+        Remove a consumer that will not come back, unless it holds a delivery.
+
+        Deleting a consumer discards its pending deliveries, and a discarded delivery is a job nobody ever runs. So the
+        check and the removal are one transaction over the stream, which any delivery in between would touch.
+        """
+        with self.client.pipeline(transaction=True) as pipe:
+            try:
+                pipe.watch(STREAM)
+                consumers = cast(Any, pipe.xinfo_consumers(STREAM, GROUP))
+                if any(consumer["name"] == name and consumer["pending"] for consumer in consumers):
+                    return False
+                pipe.multi()
+                pipe.xgroup_delconsumer(STREAM, GROUP, name)
+                pipe.execute()
+            except WatchError:
+                return False
+        return True
+
+    def sweep(self) -> None:
+        """Retire the consumers of workers that died. A live one is never idle this long: it polls every 5 seconds."""
+        for consumer in cast(Any, self.client.xinfo_consumers(STREAM, GROUP)):
+            if consumer["name"] != self.name and not consumer["pending"] and consumer["idle"] > DEAD_CONSUMER_MS:
+                self._retire(consumer["name"])
+
     def run_forever(self) -> None:
-        cursor = "0-0"
+        try:
+            self._consume()
+        finally:
+            self._retire(self.name)
+
+    def _consume(self) -> None:
+        cursor, swept = "0-0", -math.inf
         while True:
+            if time.monotonic() - swept >= DEAD_CONSUMER_MS / 1000:
+                self.sweep()
+                swept = time.monotonic()
             cursor, deliveries = self._claim_abandoned(cursor)
             if not deliveries:
                 batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1, block=5000))
@@ -447,11 +486,11 @@ class Worker:
             if not self._deliver(message_id, fields):
                 return EXIT_PENDING
             if status is not None and status not in TERMINAL:
-                self._leave()
+                self._retire(self.name)
                 return 0
             # Only the acknowledgement was missing: an earlier worker had finished this job, or its record expired.
             # The caller asked for a job, so take the next one.
-        self._leave()
+        self._retire(self.name)
         return EXIT_IDLE
 
     def _next_delivery(self) -> tuple[str, dict[str, str]] | None:
@@ -466,19 +505,18 @@ class Worker:
         batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1))
         return batches[0][1][0] if batches else None
 
-    def _leave(self) -> None:
-        """
-        Remove this process from the group, under a name nobody uses again.
 
-        Only while nothing is pending under it: deleting a consumer discards its deliveries.
-        """
-        self.client.xgroup_delconsumer(STREAM, GROUP, self.name)
+def _terminate(_signal: int, _frame: Any) -> None:
+    raise SystemExit(0)
 
 
 def main(*, once: bool = False) -> int:
     client: redis.Redis = redis.from_url(
         os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
     )
+    # As an exception, so that temporary layouts are removed and the lease is released on the way out. An interrupted
+    # job keeps its delivery, and another worker claims it.
+    signal.signal(signal.SIGTERM, _terminate)
     worker = Worker(client)
     if once:
         return worker.run_once()
