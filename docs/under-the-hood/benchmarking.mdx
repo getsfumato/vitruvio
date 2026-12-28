@@ -16,9 +16,8 @@ vitruvio inspect doctor
 vocabularies, and it knows which blocks answer which query. That is what makes recall a measurement rather than an
 impression.
 
-The minimum size matters: **below roughly 512 blocks the exhaustive plan wins legitimately**, so a small corpus never
-exercises an index at all. A benchmark that never touches the thing it is benchmarking is the failure this size floor
-exists to prevent.
+The minimum size matters: in a small corpus almost any ranking puts the answer among the first ten, so the strategies
+cannot be told apart. This size floor exists to prevent that.
 
 ## What it reports
 

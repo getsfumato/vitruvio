@@ -449,13 +449,20 @@ def plan_recall(plan: Plan, estimates: Estimates, authority: Mapping[str, float]
         float: Expected recall in ``[0, 1]``.
     """
     miss = 1.0
-    found = False
+    found = scanned = False
     for node_id in plan.generators():
         coverage = estimates.recall[node_id]
         if coverage is None:
             continue
         found = True
-        weight = authority.get(plan[node_id].op.value, 0.5)
+        operator = plan[node_id].op
+        if operator is Op.SEQ_SCAN:
+            if scanned:
+                # One scan in each module is one opinion. Counted apart, a scan that is trusted at 0.5 would reach
+                # 0.97 over five modules by missing the same thing five times.
+                continue
+            scanned = True
+        weight = authority.get(operator.value, 0.5)
         miss *= 1.0 - min(1.0, weight * coverage)
     if not found:
         return 0.0

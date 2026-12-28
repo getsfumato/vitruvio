@@ -50,8 +50,8 @@ which no longer exists spends its next turn recovering from a usage error, and n
 documentation was wrong.
 
 **`bench --gate`.** The claim the planner rests on, checked rather than asserted: recall@10 at least a scan's, and
-p95 within 3× of it. The tier is above the few hundred blocks at which an exhaustive scan legitimately wins — below
-that it would measure the scan and pass for the wrong reason.
+p95 within 3× of it. The tier is large enough for a poor ranking to lose the answer — among a few hundred blocks
+almost any ranking finds it, and the gate would pass for the wrong reason.
 
 CI also runs `uv sync --all-packages --no-sources`, which proves the released-SDK path rather than assuming it: with
 a local path override for `pyboltzmann`, every other job silently tests against a working copy.

@@ -84,6 +84,18 @@ indexed. The exemption's reasoning is unchanged; what changed is that the claim 
 canonical scan is charged for the view it reads, and the blocks registered without a view are named in the note
 rather than counted as covered.
 
+*Amended 2026-12-28.* `SeqScan`'s 1.0 confused finding a block with ranking it. The scan reads everything and orders it
+by the share of query words, so it won every small brain and buried the answer. Over 240 to 1,500 passages and questions
+written by people, it put the right one first for 22% to 62% of them, and BM25 alone did for 65% to 93%. It also hid the
+vectors: for questions in another language, 23% against 80%.
+
+- Where every module searched has an index that can rank, lexical or by meaning, `SeqScan` carries 0.6 of
+  `TermScan`'s authority, the measured ratio of their recall at ten.
+- Hashed vectors are not a second opinion on words. They are left out where a lexical index exists, except in semantic
+  mode. The two-generator rule then sees one generator and does not apply.
+- The scan still matches parts of words, which no index does. When the chosen plan matches nothing and the scan costs
+  less than a fifth of a miss, it runs, unless an index showed that the filters admit no block. The plan says so.
+
 ### Enumeration is exhaustive, not Cascades
 
 The combinatorial explosion that justifies a memo comes from join reordering, and there are no joins here: one "table"
@@ -99,7 +111,8 @@ asserted.
 
 - Verified by running the CLI at two scales, same code: at 3000 blocks `TermScan` (13.4 ms, J=61486) beats `SeqScan`
   (143 ms, J=143089); at 4 blocks `SeqScan` (350 µs) beats `TermScan`. Opposite decisions from measured cardinality is
-  the whole claim of this ADR.
+  the whole claim of this ADR. *(Until the amendment of 2026-12-28: `TermScan` now wins at both sizes. Cardinality still
+  decides between an exact and an approximate vector search.)*
 - Golden plans snapshot **structure and ranking, not microseconds** — the chosen signature, the considered signatures
   with their `J` range, `est_rows` per node, cost bucketed to one significant figure. A recalibration must not break
   forty goldens; absolute formulas are unit-tested in `cost.py`, which is where numeric precision belongs.
