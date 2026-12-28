@@ -45,6 +45,10 @@ LEASE_PREFIX = "vitruvio:ingest:lease:"
 LEASE_TTL_MS = 120_000
 """How long a job stays owned without a heartbeat; also how idle a delivery must be before another worker claims it."""
 HEARTBEAT_SECONDS = 10
+POLL_SECONDS = 5
+"""How long an idle worker waits for a job before it looks for abandoned ones."""
+REDIS_TIMEOUT_SECONDS = 30
+"""Must exceed :data:`POLL_SECONDS`, or an idle worker takes its own wait for a dead connection."""
 FULL_WAIT_SECONDS = 5
 STOP_SECONDS = 3
 FULL = (OutOfMemoryError, ExecAbortError)
@@ -591,7 +595,9 @@ class Worker:
             self.make_room()
             cursor, deliveries = self._claim_abandoned(cursor)
             if not deliveries:
-                batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1, block=5000))
+                batches = cast(
+                    Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1, block=POLL_SECONDS * 1000)
+                )
                 deliveries = batches[0][1] if batches else []
             for message_id, fields in deliveries:
                 try:
@@ -671,11 +677,16 @@ def _stop_at_once(worker: Worker, scratch: Path, code: int) -> None:
     os._exit(code)
 
 
-def main(*, once: bool = False) -> int:
-    client: redis.Redis = redis.from_url(
-        os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
+def _connect() -> redis.Redis:
+    return redis.from_url(
+        os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"),
+        decode_responses=True,
+        socket_timeout=REDIS_TIMEOUT_SECONDS,
     )
-    worker = Worker(client)
+
+
+def main(*, once: bool = False) -> int:
+    worker = Worker(_connect())
     # One directory for everything this process writes, so that it can be removed without knowing what is in it.
     scratch = Path(tempfile.mkdtemp(prefix="vitruvio-worker-"))
     before, tempfile.tempdir = tempfile.tempdir, str(scratch)

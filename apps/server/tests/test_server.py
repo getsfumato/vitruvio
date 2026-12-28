@@ -2413,6 +2413,13 @@ def test_only_one_worker_reads_every_finished_job(full: bool, scans: int, monkey
     assert scan.call_count == scans, "and a full Redis never keeps one scanning"
 
 
+def test_an_idle_worker_outlasts_its_own_wait() -> None:
+    connection: Any = worker._connect().connection_pool.make_connection()
+    timeout = connection.socket_timeout
+    assert timeout is not None
+    assert timeout > worker.POLL_SECONDS
+
+
 def test_a_single_job_worker_retires_dead_consumers_too(monkeypatch: pytest.MonkeyPatch) -> None:
     client = fakeredis.FakeRedis(decode_responses=True)
     consumer = worker.Worker(client)
