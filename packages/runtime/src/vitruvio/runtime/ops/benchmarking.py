@@ -12,11 +12,13 @@ what this did while it lived on the facade -- would make this module import the 
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Any
 
 from boltzmann.blocks.memory_type import MemoryType
+from boltzmann.indices.base import IndexKind
 
-from vitruvio.kernel import ResolvedConfig
+from vitruvio.kernel import ConfigError, ResolvedConfig, UsageError
 from vitruvio.runtime.assembly import Capability
 from vitruvio.runtime.mapping import translated
 from vitruvio.runtime.ops.indices import IndexOps
@@ -39,7 +41,9 @@ class BenchmarkOps:
         """The resolved configuration, read through the session that owns it."""
         return self.session.config
 
-    def bench(self, *, tier: int = 1000, seed: int = 1234, queries: int = 24, limit: int = 10) -> dict[str, Any]:
+    def bench(
+        self, *, tier: int = 1000, seed: int = 1234, queries: int = 24, limit: int = 10, dataset: Path | None = None
+    ) -> dict[str, Any]:
         """
         Generate a corpus with known answers, and measure four retrieval strategies over it.
 
@@ -53,22 +57,34 @@ class BenchmarkOps:
             seed (int): Makes the corpus reproducible, so two runs are comparable.
             queries (int): How many judged queries.
             limit (int): Results per query.
+            dataset (Path | None): Measure over the passages and questions of a judged dataset instead, in the layout
+                :mod:`vitruvio.bench.datasets` reads. ``tier``, ``seed`` and ``queries`` then do not apply.
 
         Returns:
             dict[str, Any]: One measurement per configuration, and the verdict on whether the planner earned its cost.
         """
         import tempfile
-        from pathlib import Path
 
         from boltzmann.query.request import Query, QueryFilters, QueryHints, RetrievalMode
 
-        from vitruvio.bench.corpus import generate
+        from vitruvio.bench import datasets
+        from vitruvio.bench.corpus import from_dataset, generate
         from vitruvio.bench.harness import CONFIGURATIONS, compare, measure
+        from vitruvio.indices import VectorIndex, VectorQuery
+
+        try:
+            judged = datasets.load(dataset) if dataset is not None else None
+        except ValueError as error:
+            raise UsageError(str(error)) from error
 
         with tempfile.TemporaryDirectory(prefix="vitruvio-bench-") as workspace:
             root = Path(workspace) / "corpus"
             with translated():
-                corpus = generate(root, blocks=tier, seed=seed, queries=queries)
+                corpus = (
+                    from_dataset(root, judged)
+                    if judged is not None
+                    else generate(root, blocks=tier, seed=seed, queries=queries)
+                )
 
             # A service over the generated brain, sharing this project's embedder and index configuration -- so the
             # numbers describe *your* setup rather than a default one. Which is what makes the comparison actionable:
@@ -79,18 +95,23 @@ class BenchmarkOps:
 
             index_report = IndexOps(corpus_session).index_build()
 
-            # A hint per configuration. `lexical` excludes the vector generator and `semantic` requires it, which is
-            # what isolates each index -- and `auto` lets the cost model choose, which is the row under test.
+            # `lexical` excludes the vector generator, and `auto` lets the cost model choose, which is the row under
+            # test.
             modes = {
                 "scan": RetrievalMode.AUTO,
                 "lexical": RetrievalMode.LEXICAL,
-                "vector": RetrievalMode.SEMANTIC,
                 "planner": RetrievalMode.AUTO,
             }
 
             def run(configuration: str, text: str) -> list[str]:
                 """One query under one strategy, returning block identities in rank order."""
                 brain = corpus_session.brain(Capability.RETRIEVE)
+                if configuration == "vector":
+                    # Asked directly. No planner hint isolates it: semantic mode still admits a second opinion.
+                    index = brain.module(MemoryType.SEMANTIC).indices.get(IndexKind.VECTOR.value)
+                    if not isinstance(index, VectorIndex) or not index.queryable:
+                        raise ConfigError("no usable vector index")
+                    return [identity for identity, *_ in index.lookup(VectorQuery(text=text), limit)]
                 query = Query(
                     text=text,
                     filters=QueryFilters(memory_types=[MemoryType.SEMANTIC]),
@@ -109,7 +130,8 @@ class BenchmarkOps:
         return {
             "blocks": corpus.blocks,
             "queries": len(corpus.judgements),
-            "seed": seed,
+            "seed": seed if judged is None else None,
+            "dataset": {"name": judged.name, "sha256": judged.digest} if judged is not None else None,
             "embedder": self.config.project.text_embedder.uri,
             "indices_built": index_report.get("written"),
             "measurements": [item.as_dict() for item in measurements],

@@ -8,10 +8,14 @@ It runs on a **generated** brain, not yours. Recall can only be measured where t
 this at a real brain would produce latency numbers with no way to say whether the results were right. What it does
 take from your project is the *configuration* -- your embedder, your indices -- so the numbers describe your setup.
 Which is what makes it actionable: switch to a different embedding model, re-run, and read the recall column.
+
+``--dataset`` replaces the generated corpus with questions people wrote. The generated one shares words between a
+question and its answer, so it cannot tell a good embedding model from a poor one.
 """
 
 from __future__ import annotations
 
+from pathlib import Path
 from typing import Annotated
 
 from cyclopts import App, Parameter
@@ -36,6 +40,7 @@ def bench(
     queries: int = 24,
     limit: int = 10,
     gate: bool = False,
+    dataset: Path | None = None,
 ) -> ExitCode:
     """Generate a corpus and compare four retrieval strategies over it.
 
@@ -59,15 +64,25 @@ def bench(
     gate
         Exit non-zero when the planner fails either gate: recall@10 at least the scan's, and p95 within 3x of it.
         For CI.
+    dataset
+        Measure over a judged dataset instead: passages, and questions people wrote about them. This is what
+        compares embedding models, or languages; the generated corpus cannot. `python -m vitruvio.bench.datasets`
+        downloads a public one. Tier, seed and queries then do not apply.
     """
     console = current().console
-    result = current().service(require_brain=False).bench(tier=tier, seed=seed, queries=queries, limit=limit)
+    result = (
+        current()
+        .service(require_brain=False)
+        .bench(tier=tier, seed=seed, queries=queries, limit=limit, dataset=dataset)
+    )
 
+    judged = result["dataset"]
     head = render.fields(
         [
             ("blocks", str(result["blocks"])),
             ("queries", str(result["queries"])),
             ("embedder", result["embedder"]),
+            *([("dataset", f"{judged['name']} sha256:{judged['sha256']}")] if judged else []),
         ]
     )
     table = render.table(
@@ -76,6 +91,7 @@ def bench(
         ("r@5", "right"),
         ("r@10", "right"),
         ("nDCG", "right"),
+        ("MRR", "right"),
         ("p50", "right"),
         ("p95", "right"),
         ("p99", "right"),
@@ -88,6 +104,7 @@ def bench(
             f"{recall.get('@5', 0):.2f}",
             f"{recall.get('@10', 0):.2f}",
             f"{row['ndcg@10']:.2f}",
+            f"{row['mrr']:.2f}",
             f"{row['p50_ms']:.1f}ms",
             f"{row['p95_ms']:.1f}ms",
             f"{row['p99_ms']:.1f}ms",
@@ -96,6 +113,24 @@ def bench(
             console.warn(
                 f"{row['configuration']}: {row['failure_count']} queries could not be answered at all -- "
                 f"{row['failures'][0] if row['failures'] else ''}"
+            )
+
+    languages = None
+    if judged:
+        languages = render.table(
+            "question->passage",
+            "configuration",
+            ("r@1", "right"),
+            ("r@10", "right"),
+            ("nDCG", "right"),
+            ("MRR", "right"),
+        )
+        rows = [(item["configuration"], scores) for item in result["measurements"] for scores in item["subjects"]]
+        for configuration, scores in sorted(rows, key=lambda row: str(row[1]["subject"])):
+            languages.add_row(
+                scores["subject"],
+                configuration,
+                *(f"{scores[metric]:.2f}" for metric in ("recall@1", "recall@10", "ndcg@10", "mrr")),
             )
 
     verdict = result["verdict"]
@@ -115,7 +150,7 @@ def bench(
             render.verdict(bool(latency["passed"]), yes="ok", no="FAIL"),
         )
 
-    view = render.stack(head, "", table, "" if gates else None, gates)
+    view = render.stack(head, "", table, "" if languages else None, languages, "" if gates else None, gates)
     if gate and not verdict.get("passed", False):
         # One envelope, carrying the measurements. Emitting the success envelope and *then* raising printed a second
         # JSON document from main's handler, so `--json --gate` -- the only combination CI runs -- broke the

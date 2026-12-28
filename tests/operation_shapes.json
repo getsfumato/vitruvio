@@ -988,13 +988,26 @@
     }
   },
   "bench": {
-    "optional": [],
+    "optional": [
+      "dataset.name",
+      "dataset.sha256"
+    ],
     "paths": {
       ".": [
         "object"
       ],
       "blocks": [
         "int"
+      ],
+      "dataset": [
+        "null",
+        "object"
+      ],
+      "dataset.name": [
+        "str"
+      ],
+      "dataset.sha256": [
+        "str"
       ],
       "embedder": [
         "str"
@@ -1050,11 +1063,36 @@
       "measurements[].recall.@5": [
         "float"
       ],
+      "measurements[].subjects": [
+        "array"
+      ],
+      "measurements[].subjects[]": [
+        "object"
+      ],
+      "measurements[].subjects[].mrr": [
+        "float"
+      ],
+      "measurements[].subjects[].ndcg@10": [
+        "float"
+      ],
+      "measurements[].subjects[].recall@1": [
+        "float"
+      ],
+      "measurements[].subjects[].recall@10": [
+        "float"
+      ],
+      "measurements[].subjects[].recall@5": [
+        "float"
+      ],
+      "measurements[].subjects[].subject": [
+        "str"
+      ],
       "queries": [
         "int"
       ],
       "seed": [
-        "int"
+        "int",
+        "null"
       ],
       "verdict": [
         "object"

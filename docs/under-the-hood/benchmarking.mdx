@@ -35,6 +35,30 @@ CI gates the N=10³ tier on two conditions:
 The second is deliberately loose. A real planner **is allowed** to be slower on a tiny brain, and pretending otherwise
 is what pushes it toward bad plans at the sizes that matter.
 
+## Measure an embedding model with questions people wrote
+
+The synthetic corpus shares words between a question and its answer, so it cannot tell one embedding model from
+another. A judged dataset can: people wrote the questions and marked the passage that answers each one.
+
+```bash
+python -m vitruvio.bench.datasets mlqa ./mlqa-es --corpus es --queries es en --passages 1500
+vitruvio bench --dataset ./mlqa-es
+```
+
+The first command downloads a public dataset and converts it. `xquad` and `mlqa` are supported; check their licences
+before you redistribute anything derived from them. The second builds a brain with the configured `[embedding.text]`
+model and reports latency, recall, nDCG and MRR. The last three are also given for each pair of languages, such as
+`en->es` for English questions over Spanish passages.
+
+The `vector` row asks the vector index directly. The `planner` row is what a caller gets. The result names the
+dataset's digest, so two reports are comparable only when the digests match.
+
+To use your own questions, write a directory with three files:
+
+- `corpus.jsonl`: `{"_id", "title", "text", "language"}`, one passage per line.
+- `queries.jsonl`: `{"_id", "text", "language"}`.
+- `qrels.tsv`: a header line, then the query id, the passage id and a grade from 1 to 3, separated by tabs.
+
 ## Calibration, and what is not built
 
 The cost model's constants are measured defaults, overridable through `[planner]` in `vitruvio.toml`.
