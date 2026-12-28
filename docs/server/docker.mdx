@@ -167,7 +167,7 @@ Compose limits the memory of each service. Change the limits with `VITRUVIO_QUER
 memory for every brain it keeps open, so raise its limit together with the query cache. No queued job is ever
 forgotten. At three quarters of the limit of Redis, `ingest` answers a retryable `503 QUEUE_UNAVAILABLE`, so that the workers
 have room to finish the queued jobs. Above half of it, they
-[shorten the oldest finished reports](/server/ingest-api).
+[shorten finished reports, oldest first](/server/ingest-api).
 
 Anything that is not a role goes through the command's argument parser, so to run something else inside the image
 pass `--entrypoint`:

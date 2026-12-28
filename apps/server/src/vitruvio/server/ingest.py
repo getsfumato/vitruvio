@@ -241,8 +241,9 @@ async def status(job_id: str) -> dict[str, Any]:
     result = json.loads(values["result"]) if "result" in values else None
     items = [json.loads(value) for key, value in values.items() if key.startswith("item:")]
     items.sort(key=lambda item: item["index"])
-    if result is not None and not items:
-        items = result["items"]  # Stored once when the job ends.
+    if result is not None:
+        # An earlier release stored the items inside the result.
+        items = result.setdefault("items", items)
     data: dict[str, Any] = {
         "job_id": job_id,
         "status": values["status"],

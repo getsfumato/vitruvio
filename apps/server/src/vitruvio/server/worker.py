@@ -31,11 +31,11 @@ from pathlib import Path
 from typing import Any, cast
 
 import redis
-from redis.exceptions import OutOfMemoryError, ResponseError, WatchError
+from redis.exceptions import ExecAbortError, OutOfMemoryError, ResponseError, WatchError
 
 from vitruvio.kernel import ExitCode, VitruvioError
 from vitruvio.server.brain import InstalledBrain, install, local_registry, make_service, resolve_remote
-from vitruvio.server.ingest import JOB_PREFIX, RESULT_TTL, STREAM
+from vitruvio.server.ingest import JOB_PREFIX, QUEUE_SHARE, RESULT_TTL, STREAM
 from vitruvio.server.models import BrainRef, IngestionRequest
 from vitruvio.server.processing import _sign_governed, process_job
 
@@ -46,11 +46,13 @@ LEASE_TTL_MS = 120_000
 HEARTBEAT_SECONDS = 10
 FULL_WAIT_SECONDS = 5
 STOP_SECONDS = 3
+FULL = (OutOfMemoryError, ExecAbortError)
+"""How a full Redis refuses a write: at the command, or at the end of the transaction that holds it."""
 FINISHED = "vitruvio:ingest:finished"
 """The jobs that ended, by time, so that the oldest reports are the first to be shortened."""
 REPORT_SHARE = 0.5
-"""Above this share of its memory, Redis keeps only the summary of old jobs. Below the share ``ingest`` stops at, so that
-reports alone never refuse a job."""
+"""Above this share of the memory of Redis, finished jobs keep only a summary. It is below the share ``ingest`` stops at,
+so that reports alone never refuse a job."""
 DEAD_CONSUMER_MS = 60 * 60 * 1000
 """How long a consumer that holds nothing may be silent before its name is removed from the group."""
 EXIT_IDLE = 3
@@ -103,6 +105,11 @@ def _summary(field: str, value: str) -> str:
         if item.pop("data", None) is not None:
             item["data_dropped"] = True
     return json.dumps(report)
+
+
+def _without_items(result: dict[str, Any]) -> str:
+    """The reports of the items are stored once, each in its own field, so that a job never holds two copies of them."""
+    return json.dumps({name: value for name, value in result.items() if name != "items"})
 
 
 def _attempt_count(value: str) -> int:
@@ -187,6 +194,7 @@ class Worker:
         self.name = f"worker-{uuid.uuid4().hex[:12]}"
         self.lease: Lease | None = None
         """The job this process is running, if any."""
+        self._listed_all = False
         try:
             # Creating a group needs memory even when it exists, and a full Redis must not stop a worker from starting.
             if any(group["name"] == GROUP for group in cast(Any, self.client.xinfo_groups(STREAM))):
@@ -211,14 +219,12 @@ class Worker:
         """
         Record a terminal state and, in the same transaction, discard what the job no longer needs.
 
-        A result already holds the report of every item, so the copies kept while the job ran go too. A failed job has no
-        result, and what it prepared may still have to be recovered, so it keeps them.
+        What a failed job prepared may still have to be recovered, so it stays.
         """
         fields["updated_at"] = _now()
         spent = ["request", "registry_bearer", "output_bearer"]
         if "result" in fields:
-            items = json.loads(fields["result"]).get("items", [])
-            spent += ["prepared", "prepared_digest", *(f"item:{item['index']}" for item in items)]
+            spent += ["prepared", "prepared_digest"]
         now = time.time()
         if not lease.guarded(
             lambda pipe: pipe.hset(key, mapping=cast(Any, fields)),
@@ -229,42 +235,76 @@ class Worker:
         ):
             raise OwnershipLostError("this attempt no longer owns the job")
 
-    def make_room(self) -> None:
-        """Shorten the oldest finished reports while Redis is over :data:`REPORT_SHARE` of its memory."""
-        while True:
-            try:
-                memory = cast(Any, self.client.info("memory"))
-            except ResponseError:
-                return  # Not every managed Redis allows it.
-            limit = int(memory.get("maxmemory", 0))
-            if not limit or int(memory["used_memory"]) <= limit * REPORT_SHARE:
-                return
-            oldest = cast(Any, self.client.zpopmin(FINISHED))
-            if not oldest:
-                return
-            self._shorten(oldest[0][0])
-
-    def _try_to_make_room(self) -> None:
+    def _above(self, share: float) -> bool:
         try:
-            self.make_room()
-        except OutOfMemoryError:
-            logger.warning("Redis is full, so finished reports could not be shortened")
+            memory = cast(Any, self.client.info("memory"))
+        except ResponseError:
+            return False  # Not every managed Redis allows it.
+        limit = int(memory.get("maxmemory", 0))
+        return bool(limit) and int(memory["used_memory"]) > limit * share
 
-    def _shorten(self, key: str) -> None:
+    def make_room(self) -> None:
+        """Shorten finished reports, oldest first, while Redis is above :data:`REPORT_SHARE` of its memory."""
+        while self._above(REPORT_SHARE):
+            oldest = cast(Any, self.client.zrange(FINISHED, 0, 0))
+            if oldest:
+                if self._shorten(oldest[0]):
+                    self.client.zrem(FINISHED, oldest[0])
+            elif self._listed_all:
+                return
+            else:
+                self._shorten_unlisted()
+
+    def _shorten_unlisted(self) -> None:
+        """Shorten the jobs that an earlier release finished, which it did not add to :data:`FINISHED`."""
+        self._listed_all = True
+        ended = []
+        for key in self.client.scan_iter(f"{JOB_PREFIX}*", count=500):
+            status, updated = cast(Any, self.client.hmget(key, "status", "updated_at"))
+            if status in TERMINAL:
+                ended.append((updated or "", key))
+        # Twice, because a full Redis takes the shorter values only after the copies of enough jobs are gone.
+        for _, key in sorted(ended) + sorted(ended):
+            if not self._above(REPORT_SHARE):
+                self._listed_all = False
+                return
+            self._shorten(key)
+
+    def _shorten(self, key: str) -> bool:
+        """
+        Drop what the items of a finished job produced. False when the job changed meanwhile.
+
+        A full Redis refuses even a smaller value but never a removal, so what can only be removed goes first.
+        """
         with self.client.pipeline(transaction=True) as pipe:
             try:
                 pipe.watch(key)
                 values = cast(dict[str, str], pipe.hgetall(key))
                 # A failed job may have been submitted again since.
                 if values.get("status") not in TERMINAL:
-                    return
+                    return True
                 shorter = {name: text for name, value in values.items() if (text := _summary(name, value)) != value}
+                items = [name for name in values if name.startswith("item:")]
+                copies = ["prepared", "prepared_digest"] if "result" in values else []
+                if "items" in json.loads(values.get("result", "{}")):
+                    copies += items
+                if copies:
+                    pipe.multi()
+                    pipe.hdel(key, *copies)
+                    pipe.execute()
+                    pipe.watch(key)
+                shorter = {name: text for name, text in shorter.items() if name not in copies}
                 if shorter:
                     pipe.multi()
                     pipe.hset(key, mapping=cast(Any, shorter))
                     pipe.execute()
             except WatchError:
-                return
+                return False
+            except FULL:
+                pipe.reset()
+                if items:
+                    self.client.hdel(key, *items)
+        return True
 
     @staticmethod
     def _verify_output(request: IngestionRequest, target: BrainRef, expected: str, work: Path) -> InstalledBrain:
@@ -369,6 +409,10 @@ class Worker:
             return self._execute(job_id, lease, key, values, request)
         except OwnershipLostError:
             raise
+        except FULL:
+            # Nothing is wrong with the job, so this attempt does not count. It runs again once there is room.
+            lease.guarded(lambda pipe: pipe.hdel(key, "attempts"))
+            raise
         except VitruvioError as error:
             self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
             return True
@@ -378,10 +422,14 @@ class Worker:
 
     def _execute(self, job_id: str, lease: Lease, key: str, values: dict[str, str], request: IngestionRequest) -> bool:
         def prepared(result: dict[str, Any], digest: str) -> None:
-            self._write(key, lease, prepared=json.dumps(result), prepared_digest=digest)
+            self._write(key, lease, prepared=_without_items(result), prepared_digest=digest)
 
         def progress(index: int, result: dict[str, Any]) -> None:
-            self._write(key, lease, **{f"item:{index}": json.dumps(result)})
+            field, report = f"item:{index}", json.dumps(result)
+            self.make_room()
+            if self._above(QUEUE_SHARE):
+                report = _summary(field, report)
+            self._write(key, lease, **{field: report})
 
         try:
             self._write(key, lease, status="running", attempt=lease.token, worker=self.name)
@@ -389,15 +437,15 @@ class Worker:
             if recovered is None and _expired(values.get("registry_bearer", "")):
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
             result = recovered or asyncio.run(process_job(request, job_id, prepared, progress))
-            self._finish(key, lease, status=result["status"], result=json.dumps(result))
+            self._finish(key, lease, status=result["status"], result=_without_items(result))
             return True
         except OwnershipLostError:
             logger.warning(
                 "job %s: attempt %s lost its lease; its state belongs to the current owner", job_id, lease.token
             )
             return False
-        except OutOfMemoryError:
-            raise  # Nothing is wrong with the job. It runs again once there is room.
+        except FULL:
+            raise
         except Exception as error:
             return self._fail(key, lease, request, error, values)
 
@@ -435,7 +483,7 @@ class Worker:
                 return retry()
             else:
                 if recovered is not None:
-                    self._finish(key, lease, status=recovered["status"], result=json.dumps(recovered))
+                    self._finish(key, lease, status=recovered["status"], result=_without_items(recovered))
                     return True
                 if _expired(latest.get("registry_bearer", "")):
                     return self._stop(key, lease, "CREDENTIAL_EXPIRED")
@@ -537,7 +585,7 @@ class Worker:
             if time.monotonic() - swept >= DEAD_CONSUMER_MS / 1000:
                 self.sweep()
                 swept = time.monotonic()
-            self._try_to_make_room()
+            self.make_room()
             cursor, deliveries = self._claim_abandoned(cursor)
             if not deliveries:
                 batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1, block=5000))
@@ -545,7 +593,7 @@ class Worker:
             for message_id, fields in deliveries:
                 try:
                     self._deliver(message_id, fields)
-                except OutOfMemoryError:
+                except FULL:
                     # The delivery stays pending. Leaving would only start this again at once.
                     logger.warning("Redis is full: job %s waits for another attempt", fields["job_id"])
                     time.sleep(FULL_WAIT_SECONDS)
@@ -569,16 +617,16 @@ class Worker:
             :data:`EXIT_IDLE` when there was none.
         """
         self.sweep()
-        self._try_to_make_room()
+        self.make_room()
         while delivery := self._next_delivery():
             message_id, fields = delivery
             status = self.client.hget(f"{JOB_PREFIX}{fields['job_id']}", "status")
             try:
                 finished = self._deliver(message_id, fields)
-            except OutOfMemoryError:
+            except FULL:
                 logger.warning("Redis is full: job %s waits for another attempt", fields["job_id"])
                 finished = False
-            self._try_to_make_room()
+            self.make_room()
             if not finished:
                 return EXIT_PENDING
             if status is not None and status not in TERMINAL:

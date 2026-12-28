@@ -2348,6 +2348,53 @@ async def test_submissions_that_arrive_together_count_each_other(monkeypatch: py
     await client.aclose()
 
 
+def test_a_running_job_stores_summaries_when_memory_is_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    key = f"{ingest.JOB_PREFIX}a"
+    _reports(monkeypatch, client, 100_000)
+    client.hset(key, mapping={"status": "queued", "request": _document_request("example/brain").model_dump_json()})
+    monkeypatch.setattr(client, "info", lambda _section: {"used_memory": 80, "maxmemory": 100})
+    consumer = worker.Worker(client)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+    assert consumer.run_once() == 0
+    assert client.hget(key, "status") == "completed"
+    assert json.loads(str(client.hget(key, "item:0")))["data_dropped"] is True
+    assert "items" not in json.loads(str(client.hget(key, "result")))
+
+
+@pytest.mark.parametrize("refusal", ["OutOfMemoryError", "ExecAbortError"])
+def test_an_attempt_that_a_full_redis_ended_does_not_count(refusal: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    key = f"{ingest.JOB_PREFIX}a"
+    client.hset(key, mapping={"status": "queued", "request": _document_request("example/brain").model_dump_json()})
+    consumer = worker.Worker(client)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+
+    async def full(*_args: Any) -> Any:
+        raise getattr(__import__("redis").exceptions, refusal)("OOM")
+
+    monkeypatch.setattr(worker, "process_job", full)
+    assert consumer.run_once() == worker.EXIT_PENDING
+    assert client.hget(key, "status") == "running"
+    assert not client.hexists(key, "attempts")
+
+
+def test_the_reports_of_an_earlier_release_are_shortened_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    _reports(monkeypatch, client, 100_000)
+    item = {"index": 0, "ok": True, "data": {"blocks": "x" * 10_000}}
+    result = json.dumps({"items": [item], "failed": 0, "output": {"digest": "sha256:1"}})
+    for number in range(4):
+        fields: dict[Any, Any] = {"status": "completed", "updated_at": str(number), "item:0": json.dumps(item)}
+        client.hset(f"{ingest.JOB_PREFIX}{number}", mapping={**fields, "prepared": result, "result": result})
+    worker.Worker(client).make_room()
+    assert client.info("memory")["used_memory"] <= 50_000
+    for number in range(4):
+        kept = json.loads(str(client.hget(f"{ingest.JOB_PREFIX}{number}", "result")))
+        assert kept["output"] == {"digest": "sha256:1"}
+        assert ("data" in kept["items"][0]) is (number == 3), "the newest keeps its report"
+
+
 def test_a_single_job_worker_retires_dead_consumers_too(monkeypatch: pytest.MonkeyPatch) -> None:
     client = fakeredis.FakeRedis(decode_responses=True)
     consumer = worker.Worker(client)
