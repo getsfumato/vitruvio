@@ -25,8 +25,12 @@ installed, so chunk boundaries -- and therefore cache keys and vector identity -
 
 from __future__ import annotations
 
+import ctypes
+import sys
 import threading
 from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -177,6 +181,24 @@ def _rows_and_vectors(body: dict[str, Any], tag: ModelTag) -> tuple[Rows, dict[i
     for key, (block, space, position, span) in zip(keys, body["rows"], strict=True):
         rows[key] = (blocks[block], space, position, tuple(span) if span else None, b"")
     return rows, {key: packed[index * size : (index + 1) * size] for index, key in enumerate(keys)}
+
+
+def _share_threads_with_torch() -> None:
+    """
+    Load torch's OpenMP runtime before usearch loads its own.
+
+    On macOS each brings a copy, and a process that loads usearch's first dies with a segmentation fault as soon as
+    torch computes on the CPU. torch itself is not imported, so this costs under a millisecond.
+    """
+    if sys.platform != "darwin" or "torch" in sys.modules:
+        return
+    torch = find_spec("torch")
+    if torch is None or torch.origin is None:
+        return
+    runtime = Path(torch.origin).parent / "lib" / "libomp.dylib"
+    if runtime.is_file():
+        with suppress(OSError):
+            ctypes.CDLL(str(runtime))
 
 
 class VectorIndex(VitruvioIndex):
@@ -621,6 +643,7 @@ class VectorIndex(VitruvioIndex):
         keys = [key for key, row in self._rows.items() if row[1] == space]
         if not keys:
             return
+        _share_threads_with_torch()
         try:
             from usearch.index import Index as Usearch
         except ModuleNotFoundError:  # pragma: no cover - a declared dependency
