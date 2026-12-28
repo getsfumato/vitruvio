@@ -25,6 +25,7 @@ installed, so chunk boundaries -- and therefore cache keys and vector identity -
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
@@ -264,6 +265,7 @@ class VectorIndex(VitruvioIndex):
         self.build_dtype = dtype
         self.dtype = dtype
         self._passages: Callable[[], tuple[Sequence[Block], ContentReader]] | None = None
+        self._checking = threading.Lock()
         super().__init__(memory_type, home, autoload=autoload)
 
     # --- Identity -------------------------------------------------------------
@@ -348,21 +350,26 @@ class VectorIndex(VitruvioIndex):
         self._runtime_unavailable = not self.embedder.available
         if self._runtime_unavailable or self.embedder.tag.normalization != "l2":
             return False
-        if self._reference_pending:
+        with self._checking:
+            # Others wait. Answering them meanwhile would let a query use vectors that are about to be refused.
+            if self._reference_pending:
+                self._check_references()
+            return self._reference_valid
+
+    def _check_references(self) -> None:
+        """Compare this runtime with the stored reference vectors, once for each index opened."""
+        try:
+            produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
+            # Before reference probes existed the exact model tag was the compatibility contract. Preserve
+            # that contract for an unchanged tag and establish anchors for its next serialization.
+            if not self._references:
+                self._references = produced
+                self._producer = self.runtime_precision
+            self._reference_valid = len(produced) == len(REFERENCE_TEXTS) and self._same_space(produced)
             self._reference_pending = False
-            try:
-                produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
-                # Before reference probes existed the exact model tag was the compatibility contract. Preserve
-                # that contract for an unchanged tag and establish anchors for its next serialization.
-                if not self._references:
-                    self._references = produced
-                    self._producer = self.runtime_precision
-                self._reference_valid = len(produced) == len(REFERENCE_TEXTS) and self._same_space(produced)
-            except EmbedderUnavailableError:
-                self._reference_valid = False
-                self._reference_pending = True
-                self._runtime_unavailable = True
-        return self._reference_valid
+        except EmbedderUnavailableError:
+            self._reference_valid = False
+            self._runtime_unavailable = True
 
     @property
     def producer_precision(self) -> str | None:
@@ -506,8 +513,9 @@ class VectorIndex(VitruvioIndex):
         by_id = {str(block.block_id): block for block in blocks}
         samples: list[tuple[str, Vector]] = []
         ordered = sorted(rows.items())
-        step = max(1, len(ordered) // max(1, limit))
-        for key, row in [*ordered[::step], *(item for at, item in enumerate(ordered) if at % step)]:
+        # The others follow, for a chosen one whose text is not here.
+        chosen = [at * len(ordered) // limit for at in range(limit)] if ordered else []
+        for key, row in (ordered[at] for at in dict.fromkeys([*chosen, *range(len(ordered))])):
             block = by_id.get(row[0])
             if block is None or key not in vectors:
                 continue
@@ -573,8 +581,7 @@ class VectorIndex(VitruvioIndex):
 
     def _on_build_end(self, delta: Any) -> None:
         """Construct the HNSW graph once, from every vector collected."""
-        # Those of the runtime that began the index stay. Taking this one's would let it approve itself.
-        if self._rows and not self._references and self.embedder.available:
+        if self._rows and self.embedder.available:
             try:
                 keys = [self._cache_key(text) for text in REFERENCE_TEXTS]
                 cached = self.cache.get_many(keys)
@@ -585,11 +592,24 @@ class VectorIndex(VitruvioIndex):
                     self.cache.put_many(fresh, SPACE_TEXT)
                     cached = {**cached, **fresh}
                 self._references = [tuple(cached[key]) for key in keys]
-                self._producer = self.runtime_precision
+                self._producer = self._precision_of(self._references, fresh=len(missing) == len(keys))
             except EmbedderUnavailableError:
                 self._references = []
         self._engines = {}
         self._build_engine(SPACE_TEXT)
+
+    def _precision_of(self, references: Sequence[Vector], *, fresh: bool) -> str | None:
+        """
+        This runtime's precision if it made the reference vectors, and ``None`` when that is not known.
+
+        The cache is shared by every runtime of a model, so vectors found there may come from another precision, and so
+        may the passages beside them. Naming this one would hold them to a rule they do not meet.
+        """
+        precision = self.runtime_precision
+        if precision is None or fresh:
+            return precision
+        produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
+        return precision if _vectors_agree(produced, references) else None
 
     def _build_engine(self, space: str) -> None:
         """

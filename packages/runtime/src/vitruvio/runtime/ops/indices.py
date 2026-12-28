@@ -15,7 +15,7 @@ from boltzmann.brain import Brain
 from vitruvio.kernel import ResolvedConfig, UsageError, VitruvioError
 from vitruvio.runtime.assembly import Capability
 from vitruvio.runtime.coerce import memory_type as coerce_memory_type
-from vitruvio.runtime.indexset import indices_home, readable
+from vitruvio.runtime.indexset import indices_home, readable, supply_passages
 from vitruvio.runtime.mapping import translated
 from vitruvio.runtime.session import BrainSession
 
@@ -82,6 +82,7 @@ class IndexOps:
         brain = self.session.brain(Capability.INSPECT)
         with translated():
             modules = brain.modules()
+        supply_passages(indices.as_brain_indices(), modules)
         capabilities = {
             (entry.memory_type, entry.kind): entry
             for entries in indices.capabilities(modules).values()
@@ -199,7 +200,7 @@ class IndexOps:
 
         Returns:
             dict[str, Any]: A capability per index, how many are stale, empty, or built with another embedder, and a
-            row per sampled index.
+            row per sampled index. ``agrees`` is ``None`` in a row where nothing could be compared.
 
         Raises:
             UsageError: If the sample is negative.
@@ -210,6 +211,7 @@ class IndexOps:
         brain = self.session.brain(Capability.INSPECT)
         with translated():
             modules = brain.modules()
+        supply_passages(indices.as_brain_indices(), modules)
         from dataclasses import asdict
 
         # `asdict` rather than `__dict__`: Capability is a slots dataclass, so it has no instance dictionary.
@@ -239,27 +241,40 @@ class IndexOps:
             for index in registered:
                 if not isinstance(index, VectorIndex) or not index.population:
                     continue
+                row: dict[str, Any] = {
+                    "memory_type": kind.value,
+                    "model_tag": index.model_tag,
+                    "built_in": index.producer_precision,
+                    "queried_in": index.runtime_precision,
+                    "passages": 0,
+                    "min": None,
+                    "p10": None,
+                    "median": None,
+                    "mean": None,
+                    "agrees": None,
+                    "detail": None,
+                }
+                rows.append(row)
+                if not index.embedder.tag.is_semantic:
+                    # Hashed words always match themselves. With a model configured, they mean that it did not answer.
+                    row["detail"] = "this machine queries with hashed words, so there is no model to compare"
+                    continue
                 try:
                     scores = sorted(index.compare(*readable(brain.module(kind)), limit=limit))
                 except EmbedderUnavailableError as error:
                     raise VitruvioError(f"the embedding runtime could not answer: {error}") from error
                 if not scores:
+                    row["detail"] = "the text of the stored vectors is not here"
                     continue
                 mean = sum(scores) / len(scores)
-                rows.append(
-                    {
-                        "memory_type": kind.value,
-                        "model_tag": index.model_tag,
-                        "built_in": index.producer_precision,
-                        "queried_in": index.runtime_precision,
-                        "passages": len(scores),
-                        "min": scores[0],
-                        "p10": scores[len(scores) // 10],
-                        "median": scores[len(scores) // 2],
-                        "mean": mean,
-                        "agrees": mean >= ACROSS_PRECISIONS_MEAN,
-                    }
-                )
+                row |= {
+                    "passages": len(scores),
+                    "min": scores[0],
+                    "p10": scores[len(scores) // 10],
+                    "median": scores[len(scores) // 2],
+                    "mean": mean,
+                    "agrees": mean >= ACROSS_PRECISIONS_MEAN,
+                }
         return rows
 
     def index_gc(self, *, apply: bool = False) -> dict[str, Any]:

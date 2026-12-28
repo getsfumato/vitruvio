@@ -121,6 +121,10 @@ def open_brain(
         planner=None if install else _planner(config, capability),
         indices=None if install else build_indices(config, capability),
     )
+    if capability >= Capability.RETRIEVE and not install:
+        from vitruvio.runtime.indexset import supply_passages
+
+        supply_passages(brain.indices, {kind: brain.module(kind) for kind in brain.snapshot().installed})
     if capability is Capability.RETRIEVE:
         from vitruvio.runtime.indexset import prepare_query_indices
 

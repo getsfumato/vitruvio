@@ -690,3 +690,53 @@ def test_verify_reports_how_far_the_runtime_lands_from_the_stored_vectors(
 
     with pytest.raises(UsageError):
         service.index_verify(sample=-1)
+
+
+def test_verify_does_not_compare_hashed_words_with_themselves(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    service = BrainService(configured)
+    service.init()
+    _register(service, "Fourier")
+    monkeypatch.setattr(FakeEmbedder, "available", False)
+
+    (row,) = BrainService(configured).index_verify(sample=5)["samples"]
+
+    assert (row["agrees"], row["passages"], row["mean"]) == (None, 0, None)
+    assert "no model" in row["detail"]
+
+
+def test_every_view_checks_stored_passages_as_a_search_does(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vitruvio.indices.vector import REFERENCE_TEXTS
+
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    service = BrainService(configured)
+    service.init()
+    _register(service, "Fourier")
+
+    def turned(vector: tuple[float, ...], sine: float) -> tuple[float, ...]:
+        across = [part for a, b in zip(vector[::2], vector[1::2], strict=True) for part in (-b, a)]
+        return tuple((1 - sine**2) ** 0.5 * a + sine * b for a, b in zip(vector, across, strict=True))
+
+    # Close on the reference texts, and far on real ones.
+    embed = FakeEmbedder.embed_text
+    monkeypatch.setattr(
+        FakeEmbedder,
+        "embed_text",
+        lambda self, texts, **options: [
+            turned(vector, 0.05 if text in REFERENCE_TEXTS else 0.5)
+            for text, vector in zip(texts, embed(self, texts, **options), strict=True)
+        ],
+    )
+
+    opened = BrainService(configured)
+    kinds = {item["kind"] for item in opened.search("Fourier")["plan"]["degradations"]}
+    assert "model_mismatch" in kinds
+    for listed in (opened.index_verify()["capabilities"], opened.index_list()["indices"]):
+        (state,) = {row["state"] for row in listed if row["kind"] == "vector" and row["memory_type"] == "canonical"}
+        assert state == "model_mismatch"

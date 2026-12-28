@@ -237,7 +237,7 @@ def verify(*, sample: int = 0) -> ExitCode:
                 row["built_in"] or "unknown",
                 row["queried_in"] or "unknown",
                 str(row["passages"]),
-                *(f"{row[name]:.4f}" for name in ("min", "p10", "median", "mean")),
+                *("-" if row[name] is None else f"{row[name]:.4f}" for name in ("min", "p10", "median", "mean")),
             )
         view = Group(view, table)
 
@@ -252,7 +252,12 @@ def verify(*, sample: int = 0) -> ExitCode:
         f"this machine's embedding model does not reproduce the {row['memory_type']} vectors "
         f"(mean cosine {row['mean']:.4f} over {row['passages']} passages, lowest {row['min']:.4f})"
         for row in result["samples"]
-        if not row["agrees"]
+        if row["agrees"] is False
+    )
+    problems.extend(
+        f"the {row['memory_type']} vectors were not compared: {row['detail']}"
+        for row in result["samples"]
+        if row["agrees"] is None
     )
     if problems:
         from vitruvio.kernel import VitruvioError

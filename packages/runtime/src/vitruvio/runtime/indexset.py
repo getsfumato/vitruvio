@@ -17,6 +17,7 @@ so neither is the right place to put it, and having one call the other would be 
 from __future__ import annotations
 
 import logging
+from collections.abc import Mapping, Sequence
 from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -176,7 +177,6 @@ def prepare_query_indices(brain: Brain, config: ResolvedConfig) -> None:
         for vector in brain.indices.get(memory_type, ()):
             if not isinstance(vector, VectorIndex):
                 continue
-            vector.sample_from(partial(readable, module))
             # Stale as well as empty: the SDK restores the layer the snapshot pins on open, and a layer dumped on the
             # commit path before `build` learned to forget a superseded binding names the previous root. The planner
             # then excludes a current vector index as stale, on the consumer and on the brain that committed it alike.
@@ -198,6 +198,17 @@ def prepare_query_indices(brain: Brain, config: ResolvedConfig) -> None:
             if fallback and (not vector.population or vector.bound_root != str(module.root)):
                 vector.build(*readable(module))
                 vector.bind(str(module.root))
+
+
+def supply_passages(indices: Mapping[MemoryType, Sequence[Index]], modules: Mapping[MemoryType, Module]) -> None:
+    """Let an index set check its runtime against stored passages, so that every command agrees with a search."""
+    from vitruvio.indices import VectorIndex
+
+    for memory_type, registered in indices.items():
+        module = modules.get(memory_type)
+        for index in registered:
+            if module is not None and isinstance(index, VectorIndex):
+                index.sample_from(partial(readable, module))
 
 
 def adopt_published_precision(brain: Brain) -> None:

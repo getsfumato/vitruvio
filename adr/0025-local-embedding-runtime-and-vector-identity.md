@@ -70,8 +70,12 @@ the stored one, and the mean over eight stored passages is at least 0.998. The s
 every shared precision, because of the second row above.
 
 The index records the precision its producer ran in, when the runtime can tell. That is metadata beside the tag. In the
-tag it would make the same model look like another one. The reference vectors stay those of the runtime that began the
-index, so a runtime cannot approve itself by building.
+tag it would make the same model look like another one. The embedding cache is shared by all precisions of a model, and
+a build takes the reference vectors from there together with the passages. If this runtime does not reproduce them, the
+precision is recorded as unknown, and the strict rule does not apply to that index.
+
+An index whose passages cannot be read, because their content is not on this machine, is checked by its reference
+vectors alone.
 
 These rows were measured on Apple hardware. The issue reports 0.9968 as the lowest cosine between `f32` and `bf16`,
 which the limits also accept. A TEI server on an NVIDIA GPU has not been measured with this code.

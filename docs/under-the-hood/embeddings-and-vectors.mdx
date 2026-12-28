@@ -115,8 +115,8 @@ To see how close this machine comes, embed stored passages again:
 vitruvio index verify --sample 50
 ```
 
-It prints the lowest, 10th percentile, median and mean cosine for each vector index, and fails when the mean is under
-0.998.
+It prints the lowest, 10th percentile, median and mean cosine for each vector index. It fails when the mean is under
+0.998, and when there was nothing to compare, for example because the model is not running.
 
 ### How vectors are stored
 
