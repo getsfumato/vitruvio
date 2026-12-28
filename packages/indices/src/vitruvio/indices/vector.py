@@ -292,6 +292,10 @@ class VectorIndex(VitruvioIndex):
         adopted = replace(self._tag(), dtype=parsed.dtype)
         return adopted if adopted.render() == stored else None
 
+    def differs_only_in_precision(self, tag: str | None) -> bool:
+        """Whether a layer with this tag holds the same space as this index, written down in another precision."""
+        return tag is not None and tag != self._tag().render() and self._adopted(tag) is not None
+
     def _cache_key(self, text: str) -> bytes:
         """Where a passage's vector is cached. The cache holds what the model returned, whatever is stored from it."""
         from dataclasses import replace

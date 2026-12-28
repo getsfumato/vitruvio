@@ -193,6 +193,36 @@ def prepare_query_indices(brain: Brain, config: ResolvedConfig) -> None:
                 vector.bind(str(module.root))
 
 
+def adopt_published_precision(brain: Brain) -> None:
+    """
+    Load the vectors the snapshot names where they differ from the local ones only in precision.
+
+    The SDK restores them on open, but it compares whole model tags, so it refuses a layer stored in another precision.
+    After a pull that would leave the index of the previous version, and publishing again would embed a module whose
+    vectors are already here.
+    """
+    from vitruvio.indices import VectorIndex
+    from vitruvio.runtime.vouch import VOUCHED_ATTRIBUTE
+
+    snapshot = brain.snapshot()
+    for memory_type in snapshot.installed:
+        reference = snapshot.modules[memory_type]
+        root = str(brain.module(memory_type).root)
+        for vector in brain.indices.get(memory_type, ()):
+            if (
+                isinstance(vector, VectorIndex)
+                and vector.population
+                and vector.bound_root != root
+                and vector.differs_only_in_precision(reference.embedding_model)
+                and reference.index_digest
+                and brain.store.is_resolvable(reference.index_digest)
+            ):
+                vector.load(brain.store.get_bytes(reference.index_digest))
+                vector.bind(root, persist=False)
+                if hasattr(brain, VOUCHED_ATTRIBUTE):
+                    getattr(brain, VOUCHED_ATTRIBUTE).add(memory_type)
+
+
 def _bound_elsewhere(vector: VectorIndex, module: Module) -> bool:
     """Whether the index names a composition other than the module's. An unknown binding names none."""
     return vector.bound_root is not None and vector.bound_root != str(module.root)

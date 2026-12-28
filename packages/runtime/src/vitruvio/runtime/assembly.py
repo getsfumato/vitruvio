@@ -125,6 +125,10 @@ def open_brain(
         from vitruvio.runtime.indexset import prepare_query_indices
 
         prepare_query_indices(brain, config)
+    elif not install:
+        from vitruvio.runtime.indexset import adopt_published_precision
+
+        adopt_published_precision(brain)
     return brain
 
 

@@ -20,7 +20,7 @@ usable error and "the tags do not match".
 from __future__ import annotations
 
 import re
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 SEPARATOR = "|"
 """Joins the tags of several spaces in one index. A composite index carries one tag per space."""
@@ -159,6 +159,22 @@ class ModelTag:
         be mistaken for a semantic one, and this is what ``inspect doctor`` and ``config embedder list`` read.
         """
         return self.provider not in {"hashing", "fake"}
+
+
+def without_precision(tag: str) -> str:
+    """
+    A rendered tag without its dtype, to compare spaces.
+
+    The dtype says how vectors were stored, not which space they are in, and one brain may hold modules written in two.
+
+    Args:
+        tag (str): A rendered tag.
+
+    Returns:
+        str: The tag with an empty dtype, or unchanged when it is not a tag this build can read.
+    """
+    parsed = ModelTag.parse(tag)
+    return replace(parsed, dtype="").render() if parsed else tag
 
 
 def explain_mismatch(held: str, configured: str) -> str:

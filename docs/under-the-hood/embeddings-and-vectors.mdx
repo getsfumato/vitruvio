@@ -114,8 +114,8 @@ Vectors are stored in half precision, `f16`. Measured on 4 000 vectors of 1024 d
 
 The dtype says how a vector was written down, not which space it is in, so it is the one field of the tag that may
 differ. An index built in `f32` by an earlier release loads as it is, keeps its digest, and becomes `f16` the next time
-its module changes or `index build --force` runs. That conversion reads the embedding cache, so it calls no model for
-a passage the cache holds. To choose another precision, set `dtype` on the vector index in `indices`.
+its module changes. That conversion reads the embedding cache, so it calls no model for a passage the cache holds.
+`index build --force` converts only the local index: a published layer changes with the next commit to its module. To choose another precision, set `dtype` on the vector index in `indices`.
 
 **Releases up to 0.40.1 cannot read `f16` vectors.** They open the brain and search it without them, and report the dtype
 as a model mismatch. Upgrade consumers before publishing, or set `dtype = "f32"` until they have.

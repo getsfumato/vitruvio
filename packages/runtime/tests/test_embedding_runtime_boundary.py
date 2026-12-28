@@ -187,3 +187,73 @@ def test_unavailable_shared_model_gets_local_hashing_for_queries(
     assert reader.embedder.tag.provider == "hashing"
     assert reader.path is not None
     assert reader.path.is_relative_to(indices_home(config) / "local")
+
+
+def _in_precision(config: ResolvedConfig, dtype: str) -> ResolvedConfig:
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    indices = [
+        spec.model_copy(update={"dtype": dtype}) if spec.kind is IndexKind.VECTOR else spec
+        for spec in configured.project.indices
+    ]
+    return configured.model_copy(update={"project": configured.project.model_copy(update={"index": indices})})
+
+
+def test_a_version_pulled_in_another_precision_is_published_without_embedding_it_again(
+    config: ResolvedConfig, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import shutil
+
+    from vitruvio.embeddings.base import FakeEmbedder
+
+    registry = tmp_path / "registry"
+    registry.mkdir()
+    author = BrainService(_in_precision(config, "f32"))
+    author.init()
+    _register(author, "Fourier")
+    author.push("demo/shared", tag="v1", local=registry)
+    here = resolve(brain=tmp_path / "copy", actor_id="tester@example.com", require_layout=False)
+    copy = BrainService(_in_precision(here, "f32"))
+    copy.init()
+    copy.pull("demo/shared", tag="v1", local=registry)
+    copy.index_build()
+    copy = BrainService(_in_precision(here, "f16"))
+    author = BrainService(_in_precision(config, "f16"))
+    _register(author, "Wavelets")
+    author.push("demo/shared", tag="v1", local=registry)
+    copy.pull("demo/shared", tag="v1", local=registry)
+    shutil.rmtree(copy.config.derived / "embeddings", ignore_errors=True)
+    embedded: list[str] = []
+    embed = FakeEmbedder.embed_text
+
+    def counted(self: FakeEmbedder, texts: list[str], **options: object) -> object:
+        embedded.extend(texts)
+        return embed(self, texts, **options)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(FakeEmbedder, "embed_text", counted)
+
+    indices = BrainService(copy.config).brain(Capability.WRITE).indices[MemoryType.CANONICAL]
+    vector = next(index for index in indices if isinstance(index, VectorIndex))
+    assert vector.dtype == "f16"
+    assert vector.population == 2
+    BrainService(copy.config).push("demo/shared", tag="v2", local=registry)
+    assert embedded == []
+
+
+def test_modules_in_two_precisions_are_one_model(config: ResolvedConfig) -> None:
+    old = BrainService(_in_precision(config, "f32"))
+    old.init()
+    source = [_register(old, f"Fourier {number}") for number in range(60)][-1]
+    old.index_build()
+    new = _in_precision(config, "f16")
+    planner = new.project.planner.model_copy(update={"objective_lambda": 0.0})
+    service = BrainService(new.model_copy(update={"project": new.project.model_copy(update={"planner": planner})}))
+    task = service.define_task(source, allowed=["semantic"])
+    payload = {"kind": "concept", "label": "Fourier", "statement": "Periodic decomposition."}
+    candidate = {"memory_type": "semantic", "payload": payload, "evidence": [source], "locator": "lines:1-3"}
+    service.commit_candidates({"candidates": [candidate]}, task)
+    stored = {ref.embedding_model for ref in service.brain(Capability.INSPECT).snapshot().modules.values()} - {None}
+    assert {str(tag).split(",")[1] for tag in stored} == {"f16", "f32"}
+
+    plan = service.search("Fourier", mode="semantic", memory_types=["canonical"])["plan"]
+    assert [tag.split(",")[1] for tag in plan["used_embeddings"]] == ["f32"]
+    assert "embedding_fallback" not in {item["kind"] for item in plan["degradations"]}

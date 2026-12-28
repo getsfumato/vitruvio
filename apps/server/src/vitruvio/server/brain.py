@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import tomli_w
 
+from vitruvio.embeddings.tag import without_precision
 from vitruvio.kernel import ConfigError, ExitCode, ProjectConfig, UsageError, VitruvioError, load_project, resolve
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.ops.remote import RemoteArtifact, resolve_artifact
@@ -297,26 +298,17 @@ def declared_models(service: BrainService) -> list[str]:
     )
 
 
-def _any_precision(tag: str) -> str:
-    from dataclasses import replace
-
-    from vitruvio.embeddings import ModelTag
-
-    parsed = ModelTag.parse(tag)
-    return replace(parsed, dtype="").render() if parsed else tag
-
-
 def select_query_model(installed: InstalledBrain, root: Path, brain: BrainRef, config: BrainConfig) -> None:
     """Only operator-registered exact tags can select an encoder for a caller."""
     if config.embedding:
         return
     # The precision a layer was stored in does not change which model encodes a query for it, and a brain written across
     # an upgrade holds two.
-    declared = {_any_precision(tag) for tag in declared_models(installed.service)}
+    declared = {without_precision(tag) for tag in declared_models(installed.service)}
     if len(declared) != 1:
         return
     mapping = json.loads(os.environ.get("VITRUVIO_SERVER_EMBEDDING_PROFILES", "{}"))
-    profile = next((mapping[tag] for tag in mapping if _any_precision(tag) in declared), None)
+    profile = next((mapping[tag] for tag in mapping if without_precision(tag) in declared), None)
     if profile is not None:
         selected = config.model_copy(update={"embedding": profile})
         replacement = make_service(root, brain, selected)
@@ -340,7 +332,7 @@ def embedding_report(installed: InstalledBrain, consulted: dict[str, list[str]])
     }
     semantic = bool(tags) and not any(tags.values())
     warnings = list(installed.warnings)
-    if declared and set(tags) != set(declared):
+    if declared and {without_precision(tag) for tag in tags} != {without_precision(tag) for tag in declared}:
         warnings.append(f"Embedding mismatch: declared {declared}, effective {sorted(tags)}")
     if not semantic:
         warnings.append(f"Semantic ranking was not used. Declared embedding models: {declared}")
