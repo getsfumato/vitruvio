@@ -2395,6 +2395,24 @@ def test_the_reports_of_an_earlier_release_are_shortened_too(monkeypatch: pytest
         assert ("data" in kept["items"][0]) is (number == 3), "the newest keeps its report"
 
 
+@pytest.mark.parametrize(("full", "scans"), [(False, 1), (True, 3)])
+def test_only_one_worker_reads_every_finished_job(full: bool, scans: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from redis.exceptions import OutOfMemoryError
+
+    client = fakeredis.FakeRedis(decode_responses=True)
+    client.hset(f"{ingest.JOB_PREFIX}a", mapping={"status": "completed", "result": "{}"})
+    monkeypatch.setattr(client, "info", lambda _section: {"used_memory": 80, "maxmemory": 100})
+    scan = Mock(side_effect=client.scan_iter)
+    monkeypatch.setattr(client, "scan_iter", scan)
+    if full:
+        monkeypatch.setattr(client, "set", Mock(side_effect=OutOfMemoryError("OOM")))
+    for _ in range(3):
+        worker.Worker(client).make_room()
+    assert scan.call_count == scans, "and a full Redis never keeps one scanning"
+
+
 def test_a_single_job_worker_retires_dead_consumers_too(monkeypatch: pytest.MonkeyPatch) -> None:
     client = fakeredis.FakeRedis(decode_responses=True)
     consumer = worker.Worker(client)

@@ -15,6 +15,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
 import math
@@ -50,6 +51,8 @@ FULL = (OutOfMemoryError, ExecAbortError)
 """How a full Redis refuses a write: at the command, or at the end of the transaction that holds it."""
 FINISHED = "vitruvio:ingest:finished"
 """The jobs that ended, by time, so that the oldest reports are the first to be shortened."""
+LISTED = "vitruvio:ingest:finished:complete"
+"""Set once every finished job is either in :data:`FINISHED` or already short."""
 REPORT_SHARE = 0.5
 """Above this share of the memory of Redis, finished jobs keep only a summary. It is below the share ``ingest`` stops at,
 so that reports alone never refuse a job."""
@@ -194,7 +197,6 @@ class Worker:
         self.name = f"worker-{uuid.uuid4().hex[:12]}"
         self.lease: Lease | None = None
         """The job this process is running, if any."""
-        self._listed_all = False
         try:
             # Creating a group needs memory even when it exists, and a full Redis must not stop a worker from starting.
             if any(group["name"] == GROUP for group in cast(Any, self.client.xinfo_groups(STREAM))):
@@ -250,14 +252,13 @@ class Worker:
             if oldest:
                 if self._shorten(oldest[0]):
                     self.client.zrem(FINISHED, oldest[0])
-            elif self._listed_all:
-                return
             else:
-                self._shorten_unlisted()
+                if not self.client.exists(LISTED):
+                    self._shorten_unlisted()
+                return
 
     def _shorten_unlisted(self) -> None:
         """Shorten the jobs that an earlier release finished, which it did not add to :data:`FINISHED`."""
-        self._listed_all = True
         ended = []
         for key in self.client.scan_iter(f"{JOB_PREFIX}*", count=500):
             status, updated = cast(Any, self.client.hmget(key, "status", "updated_at"))
@@ -266,9 +267,11 @@ class Worker:
         # Twice, because a full Redis takes the shorter values only after the copies of enough jobs are gone.
         for _, key in sorted(ended) + sorted(ended):
             if not self._above(REPORT_SHARE):
-                self._listed_all = False
                 return
             self._shorten(key)
+        # Every job that ends from now on is listed, so no other worker has to read them all again.
+        with contextlib.suppress(*FULL):
+            self.client.set(LISTED, 1, ex=RESULT_TTL)
 
     def _shorten(self, key: str) -> bool:
         """

@@ -92,7 +92,8 @@ authenticity), `items`, `succeeded`, `failed`, `changed`, `warnings`, `status`, 
 `repository`, `tag`, `digest` and `publish` report when the brain changed, `null` when nothing was committed and
 so nothing was published. When Redis runs short of memory, finished jobs lose the `data` of their items, oldest first and as many
 as needed, and those items carry `"data_dropped": true`. A job that runs while memory is very short stores them that way.
-The status, the errors and the output always stay. Results live seven days; after that, and for an id that never existed, the answer is
+Only when Redis is over its limit are
+the items removed altogether. The status and the output always stay. Results live seven days; after that, and for an id that never existed, the answer is
 `404 NOT_FOUND`.
 
 ## Where the result goes

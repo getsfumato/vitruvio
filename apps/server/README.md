@@ -58,7 +58,8 @@ open, so raise its limit together with the query cache. No queued job
 is ever forgotten. At three quarters of the limit of Redis, `ingest` answers a retryable `503 QUEUE_UNAVAILABLE`, so that the
 workers have room to finish the queued jobs. Above half of it, the workers shorten finished reports, oldest first and as
 many as needed: each item keeps its outcome and its error, but `data` gives way to `"data_dropped": true`. The job's status
-and its output stay. Above three quarters, a running job stores its items that way from the start.
+and its output stay. Above three quarters, a running job stores its items that way from the start. Only when Redis is over its limit are the
+items of finished jobs removed altogether.
 
 Every release publishes the image under its version and `latest`, for `linux/amd64` and `linux/arm64`. The
 `vitruvio-server` distribution inside carries the same version as the CLI release it was cut with; `install.sh`
