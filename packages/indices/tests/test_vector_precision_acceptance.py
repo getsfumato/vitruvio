@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import math
 import threading
+import time
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import replace
 
@@ -11,7 +12,7 @@ import pytest
 from boltzmann.blocks.memory_type import MemoryType
 from boltzmann.blocks.semantic import SemanticBlock, SemanticKind
 
-from vitruvio.embeddings import FakeEmbedder, MemoryCache, ModelTag, Vector
+from vitruvio.embeddings import EmbedderUnavailableError, FakeEmbedder, MemoryCache, ModelTag, Vector
 from vitruvio.indices import VectorIndex, VectorQuery
 from vitruvio.indices.testing import MemoryContent
 from vitruvio.indices.vector import REFERENCE_TEXTS
@@ -198,3 +199,46 @@ def test_nobody_queries_while_the_runtime_is_being_checked(
             second.result(timeout=0.2)
         go_on.set()
         assert (first.result(5), second.result(5)) == (False, False)
+
+
+def test_those_who_wait_for_a_check_share_its_failure(
+    built_on_a_gpu: bytes, semantic_blocks: list[SemanticBlock], content: MemoryContent
+) -> None:
+    """Asking a dead endpoint one after another made the last of six searches wait six times as long."""
+    started, go_on, requests = threading.Event(), threading.Event(), []
+
+    class Dead(Runtime):
+        def embed_text(self, texts, **options) -> list[Vector]:
+            requests.append(texts)
+            started.set()
+            assert go_on.wait(5)
+            raise EmbedderUnavailableError("the endpoint refused the connection")
+
+    index = reopened(built_on_a_gpu, Dead("f32"), semantic_blocks, content)
+    with ThreadPoolExecutor(6) as pool:
+        waiting = [pool.submit(lambda: index.queryable)]
+        assert started.wait(5)
+        waiting += [pool.submit(lambda: index.queryable) for _ in range(5)]
+        time.sleep(0.2)
+        go_on.set()
+        assert [item.result(5) for item in waiting] == [False] * 6
+    assert len(requests) == 1
+
+    assert index.queryable is False
+    assert len(requests) == 2, "a later query tries again"
+
+
+def test_a_failed_request_during_a_build_keeps_the_reference_vectors(
+    semantic_blocks: list[SemanticBlock], content: MemoryContent
+) -> None:
+    class Failing(Runtime):
+        def embed_text(self, texts, **options) -> list[Vector]:
+            raise EmbedderUnavailableError("it went away")
+
+    cache = MemoryCache()
+    VectorIndex(MemoryType.SEMANTIC, embedder=Runtime("f32"), cache=cache).build(semantic_blocks, content)
+    index = VectorIndex(MemoryType.SEMANTIC, embedder=Failing("f32"), cache=cache)
+    index.build(semantic_blocks[:-1], content)
+
+    assert index.producer_precision is None
+    assert not reopened(index.dump(), Runtime("f32", cosine=0.1), semantic_blocks, content).queryable

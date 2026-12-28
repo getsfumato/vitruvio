@@ -237,9 +237,10 @@ class IndexOps:
         # The view a query uses, because the runtime chosen on this machine is the one whose vectors are in question.
         brain = self.session.brain(Capability.RETRIEVE)
         rows: list[dict[str, Any]] = []
-        for kind, registered in sorted(brain.indices.items(), key=lambda pair: pair[0].value):
-            for index in registered:
-                if not isinstance(index, VectorIndex) or not index.population:
+        for kind in sorted(brain.snapshot().installed, key=lambda kind: kind.value):
+            module = brain.module(kind)
+            for index in brain.indices.get(kind, ()):
+                if not isinstance(index, VectorIndex) or not module.block_ids:
                     continue
                 row: dict[str, Any] = {
                     "memory_type": kind.value,
@@ -259,8 +260,11 @@ class IndexOps:
                     # Hashed words always match themselves. With a model configured, they mean that it did not answer.
                     row["detail"] = "this machine queries with hashed words, so there is no model to compare"
                     continue
+                if not index.population:
+                    row["detail"] = "there are no vectors of the model this machine queries with"
+                    continue
                 try:
-                    scores = sorted(index.compare(*readable(brain.module(kind)), limit=limit))
+                    scores = sorted(index.compare(*readable(module), limit=limit))
                 except EmbedderUnavailableError as error:
                     raise VitruvioError(f"the embedding runtime could not answer: {error}") from error
                 if not scores:

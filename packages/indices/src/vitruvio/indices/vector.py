@@ -266,6 +266,7 @@ class VectorIndex(VitruvioIndex):
         self.dtype = dtype
         self._passages: Callable[[], tuple[Sequence[Block], ContentReader]] | None = None
         self._checking = threading.Lock()
+        self._checks = 0
         super().__init__(memory_type, home, autoload=autoload)
 
     # --- Identity -------------------------------------------------------------
@@ -350,11 +351,16 @@ class VectorIndex(VitruvioIndex):
         self._runtime_unavailable = not self.embedder.available
         if self._runtime_unavailable or self.embedder.tag.normalization != "l2":
             return False
+        seen = self._checks
         with self._checking:
-            # Others wait. Answering them meanwhile would let a query use vectors that are about to be refused.
-            if self._reference_pending:
-                self._check_references()
-            return self._reference_valid
+            # Others wait. Answering them meanwhile would let a query use vectors that are about to be refused. They then
+            # take the answer they waited for, a failure included: asking a dead endpoint in turn would add up its waits.
+            if self._reference_pending and self._checks == seen:
+                try:
+                    self._check_references()
+                finally:
+                    self._checks += 1
+            return self._reference_valid and not self._reference_pending
 
     def _check_references(self) -> None:
         """Compare this runtime with the stored reference vectors, once for each index opened."""
@@ -608,7 +614,10 @@ class VectorIndex(VitruvioIndex):
         precision = self.runtime_precision
         if precision is None or fresh:
             return precision
-        produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
+        try:
+            produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
+        except EmbedderUnavailableError:
+            return None
         return precision if _vectors_agree(produced, references) else None
 
     def _build_engine(self, space: str) -> None:

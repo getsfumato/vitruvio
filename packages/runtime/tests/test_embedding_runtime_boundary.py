@@ -707,6 +707,12 @@ def test_verify_does_not_compare_hashed_words_with_themselves(
     assert (row["agrees"], row["passages"], row["mean"]) == (None, 0, None)
     assert "no model" in row["detail"]
 
+    monkeypatch.undo()
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    other = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=16))
+    (row,) = BrainService(other).index_verify(sample=5)["samples"]
+    assert (row["agrees"], row["detail"]) == (None, "there are no vectors of the model this machine queries with")
+
 
 def test_every_view_checks_stored_passages_as_a_search_does(
     config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
