@@ -428,7 +428,7 @@ class TestInspect:
         assert code == ExitCode.OK
         (mismatch,) = self._rows(report, "indices.model_mismatch")
         assert mismatch["severity"] == "fail"
-        assert "provider: hashing vs fake" in mismatch["detail"]
+        assert "model: hashing/bow vs fake/deterministic" in mismatch["detail"]
         assert "index build --force" in mismatch["remedy"]
 
     def test_doctor_reports_tombstones_as_warnings(self, capsys: pytest.CaptureFixture[str], tmp_path: Path) -> None:

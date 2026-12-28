@@ -8,6 +8,7 @@ from importlib import import_module
 from typing import Any, cast
 
 from vitruvio.embeddings.base import EmbedderUnavailableError, ImageInput, Modality, TextRole, Vector, _normalize
+from vitruvio.embeddings.prompts import prompt_of
 from vitruvio.embeddings.tag import UNPINNED, ModelTag
 from vitruvio.kernel import EmbedderSpec
 
@@ -34,6 +35,7 @@ class SentenceTransformerEmbedder:
         if width is None or (spec.dims is not None and spec.dims != width):
             raise EmbedderUnavailableError(f"local model width is {width}, configured dims is {spec.dims}")
         self._dimensions = cast(int, width)
+        self.prompt = prompt_of(spec)
 
     @property
     def tag(self) -> ModelTag:
@@ -46,8 +48,10 @@ class SentenceTransformerEmbedder:
             model=model,
             revision=self.spec.revision or UNPINNED,
             dimensions=self._dimensions,
-            pooling="model",
-            prompts="model",
+            # With a named prompt the words are added here, and the model does nothing it would not do elsewhere. The tag
+            # is then the one any other runtime of these weights gives. Without one, the model's own prompts apply.
+            pooling="none" if self.prompt else "model",
+            prompts=self.prompt.name if self.prompt else "model",
             preprocess="cut24000",
         )
 
@@ -74,8 +78,14 @@ class SentenceTransformerEmbedder:
     def embed_text(self, texts: Sequence[str], *, role: TextRole = TextRole.PASSAGE) -> list[Vector]:
         if not texts:
             return []
-        encode = self.model.encode_query if role is TextRole.QUERY else self.model.encode_document
-        vectors = encode([text[:24_000] for text in texts], batch_size=self.spec.batch or 32)
+        window = [text[:24_000] for text in texts]
+        batch = self.spec.batch or 32
+        if self.prompt is not None:
+            # An empty prompt, because leaving it out would add the model's default one.
+            vectors = self.model.encode(self.prompt.apply(window, role), prompt="", batch_size=batch)
+        else:
+            encode = self.model.encode_query if role is TextRole.QUERY else self.model.encode_document
+            vectors = encode(window, batch_size=batch)
         return [_normalize([float(value) for value in vector]) for vector in vectors]
 
     def embed_images(self, images: Sequence[ImageInput]) -> list[Vector]:

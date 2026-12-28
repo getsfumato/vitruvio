@@ -15,10 +15,11 @@ from typing import Any
 
 import pytest
 
+from vitruvio.embeddings import ModelTag
 from vitruvio.ingest.evidence import Evidence
-from vitruvio.kernel import resolve
+from vitruvio.kernel import ConfigError, EmbedderSpec, resolve
 from vitruvio.runtime import BrainService
-from vitruvio.runtime.ops.diagnosis import CHECKS, SEVERITIES, row
+from vitruvio.runtime.ops.diagnosis import CHECKS, SEVERITIES, _tag_differences, row
 
 CODES = {check.code for check in CHECKS}
 SHAPE = {"check", "code", "ok", "severity", "detail", "remedy", "data"}
@@ -207,3 +208,51 @@ class TestAttribution:
         assert item["severity"] == "warn"
         assert item["data"] == {"unattributed": {"semantic": 1}}
         assert "catalog apply" in item["remedy"]
+
+
+def _reopened(service: BrainService, **embedder: Any) -> BrainService:
+    project = service.config.project.model_copy(update={"embedding": {"text": EmbedderSpec(dims=2, **embedder)}})
+    return BrainService(service.config.model_copy(update={"project": project}))
+
+
+QWEN = "Qwen/Qwen3-Embedding-0.6B"
+PLAIN = f"{QWEN}@unpinned#d2,f32,l2,none,none,cut24000,none,none"
+
+
+@pytest.mark.parametrize(
+    ("tag", "embedder", "differs"),
+    [
+        (PLAIN, {"provider": "ollama", "model": "qwen3", "model_id": QWEN}, []),
+        (PLAIN, {"provider": "openrouter", "model": QWEN}, []),
+        (PLAIN, {"provider": "ollama", "model": "bge-m3"}, [f"model: {QWEN} vs ollama/bge-m3"]),
+        (PLAIN, {"provider": "openrouter", "model": QWEN, "prompt": "e5-qp"}, ["prompt: none vs e5-qp"]),
+        (
+            PLAIN.replace("l2,none,none", "l2,none,e5-qp"),
+            {"provider": "openrouter", "model": QWEN},
+            ["prompt: e5-qp vs none"],
+        ),
+        (PLAIN, {"provider": "local-st", "model": QWEN}, ["prompt: none vs model"]),
+        (PLAIN.replace("l2,none,none", "l2,model,model"), {"provider": "local-st", "model": QWEN}, []),
+        (PLAIN, {"provider": "voyage", "model": QWEN}, ["prompt: none vs voyage-input-type"]),
+    ],
+)
+def test_the_model_is_compared_by_identity_and_prompt(tag: str, embedder: dict[str, Any], differs: list[str]) -> None:
+    held = ModelTag.parse(tag)
+    assert held is not None
+    assert _tag_differences(held, EmbedderSpec(dims=2, **embedder)) == differs
+
+
+def test_a_prompt_the_provider_cannot_send_is_reported(service: BrainService, source_file: Path) -> None:
+    service.register(Evidence.from_path(source_file, media_type="text/markdown"))
+    wrong = _reopened(service, provider="ollama", model="a/b", prompt="jina-task")
+
+    (found,) = by_code(wrong.doctor(), "embedder.unavailable")
+    assert found["severity"] == "fail"
+    assert "jina-task" in found["detail"]
+
+
+def test_a_local_choice_that_cannot_send_the_prompt_is_refused(service: BrainService) -> None:
+    shared = _reopened(service, provider="cohere", model="cohere/embed-v4.0", prompt="cohere-input-type")
+
+    with pytest.raises(ConfigError, match="cohere-input-type"):
+        shared.use_embedder("openrouter", "cohere/embed-v4.0")

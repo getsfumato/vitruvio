@@ -74,6 +74,39 @@ Measured on Spanish text, `nomic-embed-text` puts a genuine paraphrase at 0.579 
 0.512 — it sees the relationship that hashing cannot see at all (`0.000`), but the margin is thin. It is an
 English-centric model. For Spanish, prefer `bge-m3` locally or a multilingual model through OpenRouter.
 
+### Tell questions from passages
+
+Many retrieval models were trained with a different text in front of a question than in front of a passage, and rank
+worse without it. Name the one your model expects:
+
+```toml
+[embedding.text]
+provider = "ollama"
+model    = "qwen3-embedding:0.6b"
+model_id = "Qwen/Qwen3-Embedding-0.6B"
+prompt   = "qwen3-retrieval-v1"
+```
+
+| `prompt` | for | question | passage |
+|---|---|---|---|
+| `none` | models that use none, such as `bge-m3` | as it is | as it is |
+| `e5-qp` | the E5 family | `query: ` | `passage: ` |
+| `nomic-qp` | `nomic-embed-text` | `search_query: ` | `search_document: ` |
+| `qwen3-retrieval-v1` | Qwen3 Embedding | the model's web search instruction | as it is |
+| `harrier-websearch` | Harrier | the model's web search instruction | as it is |
+| `cohere-input-type` | provider `cohere` | `input_type: search_query` | `input_type: search_document` |
+| `jina-task` | Jina, with provider `openai-compatible` | `task: retrieval.query` | `task: retrieval.passage` |
+
+For another model, set `query_prefix` and `document_prefix` instead. Voyage always receives the role and needs no
+setting.
+
+The prompt is part of the model tag, so adding one to an existing brain needs `vitruvio index build --force`. Without a
+setting nothing changes, and existing indices keep working.
+
+Vitruvio adds the text itself. With a named prompt, one model therefore has the same tag through `local-st`, Ollama or a
+gateway, and any of them can query what another built. Without one, `local-st` applies the prompts packaged with the
+model and tags them `model`. To share a brain between `local-st` and another runtime, name the prompt, or `none`.
+
 ## Two spaces, one index
 
 `Space.TEXT` for text, `Space.MULTIMODAL` (SigLIP's image tower) for images. A text query is embedded into **both** and

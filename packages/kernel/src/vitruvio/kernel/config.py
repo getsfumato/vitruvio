@@ -30,7 +30,7 @@ from boltzmann.identity.principal import parse_actor_id
 from boltzmann.indices.base import IndexKind
 from boltzmann.query.request import RetrievalMode
 from boltzmann.retention.policy import RetentionPolicy
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 DEFAULT_REGISTRY_HOST = "docker.io"
 """Where a derived repository lives when only an account is known.
@@ -221,6 +221,12 @@ class PolicySpec(BaseModel):
         return RetentionPolicy(**arguments)
 
 
+PromptName = Literal[
+    "none", "e5-qp", "nomic-qp", "qwen3-retrieval-v1", "harrier-websearch", "cohere-input-type", "jina-task"
+]
+"""The named ways to tell a question from a passage. ``vitruvio.embeddings.prompts`` says what each one sends."""
+
+
 class EmbedderSpec(BaseModel):
     """
     One embedding model, named the way the registry resolves it.
@@ -240,6 +246,11 @@ class EmbedderSpec(BaseModel):
             OpenAI-compatible gateway at itself. Not part of the model tag -- *where* a request went does not
             change where the vector lands, and putting it in the tag would make a brain unpublishable across two
             machines that reach the same model by different routes.
+        prompt (PromptName | None): How a question is told apart from a passage, for a model trained to expect it.
+            Named, because the name goes in the model tag: a different prompt moves the vectors. Unset, a provider
+            does what it did before this field existed.
+        query_prefix (str | None): Text put before a question, for a model no named prompt describes.
+        document_prefix (str | None): Text put before a passage.
         options (dict[str, Any]): Provider-specific request fields, merged into the request body. OpenRouter's
             ``provider`` routing object lives here. Deliberately untyped: this is the escape hatch for a vendor
             feature vitruvio has no opinion about, and typing it would mean a schema change per vendor.
@@ -256,7 +267,16 @@ class EmbedderSpec(BaseModel):
     batch: int | None = Field(default=None, ge=1)
     device: str | None = None
     base_url: str | None = None
+    prompt: PromptName | None = None
+    query_prefix: str | None = Field(default=None, max_length=2000)
+    document_prefix: str | None = Field(default=None, max_length=2000)
     options: dict[str, Any] = Field(default_factory=dict)
+
+    @model_validator(mode="after")
+    def _one_way_to_say_the_role(self) -> EmbedderSpec:
+        if self.prompt is not None and (self.query_prefix is not None or self.document_prefix is not None):
+            raise ValueError("set either prompt or query_prefix and document_prefix, not both")
+        return self
 
     @property
     def uri(self) -> str:

@@ -756,3 +756,15 @@ def test_verify_accepts_a_module_with_no_text_to_embed(config: ResolvedConfig, m
     service.register(Evidence.from_bytes(b"\x89PNG\r\n\x1a\n", origin="test://dot.png", media_type="image/png"))
 
     assert BrainService(configured).index_verify(sample=5)["samples"] == []
+
+
+def test_a_local_runtime_of_the_shared_model_inherits_its_prompt(config: ResolvedConfig) -> None:
+    """Otherwise the tag would differ from the shared one, and the vectors of the brain would be ignored."""
+    shared = EmbedderSpec(provider="ollama", model="qwen/small", dims=32, prompt="qwen3-retrieval-v1")
+    service = BrainService(_configured(config, shared))
+    service.init()
+
+    service.use_embedder("openai-compatible", "qwen/small", base_url="http://localhost:9/v1")
+
+    assert service.config.text_embedder.provider == "openai-compatible"
+    assert service.config.text_embedder.prompt == "qwen3-retrieval-v1"
