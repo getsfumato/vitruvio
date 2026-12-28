@@ -7,7 +7,10 @@ import ipaddress
 import logging
 import os
 import socket
+import tempfile
 import zlib
+from functools import lru_cache
+from typing import Any
 from urllib.parse import urlsplit
 
 import httpx
@@ -39,6 +42,44 @@ NO_SUCH_NAME = frozenset({socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socke
 def max_document_bytes(configured: int | None) -> int:
     deployment = int(os.environ.get("VITRUVIO_SERVER_MAX_DOCUMENT_BYTES", DEFAULT_MAX_BYTES))
     return min(configured, deployment) if configured else deployment
+
+
+class _Spool:
+    """
+    A download on its way to being one ``bytes``.
+
+    On disk rather than in memory, because joining what arrived makes a second copy: a document would need twice its
+    size at the moment it is complete.
+    """
+
+    def __init__(self, max_bytes: int) -> None:
+        self.max_bytes = max_bytes
+        self.size = 0
+        self._file = tempfile.TemporaryFile(prefix="vitruvio-document-")  # noqa: SIM115 -- closed by __exit__
+
+    def __enter__(self) -> _Spool:
+        return self
+
+    def __exit__(self, *_error: object) -> None:
+        self._file.close()
+
+    def write(self, chunk: bytes) -> None:
+        self.size += len(chunk)
+        if self.size > self.max_bytes:
+            raise EvidenceRefusedError(f"document exceeds the {self.max_bytes} byte limit")
+        self._file.write(chunk)
+
+    def read(self) -> bytes:
+        self._file.seek(0)
+        return self._file.read()
+
+
+@lru_cache(maxsize=1)
+def _s3_client(endpoint: str | None) -> Any:
+    """One client per process. Building one parses botocore's service model, and a client is safe to share."""
+    import boto3
+
+    return boto3.client("s3", endpoint_url=endpoint)
 
 
 def _is_public(address: str) -> bool:
@@ -153,15 +194,13 @@ async def _read_https(uri: str, max_bytes: int) -> bytes:
                 response.raise_for_status()
                 if int(response.headers.get("content-length", "0")) > max_bytes:
                     raise EvidenceRefusedError(f"document exceeds the {max_bytes} byte limit")
-                body = bytearray()
                 inflater = _Inflater(response.headers.get("content-encoding", ""))
-                async for chunk in response.aiter_raw():
-                    # One byte past the limit is enough to know, and all that a compressed chunk may expand to.
-                    body.extend(inflater.feed(chunk, max_bytes + 1 - len(body)))
-                    if len(body) > max_bytes:
-                        raise EvidenceRefusedError(f"document exceeds the {max_bytes} byte limit")
-                inflater.finish()
-                return bytes(body)
+                with _Spool(max_bytes) as spool:
+                    async for chunk in response.aiter_raw():
+                        # One byte past the limit is enough to know, and all that a compressed chunk may expand to.
+                        spool.write(inflater.feed(chunk, max_bytes + 1 - spool.size))
+                    inflater.finish()
+                    return spool.read()
             finally:
                 await response.aclose()
     raise AssertionError("unreachable")  # pragma: no cover
@@ -189,9 +228,7 @@ def _read_s3(bucket: str, key: str, max_bytes: int) -> bytes:
         if prefix.strip().startswith(f"s3://{bucket}/")
     ):
         raise EvidenceRefusedError("S3 document is outside the approved prefixes")
-    import boto3
-
-    client = boto3.client("s3", endpoint_url=os.environ.get("VITRUVIO_SERVER_S3_ENDPOINT"))
+    client = _s3_client(os.environ.get("VITRUVIO_SERVER_S3_ENDPOINT"))
     try:
         response = client.get_object(Bucket=bucket, Key=key)
     except Exception as error:
@@ -199,13 +236,11 @@ def _read_s3(bucket: str, key: str, max_bytes: int) -> bytes:
     if response.get("ContentLength", 0) > max_bytes:
         response["Body"].close()
         raise EvidenceRefusedError(f"document exceeds the {max_bytes} byte limit")
-    body = bytearray()
     stream = response["Body"]
     try:
-        for chunk in stream.iter_chunks(chunk_size=1024 * 1024):
-            body.extend(chunk)
-            if len(body) > max_bytes:
-                raise EvidenceRefusedError(f"document exceeds the {max_bytes} byte limit")
+        with _Spool(max_bytes) as spool:
+            for chunk in stream.iter_chunks(chunk_size=1024 * 1024):
+                spool.write(chunk)
+            return spool.read()
     finally:
         stream.close()
-    return bytes(body)

@@ -2047,3 +2047,403 @@ def test_signing_a_draft_is_refused_and_the_default_still_needs_a_key(
                 request.model_copy(update={"publish": "signed"}), "signed", lambda *_: None, lambda *_: None
             )
         )
+
+
+def _resident(cache: query.QueryCache, name: str, size: int) -> query.CacheEntry:
+    import tempfile
+    from unittest.mock import Mock
+
+    ready: asyncio.Future[Any] = asyncio.get_running_loop().create_future()
+    ready.set_result(Mock())
+    entry = query.CacheEntry(name, ready, tempfile.TemporaryDirectory(), size=size)
+    cache._entries[name] = entry
+    return entry
+
+
+@pytest.mark.asyncio
+async def test_the_cache_holds_its_byte_limit_and_still_keeps_a_brain_that_exceeds_it() -> None:
+    cache = query.QueryCache(4, max_bytes=100)
+    entries = {name: _resident(cache, name, size) for name, size in (("old", 60), ("used", 30), ("new", 30))}
+    entries["used"].users = 1
+    cache._evict()
+    assert list(cache._entries) == ["used", "new"], "least recently used first, and only until it fits"
+    huge = _resident(cache, "huge", 500)
+    cache._evict()
+    assert list(cache._entries) == ["used", "huge"], "a brain in use is never dropped"
+    entries["used"].users = 0
+    cache._evict()
+    assert list(cache._entries) == ["huge"], "dropping it would only mean pulling it again for the next request"
+    cache._entries["installing"] = query.CacheEntry("installing", asyncio.get_running_loop().create_future())
+    cache._evict()
+    assert "huge" in cache._entries, "a brain that is still installing may never arrive"
+    assert huge.directory is not None
+    assert Path(huge.directory.name).exists()
+    cache.close()
+
+
+@pytest.mark.asyncio
+async def test_an_installed_brain_is_measured(published: tuple[Path, str, BrainService]) -> None:
+    _, reference, _ = published
+    cache = query.QueryCache()
+    request = SearchRequest(brain=BrainRef(repository=reference, tag="v1"))
+    async with cache.use(request):
+        (entry,) = cache._entries.values()
+        assert entry.directory is not None
+        on_disk = sum(path.stat().st_size for path in Path(entry.directory.name).rglob("*") if path.is_file())
+        assert entry.size == on_disk > 0
+    cache.close()
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "2GiB"])
+def test_a_cache_limit_that_is_not_a_number_is_refused(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_QUERY_CACHE_BYTES", value)
+    with pytest.raises(ConfigError, match="positive whole number"):
+        query._limit("VITRUVIO_SERVER_QUERY_CACHE_BYTES", 1)
+
+
+@pytest.mark.asyncio
+async def test_a_document_is_held_in_memory_once(monkeypatch: pytest.MonkeyPatch) -> None:
+    import tracemalloc
+
+    from vitruvio.server.documents import read_document
+
+    size = 32 * 1024 * 1024
+    _resolver(monkeypatch, ["93.184.215.14"])
+
+    async def respond(_transport: Any, _request: httpx.Request) -> httpx.Response:
+        async def body() -> Any:
+            for _ in range(size // 65536):
+                yield bytes(65536)
+
+        return httpx.Response(200, content=body())
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", respond)
+    tracemalloc.start()
+    try:
+        assert len(await read_document("https://files.example.org/a", size)) == size
+        assert tracemalloc.get_traced_memory()[1] < size * 1.2
+    finally:
+        tracemalloc.stop()
+
+
+@pytest.mark.asyncio
+async def test_explain_reports_the_embedding_it_would_use(published: tuple[Path, str, BrainService]) -> None:
+    _, reference, _ = published
+    payload = {"brain": {"repository": reference, "tag": "v1"}, "text": "Original"}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=query.app), base_url="http://test") as client:
+        explained = (await client.post("/v1/explain", json=payload)).json()
+        searched = (await client.post("/v1/search", json=payload)).json()
+    assert explained["data"]["embedding"] == searched["data"]["embedding"]
+    assert explained["data"]["embedding"]["semantic"] is False
+    assert any("Semantic ranking was not used" in warning for warning in explained["warnings"])
+
+
+def test_only_consumers_that_hold_nothing_are_retired(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    survivor = worker.Worker(client)
+    for name in ("dead", "holding"):
+        client.xgroup_createconsumer(ingest.STREAM, worker.GROUP, name)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+    client.xreadgroup(worker.GROUP, "holding", {ingest.STREAM: ">"})
+
+    def names() -> set[str]:
+        return {consumer["name"] for consumer in client.xinfo_consumers(ingest.STREAM, worker.GROUP)}
+
+    survivor.sweep()
+    assert {"dead", "holding"} <= names(), "neither has been silent for long"
+    monkeypatch.setattr(worker, "DEAD_CONSUMER_MS", -1)
+    survivor.sweep()
+    assert "dead" not in names()
+    assert "holding" in names()
+    assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
+
+
+@pytest.mark.parametrize(
+    ("work", "once", "code"),
+    [("time.sleep(60)", False, 0), ("asyncio.run(asyncio.to_thread(busy))", False, 0), ("time.sleep(60)", True, 4)],
+)
+def test_a_terminated_worker_cleans_up_and_leaves_its_job_to_another(
+    work: str, once: bool, code: int, tmp_path: Path
+) -> None:
+    """A real process and a real signal, against a Redis that speaks the protocol."""
+    import signal
+    import subprocess
+    import sys
+
+    from fakeredis import TcpFakeServer
+
+    scratch = tmp_path / "scratch"
+    scratch.mkdir()
+    server = TcpFakeServer(("127.0.0.1", 0), server_type="redis")
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    url = f"redis://127.0.0.1:{server.server_address[1]}/0"
+    script = (
+        "import asyncio, pathlib, sys, tempfile, time\n"
+        "from vitruvio.server import worker\n"
+        "def busy():\n"
+        "    for n in range(6000):\n"
+        "        pathlib.Path(tempfile.gettempdir(), str(n)).touch(); time.sleep(0.01)\n"
+        "def job(self, job_id, lease):\n"
+        "    with tempfile.TemporaryDirectory():\n"
+        f"        print('started', flush=True); {work}\n"
+        "worker.Worker._run_job = job\n"
+        "worker.Worker.make_room = lambda self: None\n"  # This server lacks INFO, and hangs up after an error.
+        f"sys.exit(worker.main(once={once}))\n"
+    )
+    environment = {**__import__("os").environ, "VITRUVIO_SERVER_REDIS_URL": url, "TMPDIR": str(scratch)}
+    client = worker.redis.from_url(url, decode_responses=True)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+    process = subprocess.Popen([sys.executable, "-c", script], env=environment, stdout=subprocess.PIPE, text=True)
+    try:
+        assert process.stdout is not None
+        assert process.stdout.readline() == "started\n"
+        assert list(scratch.iterdir())
+        process.send_signal(signal.SIGTERM)
+        assert process.wait(timeout=8) == code
+    finally:
+        process.kill()
+        process.wait()
+        assert process.stdout is not None
+        process.stdout.close()
+    assert list(scratch.iterdir()) == []
+    assert not client.exists(f"{worker.LEASE_PREFIX}a")
+    assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
+    client.close()
+    server.shutdown()
+    server.server_close()
+
+
+def test_a_worker_starts_and_waits_while_redis_is_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    client = fakeredis.FakeRedis(decode_responses=True)
+    worker.Worker(client)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+
+    def full(*_args: Any, **_options: Any) -> Any:
+        raise OutOfMemoryError("command not allowed when used memory > 'maxmemory'")
+
+    def waited(seconds: float) -> None:
+        assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(client, "xgroup_create", full)
+    monkeypatch.setattr(worker.Lease, "acquire", full)
+    monkeypatch.setattr(worker.time, "sleep", waited)
+    with pytest.raises(KeyboardInterrupt):
+        worker.Worker(client).run_forever()
+
+
+@pytest.mark.parametrize(("used", "accepted"), [(700, True), (760, False)])
+async def test_the_queue_leaves_the_workers_memory_to_finish(
+    used: int, accepted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    request = _document_request("example/brain")
+    mib = 1024 * 1024
+
+    async def info(_section: str) -> dict[str, int]:
+        return {"used_memory": used * mib, "maxmemory": 1000 * mib}
+
+    monkeypatch.setattr(client, "info", info)
+    submit = ingest._enqueue(client, request, request.model_dump_json(), "key")
+    if accepted:
+        await submit
+    else:
+        with pytest.raises(OutOfMemoryError):
+            await submit
+    assert await client.exists(ingest.STREAM) == accepted
+    await client.aclose()
+
+
+def _reports(monkeypatch: pytest.MonkeyPatch, client: Any, limit: int) -> None:
+    """Jobs whose request is small and whose report is large, on a Redis that has ``limit`` bytes for them."""
+
+    async def job(request: Any, job_id: str, prepared: Any, progress: Any) -> dict[str, Any]:
+        item = {"index": 0, "kind": "document", "ok": True, "data": {"blocks": "x" * 10_000}, "changed": True}
+        result = {
+            "job_id": job_id,
+            "items": [item],
+            "failed": 0,
+            "output": {"digest": "sha256:1"},
+            "status": "completed",
+        }
+        progress(0, item)
+        prepared(result, "sha256:1")
+        return result
+
+    def info(_section: str) -> dict[str, int]:
+        used = sum(len(v) for key in client.scan_iter(f"{ingest.JOB_PREFIX}*") for v in client.hgetall(key).values())
+        return {"used_memory": used, "maxmemory": limit}
+
+    monkeypatch.setattr(worker, "process_job", job)
+    monkeypatch.setattr(client, "info", info)
+
+
+async def test_old_reports_are_shortened_before_they_fill_redis(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = fakeredis.FakeServer()
+    client = fakeredis.FakeRedis(server=server, decode_responses=True)
+    api = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    _reports(monkeypatch, client, 100_000)
+    request = _document_request("example/brain")
+    jobs = []
+    for _ in range(8):
+        job_id, _status = await ingest._enqueue(api, request, request.model_dump_json(), None)
+        jobs.append(job_id)
+        assert await asyncio.to_thread(worker.Worker(client).run_once) == 0
+    assert client.info("memory")["used_memory"] <= 50_000, "one copy of each report, and only the latest ones whole"
+    monkeypatch.setattr(ingest.app.state, "redis", api, raising=False)
+    oldest, newest = [(await ingest.status(job))["data"] for job in (jobs[0], jobs[-1])]
+    assert oldest["status"] == "completed"
+    assert oldest["result"]["output"] == {"digest": "sha256:1"}
+    assert oldest["items"] == [{"index": 0, "kind": "document", "ok": True, "changed": True, "data_dropped": True}]
+    assert newest["items"][0]["data"] == {"blocks": "x" * 10_000}
+    await api.aclose()
+
+
+def test_a_job_that_was_submitted_again_is_not_shortened() -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    key = f"{ingest.JOB_PREFIX}a"
+    item = json.dumps({"index": 0, "ok": True, "data": {"blocks": 1}})
+    for status, kept in (("queued", True), ("failed", False)):
+        client.hset(key, mapping={"status": status, "item:0": item})
+        worker.Worker(client)._shorten(key)
+        assert ("data" in json.loads(str(client.hget(key, "item:0")))) is kept
+
+
+def test_a_single_job_worker_says_its_job_is_unfinished_when_redis_is_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    client = fakeredis.FakeRedis(decode_responses=True)
+    request = _document_request("example/brain").model_dump_json()
+    client.hset(f"{ingest.JOB_PREFIX}a", mapping={"status": "queued", "request": request})
+    consumer = worker.Worker(client)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+
+    async def full(*_args: Any) -> Any:
+        raise OutOfMemoryError("command not allowed when used memory > 'maxmemory'")
+
+    monkeypatch.setattr(worker, "process_job", full)
+    assert consumer.run_once() == worker.EXIT_PENDING
+    assert client.hget(f"{ingest.JOB_PREFIX}a", "status") == "running", "a full Redis is not the job's failure"
+    assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
+
+
+async def test_submissions_that_arrive_together_count_each_other(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+
+    async def info(_section: str) -> dict[str, int]:
+        return {"used_memory": 700, "maxmemory": 1000}
+
+    monkeypatch.setattr(client, "info", info)
+    monkeypatch.setattr(ingest.app.state, "submitting", 40)
+    await ingest._require_room(client)
+    monkeypatch.setattr(ingest.app.state, "submitting", 80)
+    with pytest.raises(OutOfMemoryError):
+        await ingest._require_room(client)
+    await client.aclose()
+
+
+def test_a_running_job_stores_summaries_when_memory_is_short(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    key = f"{ingest.JOB_PREFIX}a"
+    _reports(monkeypatch, client, 100_000)
+    client.hset(key, mapping={"status": "queued", "request": _document_request("example/brain").model_dump_json()})
+    monkeypatch.setattr(client, "info", lambda _section: {"used_memory": 80, "maxmemory": 100})
+    consumer = worker.Worker(client)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+    assert consumer.run_once() == 0
+    assert client.hget(key, "status") == "completed"
+    assert json.loads(str(client.hget(key, "item:0")))["data_dropped"] is True
+    assert "items" not in json.loads(str(client.hget(key, "result")))
+
+
+@pytest.mark.parametrize("refusal", ["OutOfMemoryError", "ExecAbortError"])
+def test_an_attempt_that_a_full_redis_ended_does_not_count(refusal: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    key = f"{ingest.JOB_PREFIX}a"
+    client.hset(key, mapping={"status": "queued", "request": _document_request("example/brain").model_dump_json()})
+    consumer = worker.Worker(client)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+
+    async def full(*_args: Any) -> Any:
+        raise getattr(__import__("redis").exceptions, refusal)("OOM")
+
+    monkeypatch.setattr(worker, "process_job", full)
+    assert consumer.run_once() == worker.EXIT_PENDING
+    assert client.hget(key, "status") == "running"
+    assert not client.hexists(key, "attempts")
+
+
+def test_the_reports_of_an_earlier_release_are_shortened_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    _reports(monkeypatch, client, 100_000)
+    item = {"index": 0, "ok": True, "data": {"blocks": "x" * 10_000}}
+    result = json.dumps({"items": [item], "failed": 0, "output": {"digest": "sha256:1"}})
+    for number in range(4):
+        fields: dict[Any, Any] = {"status": "completed", "updated_at": str(number), "item:0": json.dumps(item)}
+        client.hset(f"{ingest.JOB_PREFIX}{number}", mapping={**fields, "prepared": result, "result": result})
+    worker.Worker(client).make_room()
+    assert client.info("memory")["used_memory"] <= 50_000
+    for number in range(4):
+        kept = json.loads(str(client.hget(f"{ingest.JOB_PREFIX}{number}", "result")))
+        assert kept["output"] == {"digest": "sha256:1"}
+        assert ("data" in kept["items"][0]) is (number == 3), "the newest keeps its report"
+
+
+@pytest.mark.parametrize(("full", "scans"), [(False, 1), (True, 3)])
+def test_only_one_worker_reads_every_finished_job(full: bool, scans: int, monkeypatch: pytest.MonkeyPatch) -> None:
+    from unittest.mock import Mock
+
+    from redis.exceptions import OutOfMemoryError
+
+    client = fakeredis.FakeRedis(decode_responses=True)
+    client.hset(f"{ingest.JOB_PREFIX}a", mapping={"status": "completed", "result": "{}"})
+    monkeypatch.setattr(client, "info", lambda _section: {"used_memory": 80, "maxmemory": 100})
+    scan = Mock(side_effect=client.scan_iter)
+    monkeypatch.setattr(client, "scan_iter", scan)
+    if full:
+        monkeypatch.setattr(client, "set", Mock(side_effect=OutOfMemoryError("OOM")))
+    for _ in range(3):
+        worker.Worker(client).make_room()
+    assert scan.call_count == scans, "and a full Redis never keeps one scanning"
+
+
+def test_an_idle_worker_outlasts_its_own_wait() -> None:
+    connection: Any = worker._connect().connection_pool.make_connection()
+    timeout = connection.socket_timeout
+    assert timeout is not None
+    assert timeout > worker.POLL_SECONDS
+
+
+def test_a_single_job_worker_retires_dead_consumers_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    consumer = worker.Worker(client)
+    client.xgroup_createconsumer(ingest.STREAM, worker.GROUP, "dead")
+    monkeypatch.setattr(worker, "DEAD_CONSUMER_MS", -1)
+    assert consumer.run_once() == worker.EXIT_IDLE
+    assert client.xinfo_consumers(ingest.STREAM, worker.GROUP) == []
+
+
+@pytest.mark.asyncio
+async def test_a_full_queue_is_a_retryable_answer(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    _, reference, _ = published
+
+    async def full(*_args: Any) -> Any:
+        raise OutOfMemoryError("command not allowed when used memory > 'maxmemory'")
+
+    monkeypatch.setattr(ingest, "_enqueue", full)
+    monkeypatch.setattr(ingest.app.state, "redis", None, raising=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ingest.app), base_url="http://test") as client:
+        response = await client.post("/v1/ingestions", json=_submission(reference))
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "QUEUE_UNAVAILABLE"
+    assert response.json()["error"]["retryable"] is True

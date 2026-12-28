@@ -46,9 +46,20 @@ docker run --rm --init -e VITRUVIO_SERVER_INSECURE_LOCAL=1 ghcr.io/getsfumato/vi
 docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 ```
 
-`--init` for the worker: it installs no signal handler and runs as PID 1, so without an init process `docker stop`
-waits out the grace period and kills it. Harmless — an abandoned job is reclaimed through its lease — but slow.
-`compose.yaml` sets `init: true` for the same reason.
+`docker stop` ends the worker within seconds, whatever it is doing: it removes its scratch space and releases its lease, and another worker claims
+the interrupted job after two idle minutes. `--init` reaps the processes a job may leave behind. `compose.yaml` sets
+`init: true`, a memory limit for each service and a size limit for each log.
+
+### Resource limits
+
+`compose.yaml` reads these from the environment: `VITRUVIO_QUERY_MEMORY` (2g), `VITRUVIO_INGEST_MEMORY` (512m),
+`VITRUVIO_WORKER_MEMORY` (2g) and `VITRUVIO_REDIS_MAXMEMORY` (256mb). A query needs memory for every brain it keeps
+open, so raise its limit together with the query cache. No queued job
+is ever forgotten. At three quarters of the limit of Redis, `ingest` answers a retryable `503 QUEUE_UNAVAILABLE`, so that the
+workers have room to finish the queued jobs. Above half of it, the workers shorten finished reports, oldest first and as
+many as needed: each item keeps its outcome and its error, but `data` gives way to `"data_dropped": true`. The job's status
+and its output stay. Above three quarters, a running job stores its items that way from the start. Only when Redis is over its limit are the
+items of finished jobs removed altogether.
 
 Every release publishes the image under its version and `latest`, for `linux/amd64` and `linux/arm64`. The
 `vitruvio-server` distribution inside carries the same version as the CLI release it was cut with; `install.sh`
@@ -84,6 +95,8 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_LOCAL_REGISTRY` | unset | a filesystem registry of OCI layouts for development and tests; addressed by path, no credentials, exempt from the allowlist |
 | `VITRUVIO_SERVER_INSECURE` | false | `true` allows a plain-HTTP registry |
 | `VITRUVIO_REGISTRY_TIMEOUT` | `30` | seconds a registry may stay silent on a read before the request fails with a retryable `REGISTRY_FAILED`; the CLI reads it too. Uploads get the larger of this and 300. It bounds silence, so a slow transfer that keeps moving is never cut off |
+| `VITRUVIO_SERVER_QUERY_CACHE_ENTRIES` | `4` | installed brains query keeps between requests |
+| `VITRUVIO_SERVER_QUERY_CACHE_BYTES` | 2 GiB | their total size on disk. The most recent brain is kept even when it is larger |
 
 Do not set the CLI's selection variables — `VITRUVIO_ACTOR_ID`, `VITRUVIO_BRAIN`, `VITRUVIO_CONFIG`,
 `VITRUVIO_PROJECT` — in the server's environment. The request supplies the brain and the actor; an override is
@@ -201,7 +214,7 @@ container:
 |---|---|
 | `0` | a job reached a terminal state; read its result from the ingest API |
 | `3` | there was nothing to claim. A job that another worker holds, or left less than two minutes ago, does not count |
-| `4` | the job is unfinished, for example because the registry is unreachable. It stays queued, and a later worker claims it once it has been idle for two minutes |
+| `4` | the job is unfinished, for example because the registry is unreachable or the worker was told to stop. It stays queued, and a later worker claims it once it has been idle for two minutes |
 
 ### Gateway credentials
 

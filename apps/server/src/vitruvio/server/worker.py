@@ -15,9 +15,13 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import json
 import logging
+import math
 import os
+import shutil
+import signal
 import tempfile
 import threading
 import time
@@ -28,11 +32,11 @@ from pathlib import Path
 from typing import Any, cast
 
 import redis
-from redis.exceptions import ResponseError, WatchError
+from redis.exceptions import ExecAbortError, OutOfMemoryError, ResponseError, WatchError
 
 from vitruvio.kernel import ExitCode, VitruvioError
 from vitruvio.server.brain import InstalledBrain, install, local_registry, make_service, resolve_remote
-from vitruvio.server.ingest import JOB_PREFIX, RESULT_TTL, STREAM
+from vitruvio.server.ingest import JOB_PREFIX, QUEUE_SHARE, RESULT_TTL, STREAM
 from vitruvio.server.models import BrainRef, IngestionRequest
 from vitruvio.server.processing import _sign_governed, process_job
 
@@ -41,6 +45,23 @@ LEASE_PREFIX = "vitruvio:ingest:lease:"
 LEASE_TTL_MS = 120_000
 """How long a job stays owned without a heartbeat; also how idle a delivery must be before another worker claims it."""
 HEARTBEAT_SECONDS = 10
+POLL_SECONDS = 5
+"""How long an idle worker waits for a job before it looks for abandoned ones."""
+REDIS_TIMEOUT_SECONDS = 30
+"""Must exceed :data:`POLL_SECONDS`, or an idle worker takes its own wait for a dead connection."""
+FULL_WAIT_SECONDS = 5
+STOP_SECONDS = 3
+FULL = (OutOfMemoryError, ExecAbortError)
+"""How a full Redis refuses a write: at the command, or at the end of the transaction that holds it."""
+FINISHED = "vitruvio:ingest:finished"
+"""The jobs that ended, by time, so that the oldest reports are the first to be shortened."""
+LISTED = "vitruvio:ingest:finished:complete"
+"""Set once every finished job is either in :data:`FINISHED` or already short."""
+REPORT_SHARE = 0.5
+"""Above this share of the memory of Redis, finished jobs keep only a summary. It is below the share ``ingest`` stops at,
+so that reports alone never refuse a job."""
+DEAD_CONSUMER_MS = 60 * 60 * 1000
+"""How long a consumer that holds nothing may be silent before its name is removed from the group."""
 EXIT_IDLE = 3
 """``worker --once`` found nothing to run."""
 EXIT_PENDING = 4
@@ -80,6 +101,22 @@ def _failure(error: Exception) -> dict[str, Any]:
         "hint": error.hint,
         "retryable": error.retryable,
     }
+
+
+def _summary(field: str, value: str) -> str:
+    """A stored report without what each item produced. Its outcome, its errors and the published output stay."""
+    if field not in {"result", "prepared"} and not field.startswith("item:"):
+        return value
+    report = json.loads(value)
+    for item in report.get("items", [report]):
+        if item.pop("data", None) is not None:
+            item["data_dropped"] = True
+    return json.dumps(report)
+
+
+def _without_items(result: dict[str, Any]) -> str:
+    """The reports of the items are stored once, each in its own field, so that a job never holds two copies of them."""
+    return json.dumps({name: value for name, value in result.items() if name != "items"})
 
 
 def _attempt_count(value: str) -> int:
@@ -162,6 +199,14 @@ class Worker:
             raise ValueError("VITRUVIO_WORKER_MAX_ATTEMPTS must be positive")
         self.client = client
         self.name = f"worker-{uuid.uuid4().hex[:12]}"
+        self.lease: Lease | None = None
+        """The job this process is running, if any."""
+        try:
+            # Creating a group needs memory even when it exists, and a full Redis must not stop a worker from starting.
+            if any(group["name"] == GROUP for group in cast(Any, self.client.xinfo_groups(STREAM))):
+                return
+        except ResponseError:
+            pass  # No stream yet.
         try:
             self.client.xgroup_create(STREAM, GROUP, id="0", mkstream=True)
         except ResponseError as error:
@@ -177,14 +222,96 @@ class Worker:
             raise OwnershipLostError("this attempt no longer owns the job")
 
     def _finish(self, key: str, lease: Lease, **fields: str) -> None:
-        """Record a terminal state and, in the same transaction, discard the request it no longer needs."""
+        """
+        Record a terminal state and, in the same transaction, discard what the job no longer needs.
+
+        What a failed job prepared may still have to be recovered, so it stays.
+        """
         fields["updated_at"] = _now()
+        spent = ["request", "registry_bearer", "output_bearer"]
+        if "result" in fields:
+            spent += ["prepared", "prepared_digest"]
+        now = time.time()
         if not lease.guarded(
             lambda pipe: pipe.hset(key, mapping=cast(Any, fields)),
-            lambda pipe: pipe.hdel(key, "request", "registry_bearer", "output_bearer"),
+            lambda pipe: pipe.hdel(key, *spent),
             lambda pipe: pipe.expire(key, RESULT_TTL),
+            lambda pipe: pipe.zadd(FINISHED, {key: now}),
+            lambda pipe: pipe.zremrangebyscore(FINISHED, 0, now - RESULT_TTL),
         ):
             raise OwnershipLostError("this attempt no longer owns the job")
+
+    def _above(self, share: float) -> bool:
+        try:
+            memory = cast(Any, self.client.info("memory"))
+        except ResponseError:
+            return False  # Not every managed Redis allows it.
+        limit = int(memory.get("maxmemory", 0))
+        return bool(limit) and int(memory["used_memory"]) > limit * share
+
+    def make_room(self) -> None:
+        """Shorten finished reports, oldest first, while Redis is above :data:`REPORT_SHARE` of its memory."""
+        while self._above(REPORT_SHARE):
+            oldest = cast(Any, self.client.zrange(FINISHED, 0, 0))
+            if oldest:
+                if self._shorten(oldest[0]):
+                    self.client.zrem(FINISHED, oldest[0])
+            else:
+                if not self.client.exists(LISTED):
+                    self._shorten_unlisted()
+                return
+
+    def _shorten_unlisted(self) -> None:
+        """Shorten the jobs that an earlier release finished, which it did not add to :data:`FINISHED`."""
+        ended = []
+        for key in self.client.scan_iter(f"{JOB_PREFIX}*", count=500):
+            status, updated = cast(Any, self.client.hmget(key, "status", "updated_at"))
+            if status in TERMINAL:
+                ended.append((updated or "", key))
+        # Twice, because a full Redis takes the shorter values only after the copies of enough jobs are gone.
+        for _, key in sorted(ended) + sorted(ended):
+            if not self._above(REPORT_SHARE):
+                return
+            self._shorten(key)
+        # Every job that ends from now on is listed, so no other worker has to read them all again.
+        with contextlib.suppress(*FULL):
+            self.client.set(LISTED, 1, ex=RESULT_TTL)
+
+    def _shorten(self, key: str) -> bool:
+        """
+        Drop what the items of a finished job produced. False when the job changed meanwhile.
+
+        A full Redis refuses even a smaller value but never a removal, so what can only be removed goes first.
+        """
+        with self.client.pipeline(transaction=True) as pipe:
+            try:
+                pipe.watch(key)
+                values = cast(dict[str, str], pipe.hgetall(key))
+                # A failed job may have been submitted again since.
+                if values.get("status") not in TERMINAL:
+                    return True
+                shorter = {name: text for name, value in values.items() if (text := _summary(name, value)) != value}
+                items = [name for name in values if name.startswith("item:")]
+                copies = ["prepared", "prepared_digest"] if "result" in values else []
+                if "items" in json.loads(values.get("result", "{}")):
+                    copies += items
+                if copies:
+                    pipe.multi()
+                    pipe.hdel(key, *copies)
+                    pipe.execute()
+                    pipe.watch(key)
+                shorter = {name: text for name, text in shorter.items() if name not in copies}
+                if shorter:
+                    pipe.multi()
+                    pipe.hset(key, mapping=cast(Any, shorter))
+                    pipe.execute()
+            except WatchError:
+                return False
+            except FULL:
+                pipe.reset()
+                if items:
+                    self.client.hdel(key, *items)
+        return True
 
     @staticmethod
     def _verify_output(request: IngestionRequest, target: BrainRef, expected: str, work: Path) -> InstalledBrain:
@@ -289,6 +416,10 @@ class Worker:
             return self._execute(job_id, lease, key, values, request)
         except OwnershipLostError:
             raise
+        except FULL:
+            # Nothing is wrong with the job, so this attempt does not count. It runs again once there is room.
+            lease.guarded(lambda pipe: pipe.hdel(key, "attempts"))
+            raise
         except VitruvioError as error:
             self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
             return True
@@ -298,10 +429,14 @@ class Worker:
 
     def _execute(self, job_id: str, lease: Lease, key: str, values: dict[str, str], request: IngestionRequest) -> bool:
         def prepared(result: dict[str, Any], digest: str) -> None:
-            self._write(key, lease, prepared=json.dumps(result), prepared_digest=digest)
+            self._write(key, lease, prepared=_without_items(result), prepared_digest=digest)
 
         def progress(index: int, result: dict[str, Any]) -> None:
-            self._write(key, lease, **{f"item:{index}": json.dumps(result)})
+            field, report = f"item:{index}", json.dumps(result)
+            self.make_room()
+            if self._above(QUEUE_SHARE):
+                report = _summary(field, report)
+            self._write(key, lease, **{field: report})
 
         try:
             self._write(key, lease, status="running", attempt=lease.token, worker=self.name)
@@ -309,13 +444,15 @@ class Worker:
             if recovered is None and _expired(values.get("registry_bearer", "")):
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
             result = recovered or asyncio.run(process_job(request, job_id, prepared, progress))
-            self._finish(key, lease, status=result["status"], result=json.dumps(result))
+            self._finish(key, lease, status=result["status"], result=_without_items(result))
             return True
         except OwnershipLostError:
             logger.warning(
                 "job %s: attempt %s lost its lease; its state belongs to the current owner", job_id, lease.token
             )
             return False
+        except FULL:
+            raise
         except Exception as error:
             return self._fail(key, lease, request, error, values)
 
@@ -353,7 +490,7 @@ class Worker:
                 return retry()
             else:
                 if recovered is not None:
-                    self._finish(key, lease, status=recovered["status"], result=json.dumps(recovered))
+                    self._finish(key, lease, status=recovered["status"], result=_without_items(recovered))
                     return True
                 if _expired(latest.get("registry_bearer", "")):
                     return self._stop(key, lease, "CREDENTIAL_EXPIRED")
@@ -390,6 +527,7 @@ class Worker:
         done = threading.Event()
         beat = threading.Thread(target=self._heartbeat, args=(message_id, lease, done), daemon=True)
         beat.start()
+        self.lease = lease
         try:
             try:
                 terminal = self._run_job(job_id, lease)
@@ -408,6 +546,7 @@ class Worker:
             done.set()
             beat.join(timeout=2)
             lease.release()
+            self.lease = None
 
     def _claim_abandoned(self, cursor: str) -> tuple[str, list[tuple[str, dict[str, str]]]]:
         """
@@ -423,15 +562,60 @@ class Worker:
         )
         return str(claimed[0]), list(claimed[1])
 
+    def _retire(self, name: str) -> None:
+        """
+        Remove a consumer that will not come back, unless it holds a delivery.
+
+        Deleting a consumer discards its pending deliveries, and a discarded delivery is a job nobody ever runs. Redis
+        offers no way to check and delete in one step, because ``WATCH`` does not notice a delivery. So this is only for
+        a consumer that cannot receive one meanwhile: this thread's own, or one that has been silent for long.
+        """
+        consumers = cast(Any, self.client.xinfo_consumers(STREAM, GROUP))
+        if any(consumer["name"] == name and not consumer["pending"] for consumer in consumers):
+            self.client.xgroup_delconsumer(STREAM, GROUP, name)
+
+    def sweep(self) -> None:
+        """Retire the consumers of workers that died. A live one is never idle this long: it polls every 5 seconds."""
+        for consumer in cast(Any, self.client.xinfo_consumers(STREAM, GROUP)):
+            if consumer["name"] != self.name and not consumer["pending"] and consumer["idle"] > DEAD_CONSUMER_MS:
+                self._retire(consumer["name"])
+
     def run_forever(self) -> None:
-        cursor = "0-0"
+        try:
+            self._consume()
+        finally:
+            self._retire(self.name)
+
+    def _consume(self) -> None:
+        cursor, swept = "0-0", -math.inf
         while True:
+            if time.monotonic() - swept >= DEAD_CONSUMER_MS / 1000:
+                self.sweep()
+                swept = time.monotonic()
+            self.make_room()
             cursor, deliveries = self._claim_abandoned(cursor)
             if not deliveries:
-                batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1, block=5000))
+                batches = cast(
+                    Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1, block=POLL_SECONDS * 1000)
+                )
                 deliveries = batches[0][1] if batches else []
             for message_id, fields in deliveries:
-                self._deliver(message_id, fields)
+                try:
+                    self._deliver(message_id, fields)
+                except FULL:
+                    # The delivery stays pending. Leaving would only start this again at once.
+                    logger.warning("Redis is full: job %s waits for another attempt", fields["job_id"])
+                    time.sleep(FULL_WAIT_SECONDS)
+
+    def leave(self) -> None:
+        """
+        Give up the running job, so that another worker can claim it, without waiting for what it is doing.
+
+        Its state is fenced by the lease, so nothing it still does can be recorded. The name stays in the group for
+        :meth:`sweep`, because the main thread may be receiving a delivery under it right now.
+        """
+        if self.lease is not None:
+            self.lease.release()
 
     def run_once(self) -> int:
         """
@@ -441,17 +625,25 @@ class Worker:
             int: 0 when a delivery was finished, :data:`EXIT_PENDING` when it was left for a later worker, and
             :data:`EXIT_IDLE` when there was none.
         """
+        self.sweep()
+        self.make_room()
         while delivery := self._next_delivery():
             message_id, fields = delivery
             status = self.client.hget(f"{JOB_PREFIX}{fields['job_id']}", "status")
-            if not self._deliver(message_id, fields):
+            try:
+                finished = self._deliver(message_id, fields)
+            except FULL:
+                logger.warning("Redis is full: job %s waits for another attempt", fields["job_id"])
+                finished = False
+            self.make_room()
+            if not finished:
                 return EXIT_PENDING
             if status is not None and status not in TERMINAL:
-                self._leave()
+                self._retire(self.name)
                 return 0
             # Only the acknowledgement was missing: an earlier worker had finished this job, or its record expired.
             # The caller asked for a job, so take the next one.
-        self._leave()
+        self._retire(self.name)
         return EXIT_IDLE
 
     def _next_delivery(self) -> tuple[str, dict[str, str]] | None:
@@ -466,24 +658,53 @@ class Worker:
         batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1))
         return batches[0][1][0] if batches else None
 
-    def _leave(self) -> None:
-        """
-        Remove this process from the group, under a name nobody uses again.
 
-        Only while nothing is pending under it: deleting a consumer discards its deliveries.
-        """
-        self.client.xgroup_delconsumer(STREAM, GROUP, self.name)
+def _stop_at_once(worker: Worker, scratch: Path, code: int) -> None:
+    """
+    End the process within the seconds an orchestrator allows after ``SIGTERM``.
+
+    Not by raising: a download or a push runs in a thread that cannot be interrupted, and Python waits for it on the way
+    out.
+    """
+    leaving = threading.Thread(target=worker.leave, daemon=True)
+    leaving.start()
+    leaving.join(timeout=STOP_SECONDS)
+    deadline = time.monotonic() + STOP_SECONDS
+    while scratch.exists() and time.monotonic() < deadline:
+        # The job may still be writing, and a directory that gains a file while it is removed stays.
+        shutil.rmtree(scratch, ignore_errors=True)
+    logging.shutdown()
+    os._exit(code)
+
+
+def _connect() -> redis.Redis:
+    return redis.from_url(
+        os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"),
+        decode_responses=True,
+        socket_timeout=REDIS_TIMEOUT_SECONDS,
+    )
 
 
 def main(*, once: bool = False) -> int:
-    client: redis.Redis = redis.from_url(
-        os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
-    )
-    worker = Worker(client)
-    if once:
-        return worker.run_once()
-    worker.run_forever()
-    return 0
+    worker = Worker(_connect())
+    # One directory for everything this process writes, so that it can be removed without knowing what is in it.
+    scratch = Path(tempfile.mkdtemp(prefix="vitruvio-worker-"))
+    before, tempfile.tempdir = tempfile.tempdir, str(scratch)
+
+    def terminate(_signal: int, _frame: Any) -> None:
+        code = 0 if not once else EXIT_PENDING if worker.lease else EXIT_IDLE
+        # In a thread, because the handler may have interrupted the client in the middle of a command.
+        threading.Thread(target=_stop_at_once, args=(worker, scratch, code), daemon=True).start()
+
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        if once:
+            return worker.run_once()
+        worker.run_forever()
+        return 0
+    finally:
+        tempfile.tempdir = before
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 if __name__ == "__main__":

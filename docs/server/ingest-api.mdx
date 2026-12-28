@@ -90,7 +90,10 @@ curl -s localhost:8081/v1/ingestions/<job_id>
 and `changed`. At the end `data.result` holds the whole account: `input` (repository, tag, digests,
 authenticity), `items`, `succeeded`, `failed`, `changed`, `warnings`, `status`, and `output` — the result's
 `repository`, `tag`, `digest` and `publish` report when the brain changed, `null` when nothing was committed and
-so nothing was published. Results live seven days; after that, and for an id that never existed, the answer is
+so nothing was published. When Redis runs short of memory, finished jobs lose the `data` of their items, oldest first and as many
+as needed, and those items carry `"data_dropped": true`. A job that runs while memory is very short stores them that way.
+Only when Redis is over its limit are
+the items removed altogether. The status and the output always stay. Results live seven days; after that, and for an id that never existed, the answer is
 `404 NOT_FOUND`.
 
 ## Where the result goes
@@ -145,7 +148,7 @@ container:
 |---|---|
 | `0` | a job reached a terminal state; read its result from the ingest API |
 | `3` | there was nothing to claim. A job that another worker holds, or left less than two minutes ago, does not count |
-| `4` | the job is unfinished, for example because the registry is unreachable. It stays queued, and a later worker claims it once it has been idle for two minutes |
+| `4` | the job is unfinished, for example because the registry is unreachable or the worker was told to stop. It stays queued, and a later worker claims it once it has been idle for two minutes |
 
 ## Where a delegated job publishes
 

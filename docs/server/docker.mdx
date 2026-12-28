@@ -67,14 +67,17 @@ x-env: &env
 x-server: &server
   image: ghcr.io/getsfumato/vitruvio-server:${VITRUVIO_VERSION:-latest}
   restart: unless-stopped
-  # The worker installs no SIGTERM handler and runs as PID 1; tini forwards the signal so `stop` is prompt.
   init: true
+  # Without a limit, a container's log grows until the disk is full.
+  logging: { driver: json-file, options: { max-size: 10m, max-file: "3" } }
   environment: *env
 
 services:
   redis:
     image: redis:7-alpine
     volumes: [redis-data:/data]
+    # noeviction: ingest answers 503 before Redis is full. Any other policy could forget a queued job.
+    command: ["redis-server", "--maxmemory", "${VITRUVIO_REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "noeviction"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
       interval: 5s
@@ -86,7 +89,10 @@ services:
     environment:
       <<: *env
       VITRUVIO_SERVER_AUTH_TOKEN:
+      VITRUVIO_SERVER_QUERY_CACHE_ENTRIES:
+      VITRUVIO_SERVER_QUERY_CACHE_BYTES:
     command: ["query"]
+    mem_limit: ${VITRUVIO_QUERY_MEMORY:-2g}
     ports: ["127.0.0.1:${VITRUVIO_QUERY_PORT:-8080}:8080"]
     # python-slim has no curl; urlopen raises on any non-2xx, which is the non-zero exit.
     healthcheck: &http-health
@@ -102,6 +108,7 @@ services:
       <<: *env
       VITRUVIO_SERVER_AUTH_TOKEN:
     command: ["ingest"]
+    mem_limit: ${VITRUVIO_INGEST_MEMORY:-512m}
     ports: ["127.0.0.1:${VITRUVIO_INGEST_PORT:-8081}:8080"]
     depends_on:
       redis: { condition: service_healthy }
@@ -111,6 +118,7 @@ services:
   worker:
     <<: *server
     command: ["worker"]
+    mem_limit: ${VITRUVIO_WORKER_MEMORY:-2g}
     depends_on:
       redis: { condition: service_healthy }
     # No healthcheck: the worker has no port, and a Redis ping would say "can reach Redis", not "is making
@@ -151,9 +159,15 @@ docker run --rm --init -e VITRUVIO_SERVER_INSECURE_LOCAL=1 ghcr.io/getsfumato/vi
 docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 ```
 
-`--init` for the worker: it installs no signal handler and runs as PID 1, so without an init process `docker stop`
-waits out the grace period. Compose sets `init: true` for the same reason. A worker killed mid-job loses nothing —
-its job is reclaimed through a lease — it is only slow to stop.
+`docker stop` ends the worker within seconds, whatever it is doing, and a job it interrupts is claimed by another worker after two idle minutes.
+`--init` reaps the processes a job may leave behind.
+
+Compose limits the memory of each service. Change the limits with `VITRUVIO_QUERY_MEMORY` (2g),
+`VITRUVIO_INGEST_MEMORY` (512m), `VITRUVIO_WORKER_MEMORY` (2g) and `VITRUVIO_REDIS_MAXMEMORY` (256mb). A query needs
+memory for every brain it keeps open, so raise its limit together with the query cache. No queued job is ever
+forgotten. At three quarters of the limit of Redis, `ingest` answers a retryable `503 QUEUE_UNAVAILABLE`, so that the workers
+have room to finish the queued jobs. Above half of it, they
+[shorten finished reports, oldest first](/server/ingest-api).
 
 Anything that is not a role goes through the command's argument parser, so to run something else inside the image
 pass `--entrypoint`:
@@ -180,6 +194,8 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_LOCAL_REGISTRY` | unset | a filesystem registry of OCI layouts, for development and tests; exempt from the allowlist |
 | `VITRUVIO_SERVER_INSECURE` | false | `true` allows a plain-HTTP registry |
 | `VITRUVIO_REGISTRY_TIMEOUT` | `30` | seconds a registry may stay silent on a read before the request fails with a retryable `REGISTRY_FAILED`; the CLI reads it too. Uploads get the larger of this and 300. It bounds silence, so a slow transfer that keeps moving is never cut off |
+| `VITRUVIO_SERVER_QUERY_CACHE_ENTRIES` | `4` | installed brains query keeps between requests |
+| `VITRUVIO_SERVER_QUERY_CACHE_BYTES` | 2 GiB | their total size on disk. The most recent brain is kept even when it is larger |
 
 Do not set the CLI's selection variables — `VITRUVIO_ACTOR_ID`, `VITRUVIO_BRAIN`, `VITRUVIO_CONFIG`,
 `VITRUVIO_PROJECT` — in the server's environment. The request supplies the brain and the actor; an override is

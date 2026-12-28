@@ -312,16 +312,14 @@ def select_query_model(installed: InstalledBrain, root: Path, brain: BrainRef, c
         installed.service = replacement
 
 
-def search_with_model(installed: InstalledBrain, args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
-    """Report the spaces actually used by the plan, including hashing degradation."""
+def embedding_report(installed: InstalledBrain, consulted: dict[str, list[str]]) -> tuple[dict[str, Any], list[str]]:
+    """Which embedding spaces a plan uses, including a degradation to hashing, and what to warn about."""
     from vitruvio.indices import VectorIndex
     from vitruvio.runtime.capability import Capability
 
     service = installed.service
-    evidence = service.search(**args)
     brain = service.session.brain(Capability.RETRIEVE)
     declared = declared_models(service)
-    consulted = evidence.get("plan", {}).get("indices_consulted", {})
     tags = {
         vector.expected_model_tag: vector.embedder.tag.is_fallback
         for module, vectors in brain.indices.items()
@@ -334,7 +332,16 @@ def search_with_model(installed: InstalledBrain, args: dict[str, Any]) -> tuple[
         warnings.append(f"Embedding mismatch: declared {declared}, effective {sorted(tags)}")
     if not semantic:
         warnings.append(f"Semantic ranking was not used. Declared embedding models: {declared}")
-    return {
-        "evidence": evidence,
-        "embedding": {"declared": declared, "effective": sorted(tags), "semantic": semantic},
-    }, warnings
+    return {"declared": declared, "effective": sorted(tags), "semantic": semantic}, warnings
+
+
+def search_with_model(installed: InstalledBrain, args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    evidence = installed.service.search(**args)
+    embedding, warnings = embedding_report(installed, evidence.get("plan", {}).get("indices_consulted", {}))
+    return {"evidence": evidence, "embedding": embedding}, warnings
+
+
+def explain_with_model(installed: InstalledBrain, args: dict[str, Any]) -> tuple[dict[str, Any], list[str]]:
+    explanation = installed.service.explain(**args)
+    embedding, warnings = embedding_report(installed, explanation.get("indices_consulted", {}))
+    return {"explanation": explanation, "embedding": embedding}, warnings

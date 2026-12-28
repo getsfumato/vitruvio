@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import hashlib
 import json
+import logging
 import os
 import tempfile
 import uuid
@@ -15,8 +16,9 @@ from pathlib import Path
 from typing import Annotated, Any
 
 import redis.asyncio as redis
-from fastapi import FastAPI, Header, HTTPException
-from redis.exceptions import WatchError
+from fastapi import FastAPI, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
+from redis.exceptions import OutOfMemoryError, RedisError, ResponseError, WatchError
 
 from vitruvio.kernel import ConfigError, ExitCode, UsageError, VitruvioError
 from vitruvio.server.auth import (
@@ -29,7 +31,9 @@ from vitruvio.server.auth import (
 )
 from vitruvio.server.brain import make_service
 from vitruvio.server.models import IngestionRequest
-from vitruvio.server.response import envelope, install_errors
+from vitruvio.server.response import envelope, failure, install_errors
+
+logger = logging.getLogger(__name__)
 
 STREAM = "vitruvio:ingest:jobs"
 JOB_PREFIX = "vitruvio:ingest:job:"
@@ -37,6 +41,8 @@ IDEMPOTENCY_PREFIX = "vitruvio:ingest:idem:"
 RESULT_TTL = 7 * 24 * 60 * 60
 EXPIRED = "CREDENTIAL_EXPIRED"
 """The failure of a job whose delegated token ran out, which a repeated submission with a fresh one undoes."""
+QUEUE_SHARE = 0.75
+"""How much of the memory Redis is allowed may be in use when a job is accepted. The rest is for the workers."""
 
 
 class IdempotencyKeyReusedError(VitruvioError):
@@ -60,6 +66,21 @@ async def lifespan(app: FastAPI) -> AsyncIterator[None]:
 
 app = FastAPI(title="Vitruvio Ingest API", version="1", lifespan=lifespan)
 install_errors(app)
+
+
+@app.exception_handler(RedisError)
+async def queue_unavailable(request: Request, error: RedisError) -> JSONResponse:
+    """Redis is down, or full: with ``noeviction`` it refuses a job rather than forget another one."""
+    logger.warning("the job queue refused a request: %s", error)
+    return failure(
+        request.url.path,
+        503,
+        "QUEUE_UNAVAILABLE",
+        type(error).__name__,
+        "the job queue is unavailable",
+        hint=None,
+        retryable=True,
+    )
 
 
 @app.get("/health/live")
@@ -108,8 +129,30 @@ async def submit(
 
     await asyncio.to_thread(validate_config)
 
-    job_id, status = await _enqueue(app.state.redis, request, payload, idempotency_key)
+    size = len(payload.encode("utf-8"))
+    app.state.submitting += size
+    try:
+        job_id, status = await _enqueue(app.state.redis, request, payload, idempotency_key)
+    finally:
+        app.state.submitting -= size
     return envelope("ingest.submit", {"job_id": job_id, "status": status, "status_url": f"/v1/ingestions/{job_id}"})
+
+
+async def _require_room(client: Any) -> None:
+    """
+    Refuse a job that would leave the workers without memory.
+
+    A full Redis with ``noeviction`` refuses every write. The workers need a few to finish a job, and finishing jobs is
+    what frees memory, so a queue allowed to fill Redis could never drain.
+    """
+    try:
+        memory = await client.info("memory")
+    except ResponseError:
+        return  # Not every managed Redis allows it.
+    limit = int(memory.get("maxmemory", 0))
+    # Submissions that arrive together all read the same figure, so each counts the others too.
+    if limit and int(memory["used_memory"]) + app.state.submitting > limit * QUEUE_SHARE:
+        raise OutOfMemoryError("the job queue is full")
 
 
 async def _enqueue(
@@ -151,6 +194,7 @@ async def _enqueue(
                             await pipe.execute()
                         elif status == "failed" and bearer and json.loads(error or "{}").get("code") == EXPIRED:
                             # Nothing was wrong with the job, and a new one would repeat what this one may have published.
+                            await _require_room(client)
                             now = datetime.now(UTC).isoformat()
                             fresh = {"status": "queued", "updated_at": now, "request": payload, **bearer}
                             pipe.multi()
@@ -163,6 +207,7 @@ async def _enqueue(
                             status = "queued"
                         if status is not None:
                             return job_id, status
+                await _require_room(client)
                 job_id = uuid.uuid4().hex
                 key = f"{JOB_PREFIX}{job_id}"
                 now = datetime.now(UTC).isoformat()
@@ -193,8 +238,12 @@ async def status(job_id: str) -> dict[str, Any]:
     values: dict[str, str] = await app.state.redis.hgetall(f"{JOB_PREFIX}{job_id}")
     if not values:
         raise HTTPException(status_code=404, detail="job not found")
+    result = json.loads(values["result"]) if "result" in values else None
     items = [json.loads(value) for key, value in values.items() if key.startswith("item:")]
     items.sort(key=lambda item: item["index"])
+    if result is not None:
+        # An earlier release stored the items inside the result.
+        items = result.setdefault("items", items)
     data: dict[str, Any] = {
         "job_id": job_id,
         "status": values["status"],
@@ -202,8 +251,12 @@ async def status(job_id: str) -> dict[str, Any]:
         "updated_at": values["updated_at"],
         "items": items,
     }
-    if "result" in values:
-        data["result"] = json.loads(values["result"])
+    if result is not None:
+        data["result"] = result
     if "error" in values:
         data["error"] = json.loads(values["error"])
     return envelope("ingest.status", data)
+
+
+app.state.submitting = 0
+"""Bytes of the jobs this process is storing right now."""

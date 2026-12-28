@@ -83,7 +83,8 @@ curl -s localhost:8080/v1/blocks/resolve -H 'content-type: application/json' \
   -d '{"brain": {"repository": "ghcr.io/you/brain", "tag": "v1"}, "block_id": "sha256:…"}'
 ```
 
-`/v1/explain` takes the search body (`diagnostics` is ignored) and answers with `data.explanation`;
+`/v1/explain` takes the search body (`diagnostics` is ignored) and answers with `data.explanation`
+and the same `data.embedding` report a search gives;
 `/v1/brain/state` answers with `data.state`; `/v1/blocks/resolve` takes `block_id` and answers with `data.block`.
 
 ## The portable config

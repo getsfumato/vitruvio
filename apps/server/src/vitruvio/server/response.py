@@ -27,23 +27,24 @@ def envelope(command: str, data: Any, warnings: list[str] | None = None) -> dict
     }
 
 
+def failure(
+    path: str, status: int, code: str, kind: str, message: str, *, hint: str | None, retryable: bool
+) -> JSONResponse:
+    return JSONResponse(
+        status_code=status,
+        content={
+            "vitruvio": __version__,
+            "command": path,
+            "ok": False,
+            "data": None,
+            "warnings": [],
+            "error": {"code": code, "kind": kind, "message": message, "hint": hint, "retryable": retryable},
+        },
+    )
+
+
 def install_errors(app: FastAPI) -> None:
     install_auth(app)
-
-    def failure(
-        path: str, status: int, code: str, kind: str, message: str, *, hint: str | None, retryable: bool
-    ) -> JSONResponse:
-        return JSONResponse(
-            status_code=status,
-            content={
-                "vitruvio": __version__,
-                "command": path,
-                "ok": False,
-                "data": None,
-                "warnings": [],
-                "error": {"code": code, "kind": kind, "message": message, "hint": hint, "retryable": retryable},
-            },
-        )
 
     @app.exception_handler(VitruvioError)
     async def vitruvio_error(_request: Request, error: VitruvioError) -> JSONResponse:
