@@ -1015,34 +1015,121 @@ def test_a_silent_registry_fails_within_the_read_timeout(
 def test_a_quick_registry_failure_is_retried_and_a_persistent_one_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
     from io import BytesIO
 
+    from boltzmann.exceptions import DistributionError
     from requests import ConnectionError, Response
+    from requests.adapters import HTTPAdapter
 
     from vitruvio.runtime.registry import build_client
 
     monkeypatch.setattr("time.sleep", lambda delay: None)
-    ref = "localhost:5050/a/b"
+    ref, url = "localhost:5050/a/b", "http://localhost:5050/v2/"
     outcomes: list[Any] = []
     seen: list[tuple[str, Any]] = []
 
-    def answer(_session: Any, method: str, url: str, **kwargs: Any) -> Response:
-        seen.append((method, kwargs["timeout"]))
+    def answer(_adapter: Any, request: Any, timeout: Any = None, **_kwargs: Any) -> Response:
+        seen.append((request.method, timeout))
         outcome = outcomes.pop(0)
         if isinstance(outcome, Exception):
             raise outcome
         response = Response()
         response.status_code = outcome
         response.raw = BytesIO()
+        response.request = request
+        response.url = request.url
         return response
 
-    monkeypatch.setattr("requests.Session.request", answer)
+    monkeypatch.setattr(HTTPAdapter, "send", answer)
     client, _ = build_client(ref, credential_for(ref, anonymous=True), insecure=True)
     outcomes[:] = [ConnectionError("reset"), 500, 200]
-    assert client.registry.do_request("http://localhost:5050/v2/").status_code == 200
+    assert client.registry.do_request(url).status_code == 200
     outcomes[:] = [500, 500, 500, 200]
-    assert client.registry.do_request("http://localhost:5050/v2/", "PUT").status_code == 500
+    assert client.registry.do_request(url, "PUT", data=b"x").status_code == 500
     assert outcomes == [200], "three tries, and the last answer is the caller's to read"
+    outcomes[:] = [ConnectionError("reset")] * 3
+    with pytest.raises(DistributionError, match="reset"):
+        client.registry.do_request(url)
     assert seen[0] == ("GET", (10.0, 30.0))
-    assert seen[-1] == ("PUT", (10.0, 300.0)), "a registry may commit a whole blob before it answers"
+    assert seen[3] == ("PUT", (300.0, 300.0)), "the first number also bounds sending each block of the body"
+
+
+@pytest.mark.parametrize("delegated", [True, False])
+def test_a_slow_uplink_can_take_longer_than_any_timeout(delegated: bool, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The bound is on silence. This upload takes several times every timeout there is, and never stops moving."""
+    import socket
+    import threading
+    import time
+
+    from vitruvio.kernel import Secret
+    from vitruvio.runtime import registry as module
+
+    monkeypatch.setattr(module, "CONNECT_TIMEOUT", 0.3)
+    monkeypatch.setattr(module, "WRITE_TIMEOUT", 0.3)
+    monkeypatch.setenv("VITRUVIO_REGISTRY_TIMEOUT", "0.3")
+    size = 4 * 1024 * 1024
+    received: list[int] = []
+
+    def drain(listener: socket.socket) -> None:
+        connection, _ = listener.accept()
+        with connection:
+            head = b""
+            while b"\r\n\r\n" not in head:
+                head += connection.recv(1024)
+            total = len(head.split(b"\r\n\r\n", 1)[1])
+            while total < size:
+                total += len(connection.recv(256 * 1024))
+                time.sleep(0.05)
+            received.append(total)
+            connection.sendall(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
+
+    with socket.create_server(("127.0.0.1", 0)) as listener:
+        listener.setsockopt(socket.SOL_SOCKET, socket.SO_RCVBUF, 64 * 1024)
+        reference = f"127.0.0.1:{listener.getsockname()[1]}/team/brain"
+        threading.Thread(target=drain, args=(listener,), daemon=True).start()
+        started = time.monotonic()
+        if delegated:
+            scope = module.delegated_bearer.set((reference, Secret("token", "test")))
+            try:
+                client = module.bearer_client(reference, insecure=True)
+            finally:
+                module.delegated_bearer.reset(scope)
+        else:
+            client, _ = module.build_client(reference, credential_for(reference, anonymous=True), insecure=True)
+        response = client.registry.do_request(f"http://{reference}", "PUT", data=b"x" * size)
+    assert response.status_code == 201
+    assert received == [size]
+    assert time.monotonic() - started > 0.6, "otherwise this proved nothing"
+
+
+def test_a_registry_that_goes_silent_during_a_push_is_a_retryable_failure(
+    silent_registry: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    source = BrainService(resolve(brain=tmp_path / "source", actor_id="a@example.org", require_layout=False))
+    source.init(write_config=False)
+    monkeypatch.setenv("VITRUVIO_REGISTRY_TIMEOUT", "0.3")
+    with pytest.raises(VitruvioError) as caught:
+        source.push(silent_registry, tag="v1", insecure=True, anonymous=True, force=True)
+    assert caught.value.code == "REGISTRY_FAILED"
+    assert caught.value.retryable
+
+
+def test_a_delegated_client_is_released_without_the_garbage_collector(silent_registry: str) -> None:
+    """It holds a socket and a tenant's token, so neither may wait for a collection that may be long in coming."""
+    import gc
+    import weakref
+
+    from vitruvio.kernel import Secret
+    from vitruvio.runtime.registry import bearer_client, delegated_bearer
+
+    scope = delegated_bearer.set((silent_registry, Secret("token", "test")))
+    gc.disable()
+    try:
+        client = bearer_client(silent_registry, insecure=True)
+        alive = weakref.ref(client.registry)
+        del client
+        assert alive() is None
+    finally:
+        gc.enable()
+        delegated_bearer.reset(scope)
 
 
 @pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "soon"])
