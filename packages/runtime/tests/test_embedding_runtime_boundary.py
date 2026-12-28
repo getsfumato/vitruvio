@@ -257,3 +257,47 @@ def test_modules_in_two_precisions_are_one_model(config: ResolvedConfig) -> None
     plan = service.search("Fourier", mode="semantic", memory_types=["canonical"])["plan"]
     assert [tag.split(",")[1] for tag in plan["used_embeddings"]] == ["f32"]
     assert "embedding_fallback" not in {item["kind"] for item in plan["degradations"]}
+
+
+def test_reading_the_history_opens_no_module(config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    from boltzmann.brain import Brain
+
+    service = BrainService(_in_precision(config, "f16"))
+    service.init()
+    _register(service, "Fourier")
+    opened: list[object] = []
+    module = Brain.module
+
+    def counted(self: Brain, kind: MemoryType) -> object:
+        opened.append(kind)
+        return module(self, kind)
+
+    monkeypatch.setattr(Brain, "module", counted)
+    BrainService(service.config).brain(Capability.INSPECT)
+    BrainService(service.config).brain(Capability.WRITE)
+    assert opened == [], "a whole composition is read only to replace vectors in another precision"
+
+
+@pytest.mark.parametrize("damage", ["later format", "short"])
+def test_vectors_that_cannot_be_read_leave_the_rest_searchable(
+    config: ResolvedConfig, damage: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = BrainService(_in_precision(config, "f16"))
+    service.init()
+    _register(service, "Fourier")
+    decode = envelope.decode
+
+    def damaged(data: bytes) -> object:
+        header, body = decode(data)
+        if header.kind != "vector":
+            return header, body
+        if damage == "short":
+            return header, body | {"vectors": body["vectors"][:-1]}
+        return header.model_copy(update={"body_version": 3}), body
+
+    monkeypatch.setattr(envelope, "decode", damaged)
+    reader = BrainService(service.config)
+    assert reader.search("Fourier")["matches"]
+    writer = BrainService(_in_precision(config, "f32"))
+    _register(writer, "Wavelets")
+    assert len(writer.search("detail")["matches"]) == 2

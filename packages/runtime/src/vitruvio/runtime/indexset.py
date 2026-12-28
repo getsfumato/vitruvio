@@ -16,10 +16,12 @@ so neither is the right place to put it, and having one call the other would be 
 
 from __future__ import annotations
 
+import logging
 from pathlib import Path
 from typing import TYPE_CHECKING
 
 from boltzmann.blocks.memory_type import MemoryType
+from boltzmann.exceptions import DistributionError
 from boltzmann.indices.base import Index
 
 from vitruvio.kernel import ResolvedConfig
@@ -31,6 +33,8 @@ if TYPE_CHECKING:
     from vitruvio.indices import IndexSet
     from vitruvio.indices.format import Header
     from vitruvio.indices.vector import VectorIndex
+
+logger = logging.getLogger(__name__)
 
 
 def indices_home(config: ResolvedConfig) -> Path:
@@ -202,22 +206,27 @@ def adopt_published_precision(brain: Brain) -> None:
     vectors are already here.
     """
     from vitruvio.indices import VectorIndex
+    from vitruvio.indices import format as envelope
     from vitruvio.runtime.vouch import VOUCHED_ATTRIBUTE
 
     snapshot = brain.snapshot()
     for memory_type in snapshot.installed:
         reference = snapshot.modules[memory_type]
-        root = str(brain.module(memory_type).root)
         for vector in brain.indices.get(memory_type, ()):
             if (
                 isinstance(vector, VectorIndex)
                 and vector.population
-                and vector.bound_root != root
                 and vector.differs_only_in_precision(reference.embedding_model)
                 and reference.index_digest
                 and brain.store.is_resolvable(reference.index_digest)
+                # Last, because it reads the whole composition of the module.
+                and vector.bound_root != (root := str(brain.module(memory_type).root))
             ):
-                vector.load(brain.store.get_bytes(reference.index_digest))
+                try:
+                    vector.load(brain.store.get_bytes(reference.index_digest))
+                except (envelope.IndexFormatError, DistributionError) as error:
+                    logger.warning("ignoring the published %s vectors: %s", memory_type.value, error)
+                    continue
                 vector.bind(root, persist=False)
                 if hasattr(brain, VOUCHED_ATTRIBUTE):
                     getattr(brain, VOUCHED_ATTRIBUTE).add(memory_type)
@@ -267,5 +276,6 @@ def _restore_query_vectors(
             vector.restore_legacy(data, blocks, module.store)
         if pinned and vector.population:
             vector.bind(root, persist=False)
-    except envelope.IndexFormatError:
-        return
+    except (envelope.IndexFormatError, DistributionError) as error:
+        # A damaged layer, or one from a later release. The rest of the brain can still be searched.
+        logger.warning("ignoring the stored %s vectors: %s", vector.memory_type.value, error)
