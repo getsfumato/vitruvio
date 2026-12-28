@@ -26,7 +26,7 @@ in the postings to match positionally.
 from __future__ import annotations
 
 import unicodedata
-from collections.abc import Iterable, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
 from functools import lru_cache
 
@@ -209,6 +209,9 @@ LANGUAGES = ("en", "es")
 
 STOPWORDS_BY_LANGUAGE = {"en": ENGLISH_STOPWORDS, "es": SPANISH_STOPWORDS}
 
+TELLING_WORDS = {"en": ENGLISH_STOPWORDS - SPANISH_STOPWORDS, "es": SPANISH_STOPWORDS - ENGLISH_STOPWORDS}
+"""The function words that tell one language from the other. ``a``, ``me`` and ``no`` belong to both."""
+
 
 @lru_cache(maxsize=1)
 def _snowball_version() -> str:
@@ -287,6 +290,23 @@ def guess_language(tokens: Sequence[str]) -> str:
         if counts[language] == best:
             return language
     return LANGUAGES[0]
+
+
+def told_language(counts: Mapping[str, int]) -> str | None:
+    """
+    The language that function-word counts point to, or ``None`` when they do not.
+
+    Unlike :func:`guess_language`, which always answers because a stemmer has to be chosen, this one may decline. A
+    label, a name or a formula has no function words, and neither language should be assumed for it.
+
+    Args:
+        counts (Mapping[str, int]): Occurrences of :data:`TELLING_WORDS`, by language.
+
+    Returns:
+        str | None: The language with at least four fifths of them.
+    """
+    total = sum(counts.values())
+    return next((language for language, count in counts.items() if total and count >= 0.8 * total), None)
 
 
 def stem(token: str, language: str) -> str:

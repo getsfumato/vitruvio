@@ -6409,6 +6409,7 @@
     "optional": [
       "chosen.operators[].notes[]",
       "chosen.operators[].params.count",
+      "chosen.operators[].params.dimensions",
       "chosen.operators[].params.hidden",
       "chosen.operators[].params.high",
       "chosen.operators[].params.include_superseded",
@@ -6424,6 +6425,7 @@
       "chosen.operators[].params.scopes[]",
       "chosen.operators[].params.selectivity",
       "chosen.operators[].params.terms",
+      "chosen.operators[].params.vectors",
       "considered[].operators[].params.count",
       "considered[].operators[].params.dimensions",
       "considered[].operators[].params.effort",
@@ -6563,6 +6565,9 @@
       "chosen.operators[].params.count": [
         "int"
       ],
+      "chosen.operators[].params.dimensions": [
+        "int"
+      ],
       "chosen.operators[].params.hidden": [
         "float"
       ],
@@ -6606,6 +6611,9 @@
         "float"
       ],
       "chosen.operators[].params.terms": [
+        "int"
+      ],
+      "chosen.operators[].params.vectors": [
         "int"
       ],
       "chosen.operators[].scope": [

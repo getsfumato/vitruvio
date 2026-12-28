@@ -398,3 +398,73 @@ def test_a_fallback_that_finds_nothing_keeps_the_plan_that_ran(
     monkeypatch.setattr(Executor, "run", counted)
     assert service.search("Fourier", subject="unknown")["matches"] == []
     assert len(ran) == 1, "an index already showed that the filter admits nothing"
+
+
+FRENCH = "Le phare fut allumé en 1850 par un vieux marin"
+
+
+@pytest.mark.parametrize(
+    ("text", "ignored"),
+    [
+        ("when was the lighthouse of the harbour lit", "the query is in 'en' and the brain in 'es'"),
+        (FRENCH, "words of the query are in no block"),
+        ("cuando se encendió el faro del puerto", None),
+        ("Faro Querandí", None),
+        ("The Beatles", None),
+    ],
+)
+def test_words_are_ignored_only_where_the_brain_does_not_use_them(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch, text: str, ignored: str | None
+) -> None:
+    """Rank fusion rewards any second opinion, so one accidental word outranked the passage found by meaning."""
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    for body in (
+        "El faro del puerto se encendió en 1850 para que los barcos no se perdieran.",
+        "El guardián vivía en la torre con su familia y la cuidaba todas las noches.",
+        "The Beatles es el nombre de una banda que nunca tocó en el puerto.",
+    ):
+        service.register(Evidence.from_bytes(body.encode(), origin=f"test://{body[:9]}", media_type="text/markdown"))
+
+    explanation = service.explain(text)
+    reasons = [item["detail"] for item in explanation["degradations"] if item["kind"] == "words_ignored"]
+    weights = explanation["intent"]["weights"]
+
+    if ignored is None:
+        assert reasons == []
+        assert weights["TermScan"] > 0
+    else:
+        assert len(reasons) == 1
+        assert ignored in reasons[0]
+        assert weights["TermScan"] == 0
+    # What the caller of a search sees.
+    found = service.search(text)
+    assert [item["detail"] for item in found["plan"]["degradations"] if item["kind"] == "words_ignored"] == reasons
+
+
+def test_words_count_again_when_the_vectors_cannot_answer(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    service.register(
+        Evidence.from_bytes(
+            "El faro Querandí se encendió para que los barcos no se perdieran.".encode(),
+            origin="test://faro",
+            media_type="text/markdown",
+        )
+    )
+
+    def unavailable(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("the model is offline")
+
+    service.search("anything")
+    monkeypatch.setattr(VectorIndex, "lookup", unavailable)
+
+    found = service.search("when was the Querandí lighthouse lit")
+
+    kinds = {item["kind"] for item in found["plan"]["degradations"]}
+    assert {"words_ignored", "embedder_unavailable"} <= kinds
+    assert [match["score"] for match in found["matches"]] == ["1.00"]

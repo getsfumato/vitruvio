@@ -53,6 +53,23 @@ Three layers, and the stratification is how pruning happens without violating th
    as a degradation: an unreachable floor forced a 5.3-second scan over a 600-microsecond probe at 100k blocks.
 3. `J = cost + λ·(1 − recall)·C_miss`, to choose among plans that are already correct.
 
+## A question the brain has no words for
+
+Fusion ranks a passage higher when two indices agree on it. That fails for a question in another language: the only
+words it shares with the brain are names and accidents, and one of those is enough to outrank the passage the vectors
+found. A smaller weight does not help, because fusion rewards any second opinion.
+
+The planner gives word matches no weight when two things hold:
+
+- The question reads as a sentence. A name or a short list of keywords is the same in every language, and words are
+  what finds it best.
+- Its function words belong to another language than the brain's, or more than 40% of its other words occur in no
+  block.
+
+This needs a semantic embedder, and a vector index in every module being searched. `plan.degradations` then carries
+`words_ignored` with the reason. If the vectors cannot answer, for example because the model is offline, word matches
+count again. `--mode lexical` never ignores them.
+
 ## Reading `explain`
 
 Four fields answer most questions:

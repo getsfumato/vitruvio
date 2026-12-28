@@ -23,6 +23,7 @@ golden fixture stable and a published digest meaningful.
 from __future__ import annotations
 
 import math
+from collections.abc import Iterable
 from typing import Any, ClassVar
 
 from boltzmann.indices.base import IndexKind
@@ -32,6 +33,8 @@ from vitruvio.indices.base import VitruvioIndex
 from vitruvio.indices.projection import Projection
 from vitruvio.indices.queries import Combine, Results, TermQuery
 from vitruvio.indices.text import (
+    RAW_PREFIX,
+    TELLING_WORDS,
     analyze,
     analyzer_id,
     is_stem,
@@ -363,6 +366,17 @@ class InvertedIndex(VitruvioIndex):
 
         results = self.lookup(query, limit=limit)
         return [(BlockId.parse(hit.block_id), hit.score) for hit in results.hits]
+
+    def holds(self, terms: Iterable[str]) -> bool:
+        """Whether any of these analysed terms occurs in the module."""
+        return any(term in self._postings for term in terms)
+
+    def telling_words(self) -> dict[str, int]:
+        """How many blocks use each function word that tells one language from another, added up by language."""
+        return {
+            language: sum(len(self._postings.get(f"{RAW_PREFIX}{word}", ())) for word in words)
+            for language, words in TELLING_WORDS.items()
+        }
 
     def vocabulary(self) -> tuple[str, ...]:
         """Every stemmed term held, for the planner's out-of-vocabulary check."""

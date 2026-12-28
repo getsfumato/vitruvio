@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from enum import StrEnum
 
 from boltzmann.query.request import Query, RetrievalMode
@@ -48,6 +48,16 @@ NATURAL_LANGUAGE_TOKENS = 4
 
 OOV_THRESHOLD = 0.5
 """Above this fraction of unseen terms, a lexical plan cannot answer the query whatever else it looks like."""
+
+
+def reads_as_a_sentence(text: str) -> bool:
+    """Whether a query is worded as language rather than as a name or a list of keywords."""
+    tokens = text.lower().split()
+    return len(tokens) >= NATURAL_LANGUAGE_TOKENS or any(token in INTERROGATIVES for token in tokens)
+
+
+UNSEEN_THRESHOLD = 0.4
+"""Above this fraction of words that occur nowhere in the brain, the ones that do occur are accidents."""
 
 
 class IntentKind(StrEnum):
@@ -114,6 +124,9 @@ class Intent:
         recall_floor (float): The minimum expected recall an admissible plan must reach.
         features (tuple[str, ...]): Which rules fired, so a classification can be explained rather than trusted.
         out_of_vocabulary (float): Fraction of query terms no index has seen.
+        muted (Mapping[str, float]): Weights set to zero because words cannot answer this query here. They return
+            when the vectors turn out not to answer it either.
+        muted_because (str | None): Why, for the caller.
     """
 
     kind: IntentKind
@@ -122,6 +135,26 @@ class Intent:
     recall_floor: float = 0.9
     features: tuple[str, ...] = ()
     out_of_vocabulary: float = 0.0
+    muted: Mapping[str, float] = field(default_factory=dict)
+    muted_because: str | None = None
+
+    def without_words(self, reason: str) -> Intent:
+        """
+        This intent for a query whose words the brain does not use, such as one in another language.
+
+        The few words that do match are names and accidents. Fusing them with equal standing pushes the passages
+        found by meaning down, and a smaller weight does not help: rank fusion rewards any second opinion.
+        """
+        muted = {name: self.weights.get(name, 0.5) for name in ("TermScan", "SeqScan")}
+        silent = dict.fromkeys(muted, 0.0)
+        return replace(
+            self,
+            weights={**self.weights, **silent},
+            authority={**self.authority, **silent},
+            features=(*self.features, reason),
+            muted=muted,
+            muted_because=reason,
+        )
 
     @property
     def is_exact(self) -> bool:
@@ -174,7 +207,7 @@ def classify(
         elif out_of_vocabulary > OOV_THRESHOLD:
             kind = IntentKind.SEMANTIC
             features = [f"out-of-vocabulary ratio {out_of_vocabulary:.2f}: not answerable lexically"]
-        elif len(tokens) >= NATURAL_LANGUAGE_TOKENS or any(token in INTERROGATIVES for token in tokens):
+        elif reads_as_a_sentence(stripped):
             kind = IntentKind.SEMANTIC
             features = ["reads as a sentence rather than a keyword list"]
         elif tokens:

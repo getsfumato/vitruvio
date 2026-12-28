@@ -18,6 +18,9 @@ between a useful answer and a ranking where "what happened in May" competes with
 `--mode` is a hint. It narrows the admissible plans; it never selects one. `--mode semantic` still admits a term scan,
 because no index in this protocol is authoritative and a hint must not become a way to make one so.
 
+You can ask in another language than the brain's when it was indexed with a multilingual embedding model. Word matches
+then stop counting, and [the plan says so](/under-the-hood/the-planner#a-question-the-brain-has-no-words-for).
+
 One filter rule is inherited from the protocol and surprises people: **a block with no `occurred_at` fails a time
 window**. Not "passes by default" — fails. `--since` over a module of undated semantic blocks returns nothing, and
 that is correct.

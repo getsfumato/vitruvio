@@ -461,8 +461,14 @@ class Executor:
             return [], True
 
         # Seeded from the *fused* hits rather than from one index's, so expansion follows consensus rather than whichever
-        # generator happened to run first. That is the no-single-authority invariant expressed structurally.
-        seeds = tuple(candidate.block_id for candidate in candidates.values() if candidate.depth == 0)
+        # generator happened to run first. That is the no-single-authority invariant expressed structurally. A hit that
+        # carries no weight is no part of that consensus.
+        ignored = {name for name, weight in self._weights(candidates).items() if not weight}
+        seeds = tuple(
+            candidate.block_id
+            for candidate in candidates.values()
+            if candidate.depth == 0 and not (ignored and ignored.issuperset(candidate.origins))
+        )
         if not seeds:
             return [], True
 
@@ -491,6 +497,14 @@ class Executor:
         exhausted = len(resolvable) <= limit and len(reached) + len(seeds) < max_nodes
         return resolvable[:limit], exhausted
 
+    def _weights(self, candidates: dict[str, fusion.Candidate]) -> dict[str, float]:
+        """The intent's weights. Words set aside in favour of the vectors count again when the vectors found nothing."""
+        weights = dict(self.intent.weights)
+        vectors = {Op.VECTOR_SEARCH.value, Op.BRUTE_VECTOR.value}
+        if self.intent.muted and not any(vectors.intersection(item.origins) for item in candidates.values()):
+            weights.update(self.intent.muted)
+        return weights
+
     # --- The fixed tail -------------------------------------------------------
 
     def _finalize(
@@ -505,7 +519,7 @@ class Executor:
     ) -> EvidenceBundle:
         """Fuse, hide, cut, resolve, verify, bundle."""
         limit = max(1, self.query.hints.limit)
-        scored = fusion.fuse(candidates, self.intent.weights, k=self.planner.config.rrf_k)
+        scored = fusion.fuse(candidates, self._weights(candidates), k=self.planner.config.rrf_k)
 
         if not self.query.filters.include_superseded:
             scored = [
