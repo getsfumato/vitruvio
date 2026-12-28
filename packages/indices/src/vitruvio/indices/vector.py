@@ -719,6 +719,7 @@ class VectorIndex(VitruvioIndex):
         Raises:
             IndexFormatError: If the bytes are not a vitruvio index.
             IndexModelMismatchError: If the model tag does not match.
+            DistributionError: If the body is damaged, or in a format this release cannot read.
         """
         from vitruvio.indices import format as fmt
 
@@ -733,7 +734,13 @@ class VectorIndex(VitruvioIndex):
                 f"the vector index for {self.memory_type.value} uses layer format {header.body_version}, which this "
                 f"release cannot read; upgrade vitruvio"
             )
-        self._load_body(body)
+        try:
+            self._load_body(body)
+        except (IndexModelMismatchError, DistributionError):
+            raise
+        except (IndexError, KeyError, TypeError, ValueError) as error:
+            self._reset()
+            raise DistributionError(f"the vector index for {self.memory_type.value} is damaged: {error}") from error
         self._table = type(self._table)(sorted({row[0] for row in self._rows.values()}))
         self._bound_root = header.merkle_root
         self._built_at = header.built_at

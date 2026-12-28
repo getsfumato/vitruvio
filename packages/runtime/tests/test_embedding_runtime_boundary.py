@@ -282,7 +282,7 @@ def test_reading_the_history_opens_no_module(config: ResolvedConfig, monkeypatch
     assert opened == [], "a whole composition is read only to replace vectors in another precision"
 
 
-@pytest.mark.parametrize("damage", ["later format", "short"])
+@pytest.mark.parametrize("damage", ["later format", "short", "rows"])
 def test_vectors_that_cannot_be_read_leave_the_rest_searchable(
     config: ResolvedConfig, damage: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -295,6 +295,10 @@ def test_vectors_that_cannot_be_read_leave_the_rest_searchable(
         header, body = decode(data)
         if header.kind != "vector":
             return header, body
+        if damage == "rows":
+            rows = body["rows"]
+            unreadable = {key: [] for key in rows} if isinstance(rows, dict) else [[99, "text", 0, None]]
+            return header, body | {"rows": unreadable}
         if damage == "short":
             vectors = body["vectors"]
             # Full precision keeps the first format, one entry per vector. The others are one run of bytes.
