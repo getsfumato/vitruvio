@@ -31,7 +31,7 @@ services:
   redis:
     image: redis:7-alpine
     volumes: [redis-data:/data]
-    # noeviction: when Redis is full it refuses a new job with 503. Any other policy could forget a queued one.
+    # noeviction: ingest answers 503 before Redis is full. Any other policy could forget a queued job.
     command: ["redis-server", "--maxmemory", "${VITRUVIO_REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "noeviction"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]

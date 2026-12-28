@@ -18,7 +18,7 @@ from typing import Annotated, Any
 import redis.asyncio as redis
 from fastapi import FastAPI, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
-from redis.exceptions import RedisError, WatchError
+from redis.exceptions import OutOfMemoryError, RedisError, ResponseError, WatchError
 
 from vitruvio.kernel import ConfigError, ExitCode, UsageError, VitruvioError
 from vitruvio.server.auth import (
@@ -40,6 +40,8 @@ JOB_PREFIX = "vitruvio:ingest:job:"
 IDEMPOTENCY_PREFIX = "vitruvio:ingest:idem:"
 RESULT_TTL = 7 * 24 * 60 * 60
 EXPIRED = "CREDENTIAL_EXPIRED"
+QUEUE_SHARE = 0.75
+"""How much of the memory Redis is allowed the queue may take. The rest is for the workers."""
 """The failure of a job whose delegated token ran out, which a repeated submission with a fresh one undoes."""
 
 
@@ -131,6 +133,22 @@ async def submit(
     return envelope("ingest.submit", {"job_id": job_id, "status": status, "status_url": f"/v1/ingestions/{job_id}"})
 
 
+async def _require_room(client: Any, needed: int) -> None:
+    """
+    Refuse a job that would leave the workers without memory.
+
+    A full Redis with ``noeviction`` refuses every write. The workers need a few to finish a job, and finishing jobs is
+    what frees memory, so a queue allowed to fill Redis could never drain.
+    """
+    try:
+        memory = await client.info("memory")
+    except ResponseError:
+        return  # Not every managed Redis allows it.
+    limit = int(memory.get("maxmemory", 0))
+    if limit and int(memory["used_memory"]) + needed > limit * QUEUE_SHARE:
+        raise OutOfMemoryError("the job queue is full")
+
+
 async def _enqueue(
     client: Any, request: IngestionRequest, payload: str, idempotency_key: str | None
 ) -> tuple[str, str]:
@@ -170,6 +188,7 @@ async def _enqueue(
                             await pipe.execute()
                         elif status == "failed" and bearer and json.loads(error or "{}").get("code") == EXPIRED:
                             # Nothing was wrong with the job, and a new one would repeat what this one may have published.
+                            await _require_room(client, len(payload))
                             now = datetime.now(UTC).isoformat()
                             fresh = {"status": "queued", "updated_at": now, "request": payload, **bearer}
                             pipe.multi()
@@ -182,6 +201,7 @@ async def _enqueue(
                             status = "queued"
                         if status is not None:
                             return job_id, status
+                await _require_room(client, len(payload))
                 job_id = uuid.uuid4().hex
                 key = f"{JOB_PREFIX}{job_id}"
                 now = datetime.now(UTC).isoformat()

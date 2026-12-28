@@ -249,11 +249,11 @@ class QueryCache:
             self._evict()
 
     def _evict(self) -> None:
-        """Drop the least recently used brains until both limits hold, but never the newest for
-        its size: a brain larger than the byte limit would otherwise be pulled again for every request."""
+        """Drop the least recently used brains until both limits hold, but never the newest one
+        installed for its size: a brain larger than the byte limit would otherwise be pulled again for every request."""
         resident = sum(entry.directory is not None for entry in self._entries.values())
         held = sum(entry.size for entry in self._entries.values())
-        newest = next(reversed(self._entries), None)
+        newest = next((key for key, entry in reversed(self._entries.items()) if entry.ready.done()), None)
         for key, entry in list(self._entries.items()):
             if resident <= self.capacity and (held <= self.max_bytes or key == newest):
                 break

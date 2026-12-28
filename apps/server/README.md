@@ -46,7 +46,7 @@ docker run --rm --init -e VITRUVIO_SERVER_INSECURE_LOCAL=1 ghcr.io/getsfumato/vi
 docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 ```
 
-`docker stop` ends the worker at once: it removes its scratch space and releases its lease, and another worker claims
+`docker stop` ends the worker within seconds, whatever it is doing: it removes its scratch space and releases its lease, and another worker claims
 the interrupted job after two idle minutes. `--init` reaps the processes a job may leave behind. `compose.yaml` sets
 `init: true`, a memory limit for each service and a size limit for each log.
 
@@ -54,8 +54,9 @@ the interrupted job after two idle minutes. `--init` reaps the processes a job m
 
 `compose.yaml` reads these from the environment: `VITRUVIO_QUERY_MEMORY` (2g), `VITRUVIO_INGEST_MEMORY` (512m),
 `VITRUVIO_WORKER_MEMORY` (2g) and `VITRUVIO_REDIS_MAXMEMORY` (256mb). A query needs memory for every brain it keeps
-open, so raise its limit together with the query cache. A full Redis refuses new jobs with a retryable
-`503 QUEUE_UNAVAILABLE` and never forgets a queued one.
+open, so raise its limit together with the query cache. At three quarters of its limit, Redis takes no new
+jobs: the answer is a retryable `503 QUEUE_UNAVAILABLE`. The rest is what the workers need to finish the queued ones, and
+none of those is ever forgotten.
 
 Every release publishes the image under its version and `latest`, for `linux/amd64` and `linux/arm64`. The
 `vitruvio-server` distribution inside carries the same version as the CLI release it was cut with; `install.sh`
@@ -210,7 +211,7 @@ container:
 |---|---|
 | `0` | a job reached a terminal state; read its result from the ingest API |
 | `3` | there was nothing to claim. A job that another worker holds, or left less than two minutes ago, does not count |
-| `4` | the job is unfinished, for example because the registry is unreachable. It stays queued, and a later worker claims it once it has been idle for two minutes |
+| `4` | the job is unfinished, for example because the registry is unreachable or the worker was told to stop. It stays queued, and a later worker claims it once it has been idle for two minutes |
 
 ### Gateway credentials
 

@@ -19,6 +19,7 @@ import json
 import logging
 import math
 import os
+import shutil
 import signal
 import tempfile
 import threading
@@ -30,7 +31,7 @@ from pathlib import Path
 from typing import Any, cast
 
 import redis
-from redis.exceptions import ResponseError, WatchError
+from redis.exceptions import OutOfMemoryError, ResponseError, WatchError
 
 from vitruvio.kernel import ExitCode, VitruvioError
 from vitruvio.server.brain import InstalledBrain, install, local_registry, make_service, resolve_remote
@@ -43,6 +44,8 @@ LEASE_PREFIX = "vitruvio:ingest:lease:"
 LEASE_TTL_MS = 120_000
 """How long a job stays owned without a heartbeat; also how idle a delivery must be before another worker claims it."""
 HEARTBEAT_SECONDS = 10
+FULL_WAIT_SECONDS = 5
+STOP_SECONDS = 3
 DEAD_CONSUMER_MS = 60 * 60 * 1000
 """How long a consumer that holds nothing may be silent before its name is removed from the group."""
 EXIT_IDLE = 3
@@ -166,6 +169,14 @@ class Worker:
             raise ValueError("VITRUVIO_WORKER_MAX_ATTEMPTS must be positive")
         self.client = client
         self.name = f"worker-{uuid.uuid4().hex[:12]}"
+        self.lease: Lease | None = None
+        """The job this process is running, if any."""
+        try:
+            # Creating a group needs memory even when it exists, and a full Redis must not stop a worker from starting.
+            if any(group["name"] == GROUP for group in cast(Any, self.client.xinfo_groups(STREAM))):
+                return
+        except ResponseError:
+            pass  # No stream yet.
         try:
             self.client.xgroup_create(STREAM, GROUP, id="0", mkstream=True)
         except ResponseError as error:
@@ -394,6 +405,7 @@ class Worker:
         done = threading.Event()
         beat = threading.Thread(target=self._heartbeat, args=(message_id, lease, done), daemon=True)
         beat.start()
+        self.lease = lease
         try:
             try:
                 terminal = self._run_job(job_id, lease)
@@ -412,6 +424,7 @@ class Worker:
             done.set()
             beat.join(timeout=2)
             lease.release()
+            self.lease = None
 
     def _claim_abandoned(self, cursor: str) -> tuple[str, list[tuple[str, dict[str, str]]]]:
         """
@@ -427,25 +440,17 @@ class Worker:
         )
         return str(claimed[0]), list(claimed[1])
 
-    def _retire(self, name: str) -> bool:
+    def _retire(self, name: str) -> None:
         """
         Remove a consumer that will not come back, unless it holds a delivery.
 
-        Deleting a consumer discards its pending deliveries, and a discarded delivery is a job nobody ever runs. So the
-        check and the removal are one transaction over the stream, which any delivery in between would touch.
+        Deleting a consumer discards its pending deliveries, and a discarded delivery is a job nobody ever runs. Redis
+        offers no way to check and delete in one step, because ``WATCH`` does not notice a delivery. So this is only for
+        a consumer that cannot receive one meanwhile: this thread's own, or one that has been silent for long.
         """
-        with self.client.pipeline(transaction=True) as pipe:
-            try:
-                pipe.watch(STREAM)
-                consumers = cast(Any, pipe.xinfo_consumers(STREAM, GROUP))
-                if any(consumer["name"] == name and consumer["pending"] for consumer in consumers):
-                    return False
-                pipe.multi()
-                pipe.xgroup_delconsumer(STREAM, GROUP, name)
-                pipe.execute()
-            except WatchError:
-                return False
-        return True
+        consumers = cast(Any, self.client.xinfo_consumers(STREAM, GROUP))
+        if any(consumer["name"] == name and not consumer["pending"] for consumer in consumers):
+            self.client.xgroup_delconsumer(STREAM, GROUP, name)
 
     def sweep(self) -> None:
         """Retire the consumers of workers that died. A live one is never idle this long: it polls every 5 seconds."""
@@ -470,7 +475,22 @@ class Worker:
                 batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1, block=5000))
                 deliveries = batches[0][1] if batches else []
             for message_id, fields in deliveries:
-                self._deliver(message_id, fields)
+                try:
+                    self._deliver(message_id, fields)
+                except OutOfMemoryError:
+                    # The delivery stays pending. Leaving would only start this again at once.
+                    logger.warning("Redis is full: job %s waits for another attempt", fields["job_id"])
+                    time.sleep(FULL_WAIT_SECONDS)
+
+    def leave(self) -> None:
+        """
+        Give up the running job, so that another worker can claim it, without waiting for what it is doing.
+
+        Its state is fenced by the lease, so nothing it still does can be recorded. The name stays in the group for
+        :meth:`sweep`, because the main thread may be receiving a delivery under it right now.
+        """
+        if self.lease is not None:
+            self.lease.release()
 
     def run_once(self) -> int:
         """
@@ -480,6 +500,7 @@ class Worker:
             int: 0 when a delivery was finished, :data:`EXIT_PENDING` when it was left for a later worker, and
             :data:`EXIT_IDLE` when there was none.
         """
+        self.sweep()
         while delivery := self._next_delivery():
             message_id, fields = delivery
             status = self.client.hget(f"{JOB_PREFIX}{fields['job_id']}", "status")
@@ -506,22 +527,47 @@ class Worker:
         return batches[0][1][0] if batches else None
 
 
-def _terminate(_signal: int, _frame: Any) -> None:
-    raise SystemExit(0)
+def _stop_at_once(worker: Worker, scratch: Path, code: int) -> None:
+    """
+    End the process within the seconds an orchestrator allows after ``SIGTERM``.
+
+    Not by raising: a download or a push runs in a thread that cannot be interrupted, and Python waits for it on the way
+    out.
+    """
+    leaving = threading.Thread(target=worker.leave, daemon=True)
+    leaving.start()
+    leaving.join(timeout=STOP_SECONDS)
+    deadline = time.monotonic() + STOP_SECONDS
+    while scratch.exists() and time.monotonic() < deadline:
+        # The job may still be writing, and a directory that gains a file while it is removed stays.
+        shutil.rmtree(scratch, ignore_errors=True)
+    logging.shutdown()
+    os._exit(code)
 
 
 def main(*, once: bool = False) -> int:
     client: redis.Redis = redis.from_url(
         os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
     )
-    # As an exception, so that temporary layouts are removed and the lease is released on the way out. An interrupted
-    # job keeps its delivery, and another worker claims it.
-    signal.signal(signal.SIGTERM, _terminate)
     worker = Worker(client)
-    if once:
-        return worker.run_once()
-    worker.run_forever()
-    return 0
+    # One directory for everything this process writes, so that it can be removed without knowing what is in it.
+    scratch = Path(tempfile.mkdtemp(prefix="vitruvio-worker-"))
+    before, tempfile.tempdir = tempfile.tempdir, str(scratch)
+
+    def terminate(_signal: int, _frame: Any) -> None:
+        code = 0 if not once else EXIT_PENDING if worker.lease else EXIT_IDLE
+        # In a thread, because the handler may have interrupted the client in the middle of a command.
+        threading.Thread(target=_stop_at_once, args=(worker, scratch, code), daemon=True).start()
+
+    signal.signal(signal.SIGTERM, terminate)
+    try:
+        if once:
+            return worker.run_once()
+        worker.run_forever()
+        return 0
+    finally:
+        tempfile.tempdir = before
+        shutil.rmtree(scratch, ignore_errors=True)
 
 
 if __name__ == "__main__":

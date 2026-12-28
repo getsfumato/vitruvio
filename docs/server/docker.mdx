@@ -76,7 +76,7 @@ services:
   redis:
     image: redis:7-alpine
     volumes: [redis-data:/data]
-    # noeviction: when Redis is full it refuses a new job with 503. Any other policy could forget a queued one.
+    # noeviction: ingest answers 503 before Redis is full. Any other policy could forget a queued job.
     command: ["redis-server", "--maxmemory", "${VITRUVIO_REDIS_MAXMEMORY:-256mb}", "--maxmemory-policy", "noeviction"]
     healthcheck:
       test: ["CMD", "redis-cli", "ping"]
@@ -159,13 +159,14 @@ docker run --rm --init -e VITRUVIO_SERVER_INSECURE_LOCAL=1 ghcr.io/getsfumato/vi
 docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 ```
 
-`docker stop` ends the worker at once, and a job it interrupts is claimed by another worker after two idle minutes.
+`docker stop` ends the worker within seconds, whatever it is doing, and a job it interrupts is claimed by another worker after two idle minutes.
 `--init` reaps the processes a job may leave behind.
 
 Compose limits the memory of each service. Change the limits with `VITRUVIO_QUERY_MEMORY` (2g),
 `VITRUVIO_INGEST_MEMORY` (512m), `VITRUVIO_WORKER_MEMORY` (2g) and `VITRUVIO_REDIS_MAXMEMORY` (256mb). A query needs
-memory for every brain it keeps open, so raise its limit together with the query cache. A full Redis refuses new jobs
-with a retryable `503 QUEUE_UNAVAILABLE` and never forgets a queued one.
+memory for every brain it keeps open, so raise its limit together with the query cache. At three quarters of its limit,
+Redis takes no new jobs: the answer is a retryable `503 QUEUE_UNAVAILABLE`. The rest is what the workers need to finish the
+queued ones, and none of those is ever forgotten.
 
 Anything that is not a role goes through the command's argument parser, so to run something else inside the image
 pass `--entrypoint`:

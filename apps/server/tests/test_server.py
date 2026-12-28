@@ -2073,6 +2073,9 @@ async def test_the_cache_holds_its_byte_limit_and_still_keeps_a_brain_that_excee
     entries["used"].users = 0
     cache._evict()
     assert list(cache._entries) == ["huge"], "dropping it would only mean pulling it again for the next request"
+    cache._entries["installing"] = query.CacheEntry("installing", asyncio.get_running_loop().create_future())
+    cache._evict()
+    assert "huge" in cache._entries, "a brain that is still installing may never arrive"
     assert huge.directory is not None
     assert Path(huge.directory.name).exists()
     cache.close()
@@ -2155,7 +2158,13 @@ def test_only_consumers_that_hold_nothing_are_retired(monkeypatch: pytest.Monkey
     assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
 
 
-def test_a_terminated_worker_cleans_up_and_leaves_its_job_to_another(tmp_path: Path) -> None:
+@pytest.mark.parametrize(
+    ("work", "once", "code"),
+    [("time.sleep(60)", False, 0), ("asyncio.run(asyncio.to_thread(busy))", False, 0), ("time.sleep(60)", True, 4)],
+)
+def test_a_terminated_worker_cleans_up_and_leaves_its_job_to_another(
+    work: str, once: bool, code: int, tmp_path: Path
+) -> None:
     """A real process and a real signal, against a Redis that speaks the protocol."""
     import signal
     import subprocess
@@ -2169,13 +2178,16 @@ def test_a_terminated_worker_cleans_up_and_leaves_its_job_to_another(tmp_path: P
     threading.Thread(target=server.serve_forever, daemon=True).start()
     url = f"redis://127.0.0.1:{server.server_address[1]}/0"
     script = (
-        "import sys, tempfile, time\n"
+        "import asyncio, pathlib, sys, tempfile, time\n"
         "from vitruvio.server import worker\n"
+        "def busy():\n"
+        "    for n in range(6000):\n"
+        "        pathlib.Path(tempfile.gettempdir(), str(n)).touch(); time.sleep(0.01)\n"
         "def job(self, job_id, lease):\n"
         "    with tempfile.TemporaryDirectory():\n"
-        "        print('started', flush=True); time.sleep(60)\n"
+        f"        print('started', flush=True); {work}\n"
         "worker.Worker._run_job = job\n"
-        "sys.exit(worker.main())\n"
+        f"sys.exit(worker.main(once={once}))\n"
     )
     environment = {**__import__("os").environ, "VITRUVIO_SERVER_REDIS_URL": url, "TMPDIR": str(scratch)}
     client = worker.redis.from_url(url, decode_responses=True)
@@ -2186,7 +2198,7 @@ def test_a_terminated_worker_cleans_up_and_leaves_its_job_to_another(tmp_path: P
         assert process.stdout.readline() == "started\n"
         assert list(scratch.iterdir())
         process.send_signal(signal.SIGTERM)
-        assert process.wait(timeout=10) == 0
+        assert process.wait(timeout=8) == code
     finally:
         process.kill()
         process.wait()
@@ -2198,6 +2210,60 @@ def test_a_terminated_worker_cleans_up_and_leaves_its_job_to_another(tmp_path: P
     client.close()
     server.shutdown()
     server.server_close()
+
+
+def test_a_worker_starts_and_waits_while_redis_is_full(monkeypatch: pytest.MonkeyPatch) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    client = fakeredis.FakeRedis(decode_responses=True)
+    worker.Worker(client)
+    client.xadd(ingest.STREAM, {"job_id": "a"})
+
+    def full(*_args: Any, **_options: Any) -> Any:
+        raise OutOfMemoryError("command not allowed when used memory > 'maxmemory'")
+
+    def waited(seconds: float) -> None:
+        assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(client, "xgroup_create", full)
+    monkeypatch.setattr(worker.Lease, "acquire", full)
+    monkeypatch.setattr(worker.time, "sleep", waited)
+    with pytest.raises(KeyboardInterrupt):
+        worker.Worker(client).run_forever()
+
+
+@pytest.mark.parametrize(("used", "accepted"), [(700, True), (760, False)])
+async def test_the_queue_leaves_the_workers_memory_to_finish(
+    used: int, accepted: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    request = _document_request("example/brain")
+    mib = 1024 * 1024
+
+    async def info(_section: str) -> dict[str, int]:
+        return {"used_memory": used * mib, "maxmemory": 1000 * mib}
+
+    monkeypatch.setattr(client, "info", info)
+    submit = ingest._enqueue(client, request, request.model_dump_json(), "key")
+    if accepted:
+        await submit
+    else:
+        with pytest.raises(OutOfMemoryError):
+            await submit
+    assert await client.exists(ingest.STREAM) == accepted
+    await client.aclose()
+
+
+def test_a_single_job_worker_retires_dead_consumers_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    consumer = worker.Worker(client)
+    client.xgroup_createconsumer(ingest.STREAM, worker.GROUP, "dead")
+    monkeypatch.setattr(worker, "DEAD_CONSUMER_MS", -1)
+    assert consumer.run_once() == worker.EXIT_IDLE
+    assert client.xinfo_consumers(ingest.STREAM, worker.GROUP) == []
 
 
 @pytest.mark.asyncio
