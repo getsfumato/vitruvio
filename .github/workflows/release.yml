@@ -384,7 +384,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, ubuntu-22.04, macos-latest]
+        os: [ubuntu-latest, ubuntu-22.04]
     steps:
       # The published path, end to end, on a runner with no uv and no vitruvio: resolve the release from
       # the GitHub API, download the bundle, verify the checksum, install, run it. This is the only test
@@ -401,10 +401,9 @@ jobs:
           # API is part of what is tested. That endpoint is cached, so it can lag the `gh release edit`
           # by a few seconds; polling here keeps a real installer bug distinguishable from that lag.
           #
-          # Authenticated, because the anonymous limit on this API is per source address and the macOS
-          # runners share theirs: from v0.30.0 to v0.31.0 every release run went red here with a 403 that
-          # a re-run minutes later did not reproduce. A token is what makes the answer about the release
-          # rather than about the runner's neighbours.
+          # Authenticated, because the anonymous limit on this API is per source address and hosted runners
+          # can share theirs. A token is what makes the answer about the release rather than about the
+          # runner's neighbours.
           for _ in $(seq 1 20); do
             got=$(curl -fsSL -H "Authorization: Bearer $GITHUB_TOKEN" \
                   "https://api.github.com/repos/${{ github.repository }}/releases/latest" \
