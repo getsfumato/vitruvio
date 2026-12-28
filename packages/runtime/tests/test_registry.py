@@ -1058,13 +1058,21 @@ def test_a_slow_uplink_can_take_longer_than_any_timeout(delegated: bool, monkeyp
     import socket
     import threading
     import time
+    from functools import partialmethod
+
+    from requests.adapters import HTTPAdapter
 
     from vitruvio.kernel import Secret
     from vitruvio.runtime import registry as module
 
-    monkeypatch.setattr(module, "CONNECT_TIMEOUT", 0.3)
-    monkeypatch.setattr(module, "WRITE_TIMEOUT", 0.3)
-    monkeypatch.setenv("VITRUVIO_REGISTRY_TIMEOUT", "0.3")
+    monkeypatch.setattr(module, "CONNECT_TIMEOUT", 0.5)
+    monkeypatch.setattr(module, "WRITE_TIMEOUT", 0.5)
+    monkeypatch.setenv("VITRUVIO_REGISTRY_TIMEOUT", "0.5")
+    # Linux would otherwise take the whole upload into the kernel, leaving nothing slow for the client to see.
+    pool = partialmethod(
+        HTTPAdapter.init_poolmanager, socket_options=[(socket.SOL_SOCKET, socket.SO_SNDBUF, 64 * 1024)]
+    )
+    monkeypatch.setattr(HTTPAdapter, "init_poolmanager", pool)
     size = 4 * 1024 * 1024
     received: list[int] = []
 
@@ -1076,7 +1084,7 @@ def test_a_slow_uplink_can_take_longer_than_any_timeout(delegated: bool, monkeyp
                 head += connection.recv(1024)
             total = len(head.split(b"\r\n\r\n", 1)[1])
             while total < size:
-                total += len(connection.recv(256 * 1024))
+                total += len(connection.recv(min(128 * 1024, size - total), socket.MSG_WAITALL))
                 time.sleep(0.05)
             received.append(total)
             connection.sendall(b"HTTP/1.1 201 Created\r\nContent-Length: 0\r\n\r\n")
@@ -1097,7 +1105,7 @@ def test_a_slow_uplink_can_take_longer_than_any_timeout(delegated: bool, monkeyp
         response = client.registry.do_request(f"http://{reference}", "PUT", data=b"x" * size)
     assert response.status_code == 201
     assert received == [size]
-    assert time.monotonic() - started > 0.6, "otherwise this proved nothing"
+    assert time.monotonic() - started > 1, "otherwise this proved nothing"
 
 
 def test_a_registry_that_goes_silent_during_a_push_is_a_retryable_failure(
