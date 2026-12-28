@@ -94,6 +94,8 @@ async def submit(
         absent["brain"] = {"expected_manifest_digest"}
     if request.output is None:
         absent["output"] = True
+    if request.publish == "signed":
+        absent["publish"] = True
     payload = request.model_dump_json(exclude=absent)
     ceiling = int(os.environ.get("VITRUVIO_SERVER_MAX_JOB_BYTES", str(8 * 1024 * 1024)))
     if len(payload.encode("utf-8")) > ceiling:

@@ -87,7 +87,8 @@ async def process_job(
         remote = await asyncio.to_thread(resolve_remote, request.brain)
         installed = await asyncio.to_thread(install, service, request.brain, remote.digest)
         governed = bool(installed.authenticity.get("trust_root"))
-        if governed and not request.sign_with:
+        draft = request.publish == "draft"
+        if governed and not draft and not request.sign_with:
             raise ConfigError("a governed brain requires sign_with fingerprints before ingestion")
         if not governed and request.sign_with:
             raise ConfigError("sign_with was supplied for an ungoverned brain")
@@ -123,8 +124,9 @@ async def process_job(
             result["status"] = "partial" if failed else "completed"
             return result
 
-        authenticity = service.auth_status()
-        if authenticity.get("trust_root"):
+        if draft:
+            result["authenticity"] = service.auth_status()["state"]
+        elif service.auth_status().get("trust_root"):
             _sign_governed(service, request.sign_with, result)
 
         output_tag = f"ingest-{job_id}"

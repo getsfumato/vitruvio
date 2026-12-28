@@ -206,7 +206,7 @@ class Worker:
         prepared manifest, the artifact must verify, and a governed head must be authorized: ``push`` uploads the
         manifest before the signature referrers, so a worker that died in between left a head a consumer sees as
         unsigned. That case is completed here, with the keys the request named, and then verified from the registry
-        again before it is reported as published.
+        again before it is reported as published. A draft is complete without signatures, so it is only verified.
         """
         result: dict[str, Any] = json.loads(values["prepared"])
         output = result["output"]
@@ -223,7 +223,8 @@ class Worker:
             if remote.digest != expected:
                 raise PublicationMismatchError("the job output tag names a different artifact than this job prepared")
             installed = await asyncio.to_thread(install, probe, target, expected)
-            if installed.governed and installed.authenticity.get("state") != "authorized":
+            completable = installed.governed and request.publish != "draft"
+            if completable and installed.authenticity.get("state") != "authorized":
                 _sign_governed(probe, request.sign_with, result)
                 await asyncio.to_thread(probe.push, target.repository, tag=target.tag, local=local_registry())
                 with tempfile.TemporaryDirectory(prefix="vitruvio-recover-verify-") as check:

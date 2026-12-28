@@ -53,7 +53,8 @@ Keys are 1 to 255 printable characters, last seven days, and are shared by every
 | `output` | `{"repository": …}`, where to publish. Defaults to the source repository; required for a [delegated job](#where-a-delegated-job-publishes) |
 | `config` | the portable configuration. **`config.actor` is required**: every write names an actor |
 | `assisted_by` | required, possibly empty: which of the collaborators declared in `config.assisted_by` helped with this job, by id |
-| `sign_with` | fingerprints the worker signs the result with. Required for a governed brain, refused for an ungoverned one |
+| `sign_with` | fingerprints the worker signs the result with. Required for a governed brain unless it is a [draft](#drafts), refused for an ungoverned one |
+| `publish` | `signed`, the default, or `draft` |
 | `items` | 1 to 100, of two kinds, in any mix |
 
 A **document** item is a file the worker fetches and registers, then hands to a proposer:
@@ -120,6 +121,16 @@ A governed brain's head must be signed to be accepted, so the job names the keys
 signs the result before publishing it, then verifies from the registry before reporting the job done. The worker
 needs an SSH agent holding those keys: mount the socket and set `SSH_AUTH_SOCK`, as
 [run it with Docker](/server/docker#credentials) shows.
+
+## Drafts
+
+`"publish": "draft"` publishes the result unsigned. The server never signs a draft: the job needs no `sign_with`, no
+SSH agent and no key, on a governed brain too, and combining it with `sign_with` is refused with `422`. The result reports
+`"authenticity": "unsigned"` with the output digest. A person then pulls the draft, reviews it and signs it on their own
+machine. Pulling an unsigned head of a governed brain warns and does not fail.
+
+Without the field, or with `"signed"`, a governed brain needs `sign_with` as before. Upgrade every worker before
+sending drafts: an older one rejects the job.
 
 ## One job per container
 
