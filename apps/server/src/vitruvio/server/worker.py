@@ -41,6 +41,10 @@ LEASE_PREFIX = "vitruvio:ingest:lease:"
 LEASE_TTL_MS = 120_000
 """How long a job stays owned without a heartbeat; also how idle a delivery must be before another worker claims it."""
 HEARTBEAT_SECONDS = 10
+EXIT_IDLE = 3
+"""``worker --once`` found nothing to run."""
+EXIT_PENDING = 4
+"""``worker --once`` ran a job that is not finished, so its delivery stays queued for a later worker."""
 TERMINAL = frozenset({"completed", "partial", "failed"})
 logger = logging.getLogger(__name__)
 
@@ -337,14 +341,15 @@ class Worker:
             except redis.RedisError as error:
                 logger.warning("job heartbeat failed: %s", error)
 
-    def _deliver(self, message_id: str, fields: dict[str, str]) -> None:
+    def _deliver(self, message_id: str, fields: dict[str, str]) -> bool:
+        """Run one delivery. True when it was acknowledged, False when it stays pending."""
         job_id = fields["job_id"]
         lease = Lease(self.client, job_id)
         if not lease.acquire():
             # Held by a live attempt. Left pending rather than acknowledged: once that attempt finishes, the next
             # claim finds the job terminal and acknowledges it.
             logger.info("job %s is held by another attempt; its delivery stays pending", job_id)
-            return
+            return False
         done = threading.Event()
         beat = threading.Thread(target=self._heartbeat, args=(message_id, lease, done), daemon=True)
         beat.start()
@@ -352,12 +357,16 @@ class Worker:
             try:
                 terminal = self._run_job(job_id, lease)
             except OwnershipLostError:
-                return
-            if terminal and not lease.guarded(
+                return False
+            if not terminal:
+                return False
+            if not lease.guarded(
                 lambda pipe: pipe.xack(STREAM, GROUP, message_id),
                 lambda pipe: pipe.xdel(STREAM, message_id),
             ):
                 logger.warning("job %s: finished after its lease lapsed; the delivery is left to its owner", job_id)
+                return False
+            return True
         finally:
             done.set()
             beat.join(timeout=2)
@@ -387,13 +396,42 @@ class Worker:
             for message_id, fields in deliveries:
                 self._deliver(message_id, fields)
 
+    def run_once(self) -> int:
+        """
+        Handle at most one delivery, for a deployment that gives each job its own container.
 
-def main() -> None:
+        Returns:
+            int: 0 when a delivery was finished, :data:`EXIT_PENDING` when it was left for a later worker, and
+            :data:`EXIT_IDLE` when there was none.
+        """
+        cursor = "0-0"
+        while True:
+            cursor, deliveries = self._claim_abandoned(cursor)
+            if deliveries or cursor == "0-0":
+                break
+        if not deliveries:
+            batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1))
+            deliveries = batches[0][1] if batches else []
+        finished = [self._deliver(message_id, fields) for message_id, fields in deliveries]
+        if all(finished):
+            # Nothing is pending under this name, and it is never used again. Deleting a consumer that still held a
+            # delivery would discard the delivery with it.
+            self.client.xgroup_delconsumer(STREAM, GROUP, self.name)
+        if not finished:
+            return EXIT_IDLE
+        return 0 if all(finished) else EXIT_PENDING
+
+
+def main(*, once: bool = False) -> int:
     client: redis.Redis = redis.from_url(
         os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
     )
-    Worker(client).run_forever()
+    worker = Worker(client)
+    if once:
+        return worker.run_once()
+    worker.run_forever()
+    return 0
 
 
 if __name__ == "__main__":
-    main()
+    raise SystemExit(main())

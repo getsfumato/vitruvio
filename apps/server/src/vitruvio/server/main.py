@@ -42,7 +42,12 @@ def parser() -> argparse.ArgumentParser:
             default=int(os.environ.get("VITRUVIO_SERVER_PORT", DEFAULT_PORT)),
             help="port to bind (default: $VITRUVIO_SERVER_PORT, else %(default)s)",
         )
-    roles.add_parser("worker", help=ROLES["worker"], description=ROLES["worker"])
+    worker = roles.add_parser("worker", help=ROLES["worker"], description=ROLES["worker"])
+    worker.add_argument(
+        "--once",
+        action="store_true",
+        help="handle at most one job and exit: 0 finished, 3 the queue was empty, 4 the job is left for a later worker",
+    )
     return root
 
 
@@ -51,6 +56,8 @@ def main(argv: Sequence[str] | None = None) -> None:
     if args.role == "worker":
         from vitruvio.server.worker import main as run_worker
 
+        if args.once:
+            raise SystemExit(run_worker(once=True))
         run_worker()
         return
 
