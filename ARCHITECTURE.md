@@ -146,8 +146,8 @@ both directions: the same heuristic picks a term scan on a 100k-block brain wher
 been two orders of magnitude cheaper.
 
 Only a cost model notices. Verified by running the CLI at two scales with the same code: at 3000 blocks `TermScan`
-(13.4 ms) beats `SeqScan` (143 ms); at 4 blocks the reverse. Opposite decisions from measured cardinality is the
-whole claim.
+(13.4 ms) beats `SeqScan` (143 ms). At 4 blocks the scan is the cheaper one, and since the amendment of 2026-12-28 it
+still loses there, because it ranks badly. Cost and expected recall decide together.
 
 The reasoning is [ADR-0005](adr/0005-statistics-and-the-cost-model.md); the reader's view is
 [chapter 6](docs/under-the-hood/the-planner.mdx).

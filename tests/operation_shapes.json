@@ -12273,6 +12273,7 @@
       "plan.indices_consulted.semantic",
       "plan.indices_consulted.semantic[]",
       "plan.operators[].notes[]",
+      "plan.operators[].params.clauses",
       "plan.operators[].params.count",
       "plan.operators[].params.decode",
       "plan.operators[].params.dimensions",
@@ -12724,6 +12725,9 @@
       ],
       "plan.operators[].params": [
         "object"
+      ],
+      "plan.operators[].params.clauses": [
+        "int"
       ],
       "plan.operators[].params.count": [
         "int"

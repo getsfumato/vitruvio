@@ -220,6 +220,11 @@ class Executor:
         index = module.indices.get(kind.value)
         return index if isinstance(index, VitruvioIndex) else None
 
+    def admits_nothing(self) -> bool:
+        """Whether the indices prove that no block of the searched modules passes the filters."""
+        searched = [module for kind, module in self.modules.items() if self.capabilities.usable.get(kind.value)]
+        return bool(searched) and all(self._mask(module) == () for module in searched)
+
     def _mask(self, module: Module) -> tuple[str, ...] | None:
         """
         The pre-filter, as block identities.

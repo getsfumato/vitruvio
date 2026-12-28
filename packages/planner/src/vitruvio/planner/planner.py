@@ -73,6 +73,14 @@ as often as BM25 did.
 """
 
 
+LAST_RESORT_SHARE = 0.2
+"""How much of a miss's cost a scan may take after the indices matched nothing.
+
+Less than the whole, because most empty answers are right: a caller who asks for what is not there would pay for the
+scan every time. By default it covers a brain of about 350 blocks.
+"""
+
+
 PARTS_OF_WORDS = Degradation(
     kind="matched_parts_of_words",
     detail="no index matched the query, so every block was read for parts of its words",
@@ -343,7 +351,8 @@ class CostBasedPlanner:
         frontier = self._pareto({entry[0].signature: (entry[1].total_cost, entry[2]) for entry in costed})
         metrics: Metrics | None = None
         bundle = EvidenceBundle(matches=[], verified_against={}, truncated=False)
-        prelude = 0.0
+        # `consulted` is what the first plan asked, even when a scan answers in its place.
+        prelude, consulted = 0.0, chosen_plan.indices_consulted()
         degradations = list(capabilities.degradations)
         if floor_note is not None:
             degradations.append(floor_note)
@@ -356,9 +365,12 @@ class CostBasedPlanner:
             degradations.extend(extra)
             scan = None if bundle.matches else self._last_resort(costed, chosen_plan, intent)
             if scan is not None:
-                bundle, metrics, prelude, extra = run(scan[0])
-                chosen_plan, chosen_estimates, chosen_recall, chosen_objective, _, _ = scan
-                degradations.extend([*extra, *([PARTS_OF_WORDS] if bundle.matches else [])])
+                found, measured, spent, extra = run(scan[0])
+                prelude += spent
+                if found.matches:
+                    bundle, metrics = found, measured
+                    chosen_plan, chosen_estimates, chosen_recall, chosen_objective, _, _ = scan
+                    degradations.extend([*extra, PARTS_OF_WORDS])
 
         explanation = Explanation(
             query_digest=_digest(query),
@@ -403,7 +415,7 @@ class CostBasedPlanner:
                 for scope in scopes
             ],
             indices_available=capabilities.available,
-            indices_consulted=chosen_plan.indices_consulted(),
+            indices_consulted=consulted,
             calibration=self.calibration.digest(),
             cache="bypass" if self._stale(scopes) else "miss",
             degradations=degradations,
@@ -465,11 +477,13 @@ class CostBasedPlanner:
             out_of_vocabulary=ratio,
             known_predicates=predicates,
         )
-        content = [scope for scope in scopes if scope != MemoryType.PROVENANCE.value]
-        indexed = bool(content) and all(capabilities.has(scope, IndexKind.INVERTED) for scope in content)
-        if "TermScan" in intent.authority and (indexed or self._ranks_by_meaning(query, modules, scopes, capabilities)):
+        content = {scope for scope in scopes if scope != MemoryType.PROVENANCE.value}
+        ranked = {scope for scope in content if capabilities.has(scope, IndexKind.INVERTED)}
+        ranked |= self._ranked_by_meaning(query, modules, scopes, capabilities)
+        if "TermScan" in intent.authority and content and content <= ranked:
             # The scan reads every block, and ranks them by how many words they share. It finds the answer and buries
-            # it, so where an index can rank, a recall of 1.0 would let the scan win on every small brain.
+            # it, so where an index can rank, a recall of 1.0 would let the scan win on every small brain. Every
+            # module needs one: only a scan reaches the blocks of a module without any.
             scan = SCAN_AUTHORITY * intent.authority["TermScan"]
             return replace(intent, authority={**intent.authority, "SeqScan": scan})
         return intent
@@ -502,24 +516,25 @@ class CostBasedPlanner:
         return replace(capabilities, usable=usable)
 
     @staticmethod
-    def _ranks_by_meaning(
+    def _ranked_by_meaning(
         query: Query,
         modules: Mapping[MemoryType, Module],
         scopes: Sequence[str],
         capabilities: Capabilities,
-    ) -> bool:
-        """Whether this query may use an index whose vectors carry meaning. Hashed features do not: they are words."""
+    ) -> set[str]:
+        """The modules where this query may use vectors that carry meaning. Hashed features do not: they are words."""
         from vitruvio.indices import VectorIndex
 
         permitted = admissible_generators(query.hints.mode)
         if permitted is not None and "VectorSearch" not in permitted:
-            return False
-        return any(
-            isinstance(index, VectorIndex) and index.embedder.tag.is_semantic
+            return set()
+        return {
+            memory_type.value
             for memory_type, module in modules.items()
             if memory_type.value in scopes and capabilities.has(memory_type.value, IndexKind.VECTOR)
             for index in module.indices.values()
-        )
+            if isinstance(index, VectorIndex) and index.embedder.tag.is_semantic
+        }
 
     def _execute(
         self,
@@ -539,21 +554,22 @@ class CostBasedPlanner:
         )
         found = executor.run(plan)
         self._last.spans = executor.spans
+        self._last.excluded = not found[0].matches and executor.admits_nothing()
         return found
 
     def _last_resort(self, costed: Sequence[Any], chosen: Plan, intent: Intent) -> Any | None:
         """
         The scan to run when the indices matched nothing, or ``None`` where it is not worth its cost.
 
-        The indices match whole words, and the scan matches parts of them. While reading everything costs less than a
-        miss is worth, an empty answer has to mean that nothing is there.
+        The indices match whole words, and the scan matches parts of them. On a small brain an empty answer has to
+        mean that nothing is there. Where an index already showed that the filters admit no block, it does.
         """
-        if "TermScan" not in intent.authority:
+        if "TermScan" not in intent.authority or self._last.excluded:
             return None
         for entry in costed:
             plan, estimates = entry[0], entry[1]
             if {plan[node].op for node in plan.generators()} == {Op.SEQ_SCAN}:
-                worthwhile = estimates.total_cost <= self._objective.miss_cost
+                worthwhile = estimates.total_cost <= LAST_RESORT_SHARE * self._objective.miss_cost
                 return entry if worthwhile and plan.signature != chosen.signature else None
         return None
 
@@ -681,8 +697,8 @@ class CostBasedPlanner:
         never be consulted at all.
 
         The rule is about not trusting one index when another could corroborate. Where there is only one, the honest
-        choice is between using it and scanning exhaustively, and that choice belongs to the cost model: the scan wins
-        on a small module, where reading every block is cheaper than a probe, and loses at scale.
+        choice is between using it and scanning exhaustively, and that choice belongs to the objective, which weighs
+        what each costs against how well it ranks.
 
         One that the query's mode rules out cannot corroborate either. Counted, the vectors made every plan of a lexical
         query that used the inverted index invalid, and left the scan.

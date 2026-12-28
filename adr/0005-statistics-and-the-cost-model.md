@@ -89,12 +89,12 @@ by the share of query words, so it won every small brain and buried the answer. 
 written by people, it put the right one first for 22% to 62% of them, and BM25 alone did for 65% to 93%. It also hid the
 vectors: for questions in another language, 23% against 80%.
 
-- Where every module searched has a lexical index, or an index that ranks by meaning is usable, `SeqScan` carries 0.6 of
+- Where every module searched has an index that can rank, lexical or by meaning, `SeqScan` carries 0.6 of
   `TermScan`'s authority, the measured ratio of their recall at ten.
 - Hashed vectors are not a second opinion on words. They are left out where a lexical index exists, except in semantic
   mode. The two-generator rule then sees one generator and does not apply.
 - The scan still matches parts of words, which no index does. When the chosen plan matches nothing and the scan costs
-  less than a miss, it runs, and the plan says so.
+  less than a fifth of a miss, it runs, unless an index showed that the filters admit no block. The plan says so.
 
 ### Enumeration is exhaustive, not Cascades
 

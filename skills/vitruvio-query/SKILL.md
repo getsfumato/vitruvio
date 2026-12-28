@@ -119,11 +119,12 @@ A search bundle is ranked and cut at `--limit`, so it cannot support a complete 
 the brain, registered CSV/TSV/Parquet data, and queries across project brains. That skill explains the result
 contract and how to report approximate vector-scored queries honestly.
 
-## A small brain legitimately scans
+## When a plan shows `SeqScan`
 
-Below roughly 500 blocks, an exhaustive scan usually beats any index — embedding a query costs about 4.5 ms, which
-at 200 blocks is more than reading all of them. `explain` showing `SeqScan` on a small brain is the cost model
-being right, not the planner giving up.
+A brain with its indices is ranked by them, whatever its size. `explain` showing `SeqScan` means that a module being
+searched has no index that can rank, so check `vitruvio index list`. A search can also fall back to a scan when the
+indices matched nothing on a small brain: `plan.degradations` then carries `matched_parts_of_words`, and the match
+shares only a part of a word with the query.
 
 ## Several brains at once
 

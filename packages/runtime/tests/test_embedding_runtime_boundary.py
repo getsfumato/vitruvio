@@ -348,3 +348,53 @@ def test_part_of_a_word_is_still_found_when_no_index_matches(service: BrainServi
     assert "matched_parts_of_words" in {item["kind"] for item in found["plan"]["degradations"]}
     assert "matched_parts_of_words" not in {item["kind"] for item in service.search("wavelets")["plan"]["degradations"]}
     assert service.search("zzzz")["matches"] == []
+
+
+def test_a_module_without_an_index_is_still_searched(config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Vectors in one module say nothing about another one that has none."""
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    ranking = {IndexKind.INVERTED, IndexKind.VECTOR}
+    kept = [
+        spec
+        for spec in configured.project.indices
+        if spec.memory_type is MemoryType.SEMANTIC or spec.kind not in ranking
+    ]
+    service = BrainService(
+        configured.model_copy(update={"project": configured.project.model_copy(update={"index": kept})})
+    )
+    service.init()
+    source = _register(service, "Tides")
+    payload = {"kind": "concept", "label": "Fourier", "statement": "Periodic decomposition."}
+    candidate = {"memory_type": "semantic", "payload": payload, "evidence": [source], "locator": "lines:1-3"}
+    service.commit_candidates({"candidates": [candidate]}, service.define_task(source, allowed=["semantic"]))
+
+    found = service.search("tides detail")
+
+    assert source in {match["block_id"] for match in found["matches"]}
+
+
+def test_a_fallback_that_finds_nothing_keeps_the_plan_that_ran(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vitruvio.planner.execute import Executor
+
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    _register(service, "Fourier")
+    absent = "sha256:" + "0" * 64
+    plan = service.search("Fourier", mode="semantic", evidence=[absent])["plan"]
+    assert plan["used_embeddings"], "the vectors were asked, and matched nothing"
+    assert "embedding_fallback" not in {item["kind"] for item in plan["degradations"]}
+
+    ran: list[object] = []
+    run = Executor.run
+
+    def counted(self: Executor, plan: object) -> object:
+        ran.append(plan)
+        return run(self, plan)  # type: ignore[arg-type]
+
+    monkeypatch.setattr(Executor, "run", counted)
+    assert service.search("Fourier", subject="unknown")["matches"] == []
+    assert len(ran) == 1, "an index already showed that the filter admits nothing"
