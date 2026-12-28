@@ -17,9 +17,9 @@ single-authority rule is costing latency for nothing, and that is worth knowing 
 **Latency is reported as percentiles, never as a mean.** A mean hides the case that matters: a planner that answers in
 4 ms most of the time and 400 ms when the cache misses has a fine mean and an unusable p99.
 
-## What this does not measure yet
+## What the generated corpus does not measure
 
-The corpus builds its queries by sampling terms out of the blocks they answer, so **every query is answerable
+The generated corpus builds its queries by sampling terms out of the blocks they answer, so **every query is answerable
 lexically** -- the words are literally in the text. Measured at 800 blocks, all four configurations return identical
 recall (0.14 / 0.63 / 0.92), and swapping the hashing embedder for a real one through Ollama changes nothing. That is
 not a finding about the embedder; it is a property of the queries.
@@ -28,9 +28,8 @@ So what these numbers currently establish is the latency comparison and recall *
 gate, and a real one: the planner matched the scan's recall at a third of its p95. What they cannot establish is
 whether a semantic index retrieves better than a lexical one, because no query in the set requires it.
 
-Making them able to needs **paraphrase judgements**: queries whose terms do not appear in the blocks that answer them.
-That is a change to the generator rather than to this module, and until it lands, a row-by-row recall comparison
-between two embedders means nothing.
+That takes questions written by people, which is what :mod:`vitruvio.bench.datasets` brings in. Compare embedders,
+languages or fusion weights over a judged dataset, never over the generated corpus.
 """
 
 from __future__ import annotations
@@ -107,6 +106,8 @@ class Measurement:
     failures: list[str] = field(default_factory=list)
 
     mrr: float = 0.0
+    subjects: dict[str, dict[str, float]] = field(default_factory=dict)
+    """The same quality figures for each subject. For a judged dataset, a subject is a pair of languages."""
 
     def percentile(self, fraction: float) -> float:
         """
@@ -132,6 +133,10 @@ class Measurement:
             "ndcg@10": round(self.ndcg, 4),
             "mrr": round(self.mrr, 4),
             "queries": len(self.latencies_ms),
+            "subjects": [
+                {"subject": name} | {metric: round(value, 4) for metric, value in scores.items()}
+                for name, scores in sorted(self.subjects.items())
+            ],
             "p50_ms": round(self.percentile(0.50), 2),
             "p95_ms": round(self.percentile(0.95), 2),
             "p99_ms": round(self.percentile(0.99), 2),
@@ -163,9 +168,7 @@ def measure(
         Measurement: Recall, nDCG and latencies.
     """
     measurement = Measurement(configuration=configuration)
-    totals: dict[int, list[float]] = {cutoff: [] for cutoff in CUTOFFS}
-    gains: list[float] = []
-    reciprocal_ranks: list[float] = []
+    scored: list[tuple[str, dict[str, float]]] = []
 
     for judgement in corpus.judgements:
         started = time.perf_counter()
@@ -179,17 +182,29 @@ def measure(
             continue
         measurement.latencies_ms.append((time.perf_counter() - started) * 1000)
 
-        for cutoff in CUTOFFS:
-            totals[cutoff].append(corpus.recall_at(found, judgement, k=cutoff))
-        reciprocal_ranks.append(
-            next((1.0 / rank for rank, item in enumerate(found, 1) if item in judgement.relevant), 0.0)
+        scored.append(
+            (
+                judgement.subject,
+                {
+                    **{f"recall@{cutoff}": corpus.recall_at(found, judgement, k=cutoff) for cutoff in CUTOFFS},
+                    "mrr": next((1.0 / rank for rank, item in enumerate(found, 1) if item in judgement.relevant), 0.0),
+                    "ndcg@10": ndcg(found, judgement, k=limit),
+                },
+            )
         )
-        gains.append(ndcg(found, judgement, k=limit))
 
-    measurement.recall = {cutoff: statistics.fmean(values) if values else 0.0 for cutoff, values in totals.items()}
-    measurement.mrr = statistics.fmean(reciprocal_ranks) if reciprocal_ranks else 0.0
-    measurement.ndcg = statistics.fmean(gains) if gains else 0.0
+    overall = _mean([scores for _, scores in scored])
+    measurement.recall = {cutoff: overall.get(f"recall@{cutoff}", 0.0) for cutoff in CUTOFFS}
+    measurement.mrr = overall.get("mrr", 0.0)
+    measurement.ndcg = overall.get("ndcg@10", 0.0)
+    measurement.subjects = {
+        subject: _mean([scores for name, scores in scored if name == subject]) for subject, _ in scored
+    }
     return measurement
+
+
+def _mean(scores: Sequence[dict[str, float]]) -> dict[str, float]:
+    return {metric: statistics.fmean(item[metric] for item in scores) for metric in (scores[0] if scores else ())}
 
 
 def compare(measurements: Sequence[Measurement]) -> dict[str, Any]:

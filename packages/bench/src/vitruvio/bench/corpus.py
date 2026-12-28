@@ -17,6 +17,7 @@ from __future__ import annotations
 import random
 from dataclasses import dataclass, field
 from pathlib import Path
+from typing import TYPE_CHECKING
 
 from boltzmann.blocks.memory_type import MemoryType
 from boltzmann.blocks.provenance import Actor, ActorKind
@@ -24,6 +25,9 @@ from boltzmann.brain import Brain
 from boltzmann.ingest.proposer import Candidate, CandidateSet
 from boltzmann.ingest.register import RegistrationRequest
 from boltzmann.retention.policy import PERMISSIVE_POLICY
+
+if TYPE_CHECKING:
+    from vitruvio.bench.datasets import Dataset
 
 SUBJECTS = ("senales", "control", "algebra", "termodinamica", "optica", "redes")
 """Subjects, so a facet filter has something with real selectivity to cut on."""
@@ -211,6 +215,59 @@ def generate(
         # where a two-term query often matches no label at all, that was most of them.
 
     return Corpus(brain=brain, judgements=judgements, blocks=written)
+
+
+def from_dataset(path: Path, dataset: Dataset) -> Corpus:
+    """
+    Build a brain out of a judged dataset, one semantic block per passage.
+
+    Args:
+        path (Path): Where to create the brain.
+        dataset (Dataset): The passages and the questions about them.
+
+    Returns:
+        Corpus: The brain, and a judgement per question. Its ``subject`` is the pair of languages, as ``en->es``.
+    """
+    from boltzmann.brain import Brain
+
+    actor = Actor(id="vitruvio/bench", kind=ActorKind.SERVICE, name="corpus generator")
+    brain = Brain.open(path, actor, policy=PERMISSIVE_POLICY)
+    source = brain.register(
+        f"{dataset.name} sha256:{dataset.digest}\n".encode(),
+        RegistrationRequest(media_type="text/plain", actor=actor, origin="vitruvio.bench"),
+    )
+    task = brain.define_task(source.block_id, allowed=[MemoryType.SEMANTIC])
+    candidates = [
+        Candidate(
+            memory_type=MemoryType.SEMANTIC,
+            evidence=[source.block_id],
+            locator=f"passage:{index}",
+            # Numbered, because two facts under one label contradict each other, and the later one is not written.
+            payload={"kind": "fact", "label": f"{passage.title} {index}".strip(), "statement": passage.text},
+        )
+        for index, passage in enumerate(dataset.passages)
+    ]
+    for start in range(0, len(candidates), 500):
+        brain.commit(
+            brain.validate(CandidateSet(task_id=task.task_id, candidates=candidates[start : start + 500]), task)
+        )
+
+    module = brain.module(MemoryType.SEMANTIC)
+    # Recognised by their text, which is what a block is addressed by. Two passages with one text share one block.
+    written = {getattr(module.get(identity), "statement", None): str(identity) for identity in module.block_ids}
+    blocks = {passage.id: written[passage.text] for passage in dataset.passages if passage.text in written}
+    if missing := [passage.id for passage in dataset.passages if passage.id not in blocks]:
+        raise ValueError(f"{len(missing)} passages could not be written, the first being {missing[0]!r}")
+    languages = {passage.id: passage.language for passage in dataset.passages}
+    judgements = [
+        Judgement.graded(
+            question.text,
+            f"{question.language}->{'+'.join(sorted({languages[passage] for passage in question.grades}))}",
+            {blocks[passage]: grade for passage, grade in question.grades.items()},
+        )
+        for question in dataset.questions
+    ]
+    return Corpus(brain=brain, judgements=judgements, blocks=len(module.block_ids))
 
 
 def _parse(identity: str):

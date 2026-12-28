@@ -610,11 +610,13 @@ class GeneratedFacade:
         """The BenchmarkOps operations."""
         return BenchmarkOps(self.session)
 
-    def bench(self, *, tier: int = 1000, seed: int = 1234, queries: int = 24, limit: int = 10) -> dict[str, Any]:
+    def bench(
+        self, *, tier: int = 1000, seed: int = 1234, queries: int = 24, limit: int = 10, dataset: Path | None = None
+    ) -> dict[str, Any]:
         """Generate a corpus with known answers, and measure four retrieval strategies over it.
 
         See :meth:`vitruvio.runtime.ops.benchmarking.BenchmarkOps.bench`."""
-        return self.benchmark_ops.bench(tier=tier, seed=seed, queries=queries, limit=limit)
+        return self.benchmark_ops.bench(tier=tier, seed=seed, queries=queries, limit=limit, dataset=dataset)
 
     @cached_property
     def embedder_ops(self) -> EmbedderOps:
