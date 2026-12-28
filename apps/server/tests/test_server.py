@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import socket
 import threading
 import time
 from collections.abc import Iterator
@@ -1587,6 +1588,51 @@ async def test_only_listed_document_hosts_are_contacted_once_a_list_exists(monke
 
 
 @pytest.mark.asyncio
+async def test_an_internationalised_host_keeps_one_spelling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resolver's own encoding turns this name into fass.example.org, which is somebody else."""
+    from vitruvio.server.documents import read_document
+
+    lookups = _resolver(monkeypatch, ["93.184.215.14"])
+    _sent(monkeypatch)
+    for listed in ("faß.example.org", "xn--fa-hia.example.org"):
+        monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS", listed)
+        assert await read_document("https://faß.example.org/a", 100) == b"body"
+        assert await read_document("https://xn--fa-hia.example.org/a", 100) == b"body"
+    assert set(lookups) == {"xn--fa-hia.example.org"}
+
+
+@pytest.mark.asyncio
+async def test_a_missing_name_and_an_internal_one_answer_alike(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.server.documents import read_document
+
+    async def missing(*_args: Any, **_kwargs: Any) -> list[Any]:
+        raise socket.gaierror("no such name")
+
+    async def refusal() -> tuple[str, str]:
+        with pytest.raises(VitruvioError) as refused:
+            await read_document("https://billing.internal.example/a", 100)
+        return str(refused.value.code), str(refused.value)
+
+    _resolver(monkeypatch, ["10.0.0.7"])
+    internal = await refusal()
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", missing)
+    assert await refusal() == internal
+
+
+@pytest.mark.asyncio
+async def test_a_download_still_trusts_the_certificates_of_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from vitruvio.server.documents import read_document
+
+    _resolver(monkeypatch, ["93.184.215.14"])
+    _sent(monkeypatch)
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "absent.pem"))
+    with pytest.raises(FileNotFoundError):
+        await read_document("https://files.example.org/a", 100)
+
+
+@pytest.mark.asyncio
 async def test_a_download_that_never_ends_is_cut_off(monkeypatch: pytest.MonkeyPatch) -> None:
     from vitruvio.server import documents
 
@@ -1647,6 +1693,22 @@ def test_once_runs_one_job_and_says_when_there_was_none(
         "completed",
         "queued",
     ]
+    # A worker that died between finishing a job and acknowledging it leaves a delivery with nothing to do.
+    client.hset(f"{ingest.JOB_PREFIX}settled", mapping={"status": "completed"})
+    client.xadd(ingest.STREAM, {"job_id": "settled"})
+    client.xadd(ingest.STREAM, {"job_id": "expired"})
+    third: dict[Any, Any] = {"status": "queued", "request": _document_request(reference).model_dump_json()}
+    client.hset(f"{ingest.JOB_PREFIX}third", mapping=third)
+    client.xadd(ingest.STREAM, {"job_id": "third"})
+    assert once() == 0
+    assert client.hget(f"{ingest.JOB_PREFIX}second", "status") == "completed"
+    assert once() == 0
+    assert client.hget(f"{ingest.JOB_PREFIX}third", "status") == "completed", "the settled ones did not count"
+    client.xadd(ingest.STREAM, {"job_id": "settled"})
+    assert once() == worker.EXIT_IDLE
+
+    client.hset(f"{ingest.JOB_PREFIX}fourth", mapping=third)
+    client.xadd(ingest.STREAM, {"job_id": "fourth"})
     monkeypatch.setattr(worker.Worker, "_run_job", lambda *_: False)
     assert once() == worker.EXIT_PENDING
     assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1, "its delivery survives the process"

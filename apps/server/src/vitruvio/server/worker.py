@@ -404,22 +404,38 @@ class Worker:
             int: 0 when a delivery was finished, :data:`EXIT_PENDING` when it was left for a later worker, and
             :data:`EXIT_IDLE` when there was none.
         """
+        while delivery := self._next_delivery():
+            message_id, fields = delivery
+            status = self.client.hget(f"{JOB_PREFIX}{fields['job_id']}", "status")
+            if not self._deliver(message_id, fields):
+                return EXIT_PENDING
+            if status is not None and status not in TERMINAL:
+                self._leave()
+                return 0
+            # Only the acknowledgement was missing: an earlier worker had finished this job, or its record expired.
+            # The caller asked for a job, so take the next one.
+        self._leave()
+        return EXIT_IDLE
+
+    def _next_delivery(self) -> tuple[str, dict[str, str]] | None:
+        """One delivery, abandoned ones first, or ``None`` when the queue is empty."""
         cursor = "0-0"
         while True:
             cursor, deliveries = self._claim_abandoned(cursor)
-            if deliveries or cursor == "0-0":
+            if deliveries:
+                return deliveries[0]
+            if cursor == "0-0":
                 break
-        if not deliveries:
-            batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1))
-            deliveries = batches[0][1] if batches else []
-        finished = [self._deliver(message_id, fields) for message_id, fields in deliveries]
-        if all(finished):
-            # Nothing is pending under this name, and it is never used again. Deleting a consumer that still held a
-            # delivery would discard the delivery with it.
-            self.client.xgroup_delconsumer(STREAM, GROUP, self.name)
-        if not finished:
-            return EXIT_IDLE
-        return 0 if all(finished) else EXIT_PENDING
+        batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1))
+        return batches[0][1][0] if batches else None
+
+    def _leave(self) -> None:
+        """
+        Remove this process from the group, under a name nobody uses again.
+
+        Only while nothing is pending under it: deleting a consumer discards its deliveries.
+        """
+        self.client.xgroup_delconsumer(STREAM, GROUP, self.name)
 
 
 def main(*, once: bool = False) -> int:

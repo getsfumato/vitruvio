@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import ipaddress
+import logging
 import os
 import socket
 from urllib.parse import urlsplit
@@ -16,6 +17,11 @@ DEFAULT_MAX_BYTES = 50 * 1024 * 1024
 
 DOWNLOAD_SECONDS = 600
 """Total time for one HTTPS document. The host is the tenant's choice, and one that drips bytes is never silent."""
+
+CONNECT_SECONDS = 5
+"""Time for each address of a host to accept a connection."""
+
+logger = logging.getLogger(__name__)
 
 ENV_ALLOWED_HOSTS = "VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS"
 """Comma-separated hosts a document may come from. Unset, any host with a public address."""
@@ -42,6 +48,15 @@ def _is_public(address: str) -> bool:
     return ip.is_global and not ip.is_multicast
 
 
+def _wire_name(host: str) -> str:
+    """A host the way DNS and TLS spell it, so an internationalised name has one form."""
+    try:
+        name = httpx.URL(scheme="https", host=host.strip()).raw_host.decode("ascii")
+    except httpx.InvalidURL:
+        name = host.strip()
+    return name.lower().rstrip(".")
+
+
 async def _public_addresses(host: str, port: int) -> list[str]:
     """
     Resolve a host once, and refuse it unless every address it names is public.
@@ -49,15 +64,18 @@ async def _public_addresses(host: str, port: int) -> list[str]:
     The caller connects to what this returns rather than to the name. Resolving again at connect time would let the
     name answer differently the second time, which is the whole of a DNS rebinding attack.
     """
-    allowed = {name.strip().lower().rstrip(".") for name in os.environ.get(ENV_ALLOWED_HOSTS, "").split(",")} - {""}
-    if allowed and host.lower().rstrip(".") not in allowed:
+    allowed = {_wire_name(name) for name in os.environ.get(ENV_ALLOWED_HOSTS, "").split(",") if name.strip()}
+    if allowed and _wire_name(host) not in allowed:
         raise EvidenceRefusedError("document host is not approved for this deployment")
     try:
         found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as error:
-        raise SourceError("document host could not be resolved") from error
+        logger.info("a document host could not be resolved: %s", error)
+        found = []
     addresses = list(dict.fromkeys(str(entry[4][0]) for entry in found))
     if not addresses or not all(_is_public(address) for address in addresses):
+        # One answer for a name that does not exist and for one that is internal. Telling them apart would let a
+        # tenant list the names of the internal network.
         raise EvidenceRefusedError("document host does not resolve to a public address")
     return addresses
 
@@ -67,9 +85,16 @@ async def _read_https(uri: str, max_bytes: int) -> bytes:
         url = httpx.URL(uri)
     except httpx.InvalidURL as error:
         raise UsageError("document uri is not a valid URL") from error
-    addresses = await _public_addresses(url.host, url.port or 443)
-    # No environment proxies: a proxy would resolve the name again, past the check above.
-    async with httpx.AsyncClient(timeout=60, follow_redirects=False, trust_env=False) as client:
+    addresses = await _public_addresses(url.raw_host.decode("ascii"), url.port or 443)
+    # No environment proxies: a proxy would resolve the name again, past the check above. The context still reads
+    # SSL_CERT_FILE and SSL_CERT_DIR, which `trust_env` would drop along with them.
+    async with httpx.AsyncClient(
+        # Connecting is bounded apart, because a network that drops IPv6 silently spends it before trying IPv4.
+        timeout=httpx.Timeout(60, connect=CONNECT_SECONDS),
+        follow_redirects=False,
+        trust_env=False,
+        verify=httpx.create_ssl_context(),
+    ) as client:
         for remaining, address in zip(range(len(addresses) - 1, -1, -1), addresses, strict=True):
             request = client.build_request(
                 "GET",
