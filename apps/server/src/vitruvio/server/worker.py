@@ -296,8 +296,9 @@ class Worker:
         Finalize a failed attempt -- unless its push may have landed, in which case the registry decides.
 
         Returns False, leaving the job ``running`` with its request and prepared record intact, when the registry
-        cannot answer: the delivery stays pending and the check runs again on the next claim. The same happens when the
-        token this attempt ``used`` ran out and a repeated submission has left a fresh one.
+        cannot answer: the delivery stays pending and the check runs again on the next claim. A job whose token ran out
+        fails at once, even if a repeated submission left a fresh one: waiting for the next claim would spend that one
+        too, and submitting again starts the job right away.
         """
         latest = cast(dict[str, str], self.client.hgetall(key))
 
@@ -308,8 +309,8 @@ class Worker:
                 return self._stop(key, lease, "RETRIES_EXHAUSTED")
             return False
 
-        if _expired(latest.get("registry_bearer", "")) or _expired(used or ""):
-            return retry()
+        if _expired(used or ""):
+            return self._stop(key, lease, "CREDENTIAL_EXPIRED")
         if "prepared" in latest:
             try:
                 recovered = asyncio.run(self._recover(latest, request))

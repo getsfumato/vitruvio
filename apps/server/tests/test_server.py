@@ -1918,10 +1918,12 @@ def test_a_job_whose_delegation_expired_runs_again_once_resubmitted(monkeypatch:
     assert client.xlen(ingest.STREAM) == 0
 
 
-def test_an_attempt_whose_token_ran_out_leaves_the_job_to_the_renewed_one(monkeypatch: pytest.MonkeyPatch) -> None:
+def test_an_attempt_whose_token_ran_out_ends_as_one_that_can_be_submitted_again(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
     client = fakeredis.FakeRedis(decode_responses=True)
     key, message, fields = _queue(client, _document_request("example.org/team/brain"), "renewed")
-    client.hset(key, "registry_bearer", "short")
+    client.hset(key, mapping={"registry_bearer": "short", "attempts": worker.Worker(client).max_attempts - 1})
     # The token is good when the attempt starts and spent when the registry refuses it.
     spent: list[str] = []
     monkeypatch.setattr("vitruvio.server.worker._expired", lambda raw: raw in spent)
@@ -1934,5 +1936,5 @@ def test_an_attempt_whose_token_ran_out_leaves_the_job_to_the_renewed_one(monkey
     monkeypatch.setattr(worker, "process_job", refused)
     monkeypatch.setattr("vitruvio.server.auth.bind_repository", lambda *_: None)
 
-    assert worker.Worker(client)._deliver(message, fields) is False
-    assert client.hget(key, "status") == "running"
+    assert worker.Worker(client)._deliver(message, fields)
+    assert json.loads(client.hget(key, "error") or "")["code"] == "CREDENTIAL_EXPIRED"
