@@ -390,34 +390,37 @@ class InvertedIndex(VitruvioIndex):
 
         return {language: (used(words), used(OWN_WORDS[language])) for language, words in TELLING_WORDS.items()}
 
-    def identified(self, text: str) -> set[str]:
+    def identified(self, text: str, hidden: Iterable[str] = ()) -> set[str]:
         """
         The blocks that a query names rather than merely shares a word with.
 
         A name, a title or a code is the same in every language, and only words find it. A code counts wherever it is.
-        A name shows in how few blocks hold it: one for a single word, :data:`FEW_BLOCKS` for two in a row.
+        A name shows in how few blocks hold it: one for a single word, :data:`FEW_BLOCKS` for two in a row. Function
+        words may stand between the two, as in ``Juan de la Cruz``, and then the block has to hold them too.
 
         Args:
             text (str): The query.
+            hidden (Iterable[str]): Blocks a search does not return, such as superseded ones. They do not count.
 
         Returns:
             set[str]: Block identities.
         """
+        skipped = self.ordinals_for(hidden)
         named: set[int] = set()
         for group in query_groups(text):
-            holders = set().union(*(self._postings.get(term, ()) for term in group))
+            holders = set().union(*(self._postings.get(term, ()) for term in group)) - skipped
             if len(holders) <= 1 or is_identifier(group[-1].removeprefix(RAW_PREFIX)):
                 named |= holders
         tokens = tokenize(text)
         common = ENGLISH_STOPWORDS | SPANISH_STOPWORDS
-        for pair in pairwise(tokens):
-            if common.intersection(pair):
-                continue
-            first, second = (f"{RAW_PREFIX}{token}" for token in pair)
-            both = self._postings.get(first, {}).keys() & self._postings.get(second, {}).keys()
-            holders = {ordinal for ordinal in both if self._phrase_matches(ordinal, (first, second))}
+        for start, end in pairwise(place for place, token in enumerate(tokens) if token not in common):
+            phrase = tuple(f"{RAW_PREFIX}{token}" for token in tokens[start : end + 1])
+            both = self._postings.get(phrase[0], {}).keys() & self._postings.get(phrase[-1], {}).keys()
+            holders = {ordinal for ordinal in both - skipped if self._phrase_matches(ordinal, phrase)}
             # ``KX-20`` is two tokens, and neither looks like a code.
-            if len(holders) <= FEW_BLOCKS or (is_identifier("".join(pair)) and not all(map(str.isdigit, pair))):
+            pair = (tokens[start], tokens[end])
+            code = end == start + 1 and is_identifier("".join(pair)) and not all(map(str.isdigit, pair))
+            if code or len(holders) <= FEW_BLOCKS:
                 named |= holders
         return {identity for ordinal in named if (identity := self._table.identity(ordinal)) is not None}
 

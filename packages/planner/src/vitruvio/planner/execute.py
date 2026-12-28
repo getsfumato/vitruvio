@@ -143,7 +143,7 @@ class Executor:
                     hits,
                     depth=1 if node.op is Op.GRAPH_EXPAND else 0,
                     exact=node.op is Op.EXACT_LOOKUP,
-                    named=self._named(module) if node.op in {Op.TERM_SCAN, Op.SEQ_SCAN} else None,
+                    named=self._named(module, ledger) if node.op in {Op.TERM_SCAN, Op.SEQ_SCAN} else None,
                 )
             exhausted = exhausted and node_exhausted
             if self.analyze:
@@ -377,14 +377,16 @@ class Executor:
         hits.sort(key=lambda pair: (-pair[1], pair[0]))
         return hits
 
-    def _named(self, module: Module) -> set[str] | None:
+    def _named(self, module: Module, ledger: Any) -> set[str] | None:
         """The blocks whose word match still votes when shared words say little, or ``None`` when they all do."""
         from vitruvio.indices import InvertedIndex
 
         index = self._index(module, IndexKind.INVERTED)
         if self.intent.muted_because is None or not isinstance(index, InvertedIndex):
             return None
-        return index.identified(self.query.text)
+        # What the search will leave out anyway: after a correction, the old block still holds the name.
+        hidden = () if self.query.filters.include_superseded else {*ledger.superseded_by, *ledger.demoted}
+        return index.identified(self.query.text, hidden=map(str, hidden))
 
     def _lexical(self, module: Module, limit: int) -> tuple[list[tuple[str, float]], bool]:
         """BM25 over the inverted index, with the bitmap mask applied before scoring."""

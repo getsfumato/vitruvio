@@ -62,7 +62,7 @@ found. Half the weight does not help, because fusion rewards any second opinion.
 Word matches then only break ties. That happens when both of these hold:
 
 - The question is in English and the brain in Spanish, or the other way round. Each is told by its function words, and
-  a text in a third language, a title or a name has too few of them to be told.
+  a text in a third language, or a short title or name, has too few of them to be told.
 - More than 30% of the other words of the question occur in no block. A question in the second language of a mixed brain
   usually stays under that.
 
@@ -71,7 +71,10 @@ in every language, and only words find them. These name a block:
 
 - a code, such as `E4032` or `KX-20`;
 - a word that no other block has;
-- two words in a row that at most three blocks have, such as a full name or part of a title.
+- two words in a row that at most three blocks have, such as a full name or part of a title. `Juan de la Cruz` counts as
+  two, with the words between them.
+
+Superseded blocks are not counted, unless the search includes them.
 
 It also needs a semantic embedder, and a vector index in every module being searched. `plan.degradations` carries
 `words_ignored` with the reason. If the vectors cannot answer, for example because the model is offline, the order the
