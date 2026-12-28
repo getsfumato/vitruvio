@@ -229,8 +229,11 @@ PLAIN = f"{QWEN}@unpinned#d2,f32,l2,none,none,cut24000,none,none"
         (
             PLAIN.replace("l2,none,none", "l2,none,e5-qp"),
             {"provider": "openrouter", "model": QWEN},
-            ["prompt: e5-qp vs none configured"],
+            ["prompt: e5-qp vs none"],
         ),
+        (PLAIN, {"provider": "local-st", "model": QWEN}, ["prompt: none vs model"]),
+        (PLAIN.replace("l2,none,none", "l2,model,model"), {"provider": "local-st", "model": QWEN}, []),
+        (PLAIN, {"provider": "voyage", "model": QWEN}, ["prompt: none vs voyage-input-type"]),
     ],
 )
 def test_the_model_is_compared_by_identity_and_prompt(tag: str, embedder: dict[str, Any], differs: list[str]) -> None:

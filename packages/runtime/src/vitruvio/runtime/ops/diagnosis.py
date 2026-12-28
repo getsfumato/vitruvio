@@ -178,7 +178,7 @@ def _tag_differences(held: Any, spec: Any) -> list[str]:
     Returns:
         list[str]: ``field: held vs configured`` per differing field; empty when they agree.
     """
-    from vitruvio.embeddings.prompts import PROMPTS, prompt_of
+    from vitruvio.embeddings.prompts import prompt_of
 
     differing: list[str] = []
     name = f"{held.provider}/{held.model}"
@@ -190,10 +190,10 @@ def _tag_differences(held: Any, spec: Any) -> list[str]:
     if spec.dims and held.dimensions != spec.dims:
         differing.append(f"dimensions: {held.dimensions} vs {spec.dims}")
     prompt = prompt_of(spec)
-    if prompt is not None and held.prompts != prompt.name:
-        differing.append(f"prompt: {held.prompts} vs {prompt.name}")
-    elif prompt is None and (held.prompts.startswith("custom-") or held.prompts in PROMPTS.keys() - {"none"}):
-        differing.append(f"prompt: {held.prompts} vs none configured")
+    # What a provider does by itself is in its tag as well.
+    wanted = prompt.name if prompt else {"local-st": "model", "voyage": "voyage-input-type"}.get(spec.provider, "none")
+    if held.prompts != wanted:
+        differing.append(f"prompt: {held.prompts} vs {wanted}")
     return differing
 
 
