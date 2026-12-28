@@ -49,7 +49,9 @@ class SearchRequest(BrainRequest):
     limit: int = Field(default=10, ge=1, le=100)
     expand_depth: int = Field(default=0, ge=0, le=10)
     diagnostics: bool = False
-    include: list[Literal["media"]] = Field(default_factory=list)
+    modalities: list[Literal["audio", "document", "image", "text", "video"]] | None = None
+    media_types: list[str] | None = None
+    include: list[Literal["media", "entities", "relations"]] = Field(default_factory=list)
 
     def search_args(self) -> dict[str, Any]:
         return self.model_dump(exclude={"brain", "config", "include"})

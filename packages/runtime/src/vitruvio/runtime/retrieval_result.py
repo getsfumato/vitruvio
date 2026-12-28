@@ -80,6 +80,9 @@ class _Match(TypedDict):
     score: str
     span: NotRequired[MatchSpan]
     media: NotRequired[list[dict[str, Any]]]
+    entities: NotRequired[list[dict[str, Any]]]
+    relations: NotRequired[list[dict[str, Any]]]
+    related_truncated: NotRequired[bool]
     sources: list[SourceRefResult]
     verified: bool
     resolvable: bool

@@ -6441,6 +6441,7 @@
     "optional": [
       "chosen.operators[].notes[]",
       "chosen.operators[].params.count",
+      "chosen.operators[].params.decode",
       "chosen.operators[].params.dimensions",
       "chosen.operators[].params.hidden",
       "chosen.operators[].params.high",
@@ -6450,6 +6451,7 @@
       "chosen.operators[].params.low",
       "chosen.operators[].params.method",
       "chosen.operators[].params.postings",
+      "chosen.operators[].params.predicate",
       "chosen.operators[].params.recall",
       "chosen.operators[].params.reserve",
       "chosen.operators[].params.rows",
@@ -6459,6 +6461,7 @@
       "chosen.operators[].params.terms",
       "chosen.operators[].params.vectors",
       "considered[].operators[].params.count",
+      "considered[].operators[].params.decode",
       "considered[].operators[].params.dimensions",
       "considered[].operators[].params.effort",
       "considered[].operators[].params.hidden",
@@ -6469,6 +6472,7 @@
       "considered[].operators[].params.low",
       "considered[].operators[].params.method",
       "considered[].operators[].params.postings",
+      "considered[].operators[].params.predicate",
       "considered[].operators[].params.recall",
       "considered[].operators[].params.reserve",
       "considered[].operators[].params.rows",
@@ -6597,6 +6601,9 @@
       "chosen.operators[].params.count": [
         "int"
       ],
+      "chosen.operators[].params.decode": [
+        "bool"
+      ],
       "chosen.operators[].params.dimensions": [
         "int"
       ],
@@ -6623,6 +6630,9 @@
       ],
       "chosen.operators[].params.postings": [
         "int"
+      ],
+      "chosen.operators[].params.predicate": [
+        "str"
       ],
       "chosen.operators[].params.recall": [
         "float"
@@ -6732,6 +6742,9 @@
       "considered[].operators[].params.count": [
         "int"
       ],
+      "considered[].operators[].params.decode": [
+        "bool"
+      ],
       "considered[].operators[].params.dimensions": [
         "int"
       ],
@@ -6761,6 +6774,9 @@
       ],
       "considered[].operators[].params.postings": [
         "int"
+      ],
+      "considered[].operators[].params.predicate": [
+        "str"
       ],
       "considered[].operators[].params.recall": [
         "float"
@@ -12367,6 +12383,15 @@
       "matches[].content.steps[].action",
       "matches[].content.subject",
       "matches[].content.summary",
+      "matches[].entities",
+      "matches[].entities[]",
+      "matches[].entities[].aliases",
+      "matches[].entities[].block_id",
+      "matches[].entities[].kind",
+      "matches[].entities[].label",
+      "matches[].entities[].locator",
+      "matches[].entities[].relations",
+      "matches[].entities[].statement",
       "matches[].media",
       "matches[].media[]",
       "matches[].media[].blob",
@@ -12381,6 +12406,15 @@
       "matches[].media[].segment.start_ms",
       "matches[].media[].size",
       "matches[].memory_type",
+      "matches[].relations",
+      "matches[].relations[]",
+      "matches[].relations[].aliases",
+      "matches[].relations[].block_id",
+      "matches[].relations[].kind",
+      "matches[].relations[].label",
+      "matches[].relations[].locator",
+      "matches[].relations[].relations",
+      "matches[].relations[].statement",
       "matches[].resolvable",
       "matches[].score",
       "matches[].sources",
@@ -12646,6 +12680,34 @@
       "matches[].content.summary": [
         "str"
       ],
+      "matches[].entities": [
+        "array"
+      ],
+      "matches[].entities[]": [
+        "object"
+      ],
+      "matches[].entities[].aliases": [
+        "array"
+      ],
+      "matches[].entities[].block_id": [
+        "str"
+      ],
+      "matches[].entities[].kind": [
+        "str"
+      ],
+      "matches[].entities[].label": [
+        "str"
+      ],
+      "matches[].entities[].locator": [
+        "null",
+        "str"
+      ],
+      "matches[].entities[].relations": [
+        "array"
+      ],
+      "matches[].entities[].statement": [
+        "str"
+      ],
       "matches[].media": [
         "array"
       ],
@@ -12688,6 +12750,33 @@
       "matches[].memory_type": [
         "str"
       ],
+      "matches[].relations": [
+        "array"
+      ],
+      "matches[].relations[]": [
+        "object"
+      ],
+      "matches[].relations[].aliases": [
+        "array"
+      ],
+      "matches[].relations[].block_id": [
+        "str"
+      ],
+      "matches[].relations[].kind": [
+        "str"
+      ],
+      "matches[].relations[].label": [
+        "str"
+      ],
+      "matches[].relations[].locator": [
+        "str"
+      ],
+      "matches[].relations[].relations": [
+        "array"
+      ],
+      "matches[].relations[].statement": [
+        "str"
+      ],
       "matches[].resolvable": [
         "bool"
       ],
@@ -12704,6 +12793,7 @@
         "str"
       ],
       "matches[].sources[].locator": [
+        "null",
         "str"
       ],
       "matches[].span": [

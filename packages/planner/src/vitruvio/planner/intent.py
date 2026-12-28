@@ -23,6 +23,8 @@ from enum import StrEnum
 
 from boltzmann.query.request import Query, RetrievalMode
 
+from vitruvio.planner.media import media_filters
+
 
 def is_date_query(query: Query) -> bool:
     """An empty text with a date interval asks for chronological results, not relevance scores."""
@@ -32,7 +34,7 @@ def is_date_query(query: Query) -> bool:
 def has_content_filters(query: Query) -> bool:
     """These predicates still need evaluation after a date scan has checked the interval."""
     filters = query.filters
-    return bool(filters.subject or filters.tags or filters.classes or filters.evidence)
+    return bool(filters.subject or filters.tags or filters.classes or filters.evidence or media_filters(filters))
 
 
 DIGEST = re.compile(r"^sha256:[0-9a-f]{64}$")

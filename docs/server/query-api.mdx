@@ -34,6 +34,9 @@ Beside `brain` and `config`, the body takes what `query search` takes, under the
 | `since`, `until` | | a time window, `YYYY-MM-DD` or a protocol timestamp. A block with no `occurred_at` fails it |
 | `classes` | | require evidence placed in every listed `scheme/label` class |
 | `evidence` | | restrict to blocks derived from these evidence blocks |
+| `modalities` | | keep only sources of these kinds and what cites them: `audio`, `document` (PDF), `image`, `text`, `video` |
+| `media_types` | | the same, by media type: `["audio/mpeg"]` |
+| `include` | `[]` | what to add to each match: `media`, `entities`, `relations`. See [Media, entities and relations](#media-entities-and-relations) |
 | `include_superseded` | `false` | also return blocks a later one replaced |
 | `mode` | | a hint that narrows the admissible plans; never a selection |
 | `limit` | `10` | 1 to 100 |
@@ -89,6 +92,43 @@ from the fields of the block, so use `excerpt` there and not the offsets.
 
 `span` is optional. It is absent when the vector index did not return the block: a match from words alone, which is
 the usual case without a semantic embedder, one reached only through a relation, or a search by dates alone.
+
+## Media, entities and relations
+
+One query can return a moment of a podcast together with what was said to exist there:
+
+```bash
+curl -s localhost:8080/v1/search -H 'content-type: application/json' -d '{
+  "brain": {"repository": "ghcr.io/you/podcast", "tag": "v1"},
+  "text": "who solved the heat equation",
+  "modalities": ["audio"],
+  "include": ["media", "entities", "relations"]
+}'
+```
+
+```json
+{
+  "block_id": "sha256:…",
+  "media": [{"block_id": "sha256:…", "blob": "sha256:…", "media_type": "audio/mpeg", "size": 48210331,
+             "locator": "t=60,90", "segment": {"kind": "time", "start_ms": 60000, "end_ms": 90000}, "fragment": "#t=60,90"}],
+  "entities": [{"block_id": "sha256:…", "kind": "concept", "label": "Fourier", "statement": "…", "aliases": [],
+                "relations": [], "locator": "t=62,64"}],
+  "relations": [{"block_id": "sha256:…", "kind": "relation", "label": "Fourier wrote to Laplace", "statement": "…",
+                 "aliases": [], "relations": [{"predicate": "…", "target": "sha256:…"}], "locator": "t=85,95"}]
+}
+```
+
+- `media` holds the original sources that are audio, PDF or images. A picture found by describing it is its own source.
+- `entities` are the semantic blocks of kind `concept`, and `relations` those of kind `relation`, that cite the same source
+  in a part that overlaps the match. A match on a whole source brings everything taken from it. A block that does not say
+  where in the source it comes from is only returned in that case.
+- Each list holds up to 50 blocks, once each. `related_truncated` is `true` on a match where one was cut.
+
+### Compatibility
+
+These fields came with version 1.1 of the query API. All of them are optional, and a request that uses none gets the same
+response as before. An older server refuses a request with a field it does not know. `query_media`, for searching with a
+picture or a sound, is reserved and refused for now.
 
 ## Explain, state, resolve
 

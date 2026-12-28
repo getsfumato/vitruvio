@@ -1209,6 +1209,10 @@ class GeneratedFacade:
         expand_depth: int = 0,
         diagnostics: bool = False,
         include_media: bool = False,
+        include_entities: bool = False,
+        include_relations: bool = False,
+        modalities: Iterable[str] | None = None,
+        media_types: Iterable[str] | None = None,
     ) -> SearchResult:
         """Retrieve evidence.
 
@@ -1228,6 +1232,10 @@ class GeneratedFacade:
             expand_depth=expand_depth,
             diagnostics=diagnostics,
             include_media=include_media,
+            include_entities=include_entities,
+            include_relations=include_relations,
+            modalities=modalities,
+            media_types=media_types,
         )
 
     def explain(
@@ -1245,6 +1253,8 @@ class GeneratedFacade:
         mode: str | None = None,
         limit: int = 10,
         expand_depth: int = 0,
+        modalities: Iterable[str] | None = None,
+        media_types: Iterable[str] | None = None,
         analyze: bool = False,
     ) -> ExplanationResult:
         """Report how a query would be answered, or was.
@@ -1263,6 +1273,8 @@ class GeneratedFacade:
             mode=mode,
             limit=limit,
             expand_depth=expand_depth,
+            modalities=modalities,
+            media_types=media_types,
             analyze=analyze,
         )
 
