@@ -72,6 +72,22 @@ strategies, not a probability; `truncated` must be checked before saying the bra
 response carries the manifest digest the tag resolved to, the snapshot digest inside it, the brain's authenticity,
 and the actor the request was served as — so a result can be tied to exactly the version that produced it.
 
+## Which part of a document matched
+
+A match found through the vector index carries the passage that matched best:
+
+```json
+"span": {"start": 6747, "end": 8321, "excerpt": "…"}
+```
+
+`start` and `end` count characters in the text that was indexed, and `end` is exclusive. For a source document that text
+is its normalized view without the blank space around it, not the original file: a PDF or an HTML page has no such
+offsets, and a text file can have other line endings. For any other block it is composed from
+its label and content, so use `excerpt` there and not the offsets.
+
+`span` is optional. It is absent when the match came from words alone, which is the usual case without a semantic
+embedder, and for a block reached through a relation.
+
 ## Explain, state, resolve
 
 ```bash

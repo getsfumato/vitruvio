@@ -5,6 +5,7 @@ from __future__ import annotations
 from pathlib import Path
 
 import pytest
+from boltzmann.blocks.canonical import CanonicalBlock
 from boltzmann.blocks.memory_type import MemoryType
 from boltzmann.indices.base import IndexKind
 
@@ -614,3 +615,49 @@ def test_a_corrected_fact_is_still_found_by_its_name(config: ResolvedConfig, mon
     found = service.search("when was the Querandí lighthouse lit", memory_types=["canonical"], limit=30)
     assert "words_ignored" in {item["kind"] for item in found["plan"]["degradations"]}
     assert found["matches"][0]["block_id"] == new
+
+
+def test_a_match_says_which_part_of_a_long_document_answers(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vitruvio.indices import VectorQuery
+    from vitruvio.indices.vector import chunk
+
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    paragraphs = [
+        f"Paragraph {n} is about subject{n}. " + f"It says a little more on topic{n}. " * 20 for n in range(9)
+    ]
+    # The source and the text that is searched differ: line endings and outer blank lines are normalized away.
+    body = "\r\n\r\n".join(["", "# Long", *paragraphs, ""])
+    identity = str(
+        service.register(Evidence.from_bytes(body.encode(), origin="test://long", media_type="text/markdown"))[
+            "block_id"
+        ]
+    )
+    module = service.brain(Capability.RETRIEVE).module(MemoryType.CANONICAL)
+    block = next(module.get(item) for item in module.block_ids if str(item) == identity)
+    assert isinstance(block, CanonicalBlock)
+    assert block.normalized_view is not None
+    view = module.store.get_bytes(block.normalized_view.blob).decode().strip()
+    pieces = chunk(view)
+    assert len(pieces) > 2
+
+    # These vectors only recognise a text they have seen, so ask with one whole chunk.
+    _, wanted, _ = pieces[2]
+    (index,) = (item for item in module.indices.values() if isinstance(item, VectorIndex))
+    assert index.lookup(VectorQuery(text=wanted), 1)[0][1] == pytest.approx(1.0, abs=1e-3)
+    (match,) = service.search(wanted)["matches"]
+
+    span = match["span"]
+    assert view[span["start"] : span["end"]] == span["excerpt"]
+    assert span["excerpt"].strip() == wanted
+
+
+def test_a_match_found_by_words_alone_carries_no_span(service: BrainService) -> None:
+    _register(service, "Fourier")
+
+    (match,) = service.search("Fourier")["matches"]
+
+    assert "span" not in match
