@@ -187,6 +187,22 @@ def _assemble(
                 )
             )
 
+        pictures = capabilities.images.get(scope)
+        if pictures is not None and query.text.strip():
+            vectors, dimensions, beside_text = pictures
+            # Every text has a nearest picture. Beside text, a few are enough and more would push passages out.
+            produced.append(
+                builder.add(
+                    Op.IMAGE_SEARCH,
+                    scope=scope,
+                    index=IndexKind.VECTOR.value,
+                    inputs=[mask] if mask is not None else [],
+                    vectors=vectors,
+                    dimensions=dimensions,
+                    k=max(3, limit // 3) if beside_text else pool,
+                )
+            )
+
         for generator in generators:
             node = _generator_node(
                 builder=builder,
@@ -350,7 +366,7 @@ def _generator_node(  # noqa: PLR0911
     if generator == "VectorSearch":
         if not capabilities.has(scope, IndexKind.VECTOR) or not query.text.strip():
             return None
-        view = next(iter(stats.vectors.values()), None) if stats else None
+        view = stats.vectors.get("text") if stats else None
         vectors = view.vectors if view else cardinality
         dimensions = view.dimensions if view else 384
 

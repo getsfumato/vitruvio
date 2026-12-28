@@ -33,7 +33,7 @@ EXTRAS = {
 
 MODULES = {
     "local-st": "sentence_transformers",
-    "local-siglip": "sentence_transformers",
+    "local-siglip": "transformers",
     "openai": "httpx",
     "openrouter": "httpx",
     "ollama": "httpx",
@@ -91,6 +91,12 @@ def _local_st(spec: EmbedderSpec) -> Embedder:
     return SentenceTransformerEmbedder(spec)
 
 
+def _local_siglip(spec: EmbedderSpec) -> Embedder:
+    from vitruvio.embeddings.local_siglip import SiglipEmbedder
+
+    return SiglipEmbedder(spec)
+
+
 _REGISTRY: dict[str, Factory] = {
     "hashing": _hashing,
     "fake": _fake,
@@ -101,6 +107,7 @@ _REGISTRY: dict[str, Factory] = {
     "voyage": _remote_embedder,
     "openai-compatible": _remote_embedder,
     "local-st": _local_st,
+    "local-siglip": _local_siglip,
 }
 """Providers this build can construct. A real model registers itself when its extra is installed."""
 

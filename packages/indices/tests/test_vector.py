@@ -4,9 +4,11 @@ from __future__ import annotations
 
 import gzip
 import sqlite3
+import sys
 from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -811,3 +813,28 @@ class TestPrecision:
             header = header.model_copy(update={"body_version": 3})
         with pytest.raises(DistributionError):
             an_index().load(envelope.encode(header, body))
+
+
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
+def test_torch_threads_are_loaded_before_the_engine_on_macos(
+    system: str,
+    semantic_blocks: list[SemanticBlock],
+    content: MemoryContent,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """With the engine's OpenMP first, torch on the CPU ends the process with a segmentation fault."""
+    runtime = tmp_path / "torch" / "lib" / "libomp.dylib"
+    runtime.parent.mkdir(parents=True)
+    runtime.touch()
+    (tmp_path / "torch" / "__init__.py").touch()
+    monkeypatch.syspath_prepend(str(tmp_path))
+    monkeypatch.delitem(sys.modules, "torch", raising=False)
+    loaded: list[str] = []
+    monkeypatch.setattr("vitruvio.indices.vector.ctypes", SimpleNamespace(CDLL=loaded.append))
+    monkeypatch.setattr("vitruvio.indices.vector.platform", SimpleNamespace(system=lambda: system))
+
+    VectorIndex(MemoryType.SEMANTIC, embedder=FakeEmbedder(dimensions=8)).build(semantic_blocks, content)
+
+    assert loaded == ([str(runtime)] if system == "Darwin" else [])
+    assert "torch" not in sys.modules

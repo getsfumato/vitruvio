@@ -25,14 +25,20 @@ installed, so chunk boundaries -- and therefore cache keys and vector identity -
 
 from __future__ import annotations
 
+import ctypes
+import platform
+import sys
 import threading
-from collections.abc import Callable, Sequence
+from collections.abc import Callable, Iterable, Sequence
+from contextlib import suppress
+from importlib.util import find_spec
 from pathlib import Path
 from typing import Any, ClassVar
 
 from boltzmann.blocks.base import Block
 from boltzmann.blocks.memory_type import MemoryType
 from boltzmann.exceptions import DistributionError
+from boltzmann.identity.time import utc_timestamp
 from boltzmann.indices.base import ContentReader, IndexKind
 
 from vitruvio.embeddings import (
@@ -45,8 +51,17 @@ from vitruvio.embeddings import (
     cache_key,
     explain_mismatch,
 )
+from vitruvio.embeddings.tag import SEPARATOR
 from vitruvio.indices import format as envelope
+from vitruvio.indices.agreement import (
+    ACROSS_PRECISIONS_MEAN,
+    REFERENCE_TEXTS,
+    cosines,
+    same_direction,
+    vectors_agree,
+)
 from vitruvio.indices.base import VitruvioIndex
+from vitruvio.indices.images import ImageSpace
 from vitruvio.indices.precision import PRECISIONS, as_vector, pack, unpack, width
 from vitruvio.indices.projection import Projection, project
 from vitruvio.indices.queries import Capability, VectorQuery
@@ -72,18 +87,6 @@ SPACE_TEXT = "text"
 
 SPACE_MULTIMODAL = "multimodal"
 """Where image vectors live. Separate because a caption-trained text tower degrades pure-text retrieval."""
-
-REFERENCE_TEXTS = (
-    "Vitruvio embedding space reference: a periodic function and its Fourier coefficients.",
-    "Referencia de embeddings Vitruvio: evidencia, procedencia y fechas.",
-)
-"""Public fixed anchors used to verify a different runtime produces the same vector space."""
-
-ACROSS_PRECISIONS_PROBE = 0.995
-"""The cosine every reference probe needs unless both runtimes are known to compute in ``f32``."""
-
-ACROSS_PRECISIONS_MEAN = 0.998
-"""The mean cosine stored passages need as well. Two probes alone would say little about real text."""
 
 PASSAGE_SAMPLE = 8
 """How many stored passages that check embeds again. It runs once for each index opened."""
@@ -181,29 +184,22 @@ def _rows_and_vectors(body: dict[str, Any], tag: ModelTag) -> tuple[Rows, dict[i
     return rows, {key: packed[index * size : (index + 1) * size] for index, key in enumerate(keys)}
 
 
-def _vectors_agree(actual: Sequence[Vector], expected: Sequence[Vector], dtype: str = "f32") -> bool:
-    """Allow rounding in transport and in storage, but never a different width or a partial provider response."""
-    tolerance = {"f32": 1e-4, "f16": 1e-3, "i8": 1e-2}[dtype]
-    return len(actual) == len(expected) and all(
-        len(left) == len(right) and all(abs(a - b) <= tolerance for a, b in zip(left, right, strict=True))
-        for left, right in zip(actual, expected, strict=True)
-    )
+def _share_threads_with_torch() -> None:
+    """
+    Load torch's OpenMP runtime before usearch loads its own.
 
-
-def _cosines(actual: Sequence[Vector], expected: Sequence[Vector]) -> list[float]:
-    """The cosine of each pair, or nothing when a response is partial or of another width."""
-    import numpy as np
-
-    if len(actual) != len(expected) or any(len(a) != len(b) for a, b in zip(actual, expected, strict=True)):
-        return []
-    scores = []
-    for left, right in zip(actual, expected, strict=True):
-        a, b = np.asarray(left, dtype=np.float64), np.asarray(right, dtype=np.float64)
-        scale = float(np.linalg.norm(a) * np.linalg.norm(b))
-        # A runtime that overflows answers with NaN, which must not agree with anything.
-        score = float(a @ b) / scale if scale else 0.0
-        scores.append(score if np.isfinite(score) else 0.0)
-    return scores
+    On macOS each brings a copy, and a process that loads usearch's first dies with a segmentation fault as soon as
+    torch computes on the CPU. torch itself is not imported, so this costs under a millisecond.
+    """
+    if platform.system() != "Darwin" or "torch" in sys.modules:
+        return
+    torch = find_spec("torch")
+    if torch is None or torch.origin is None:
+        return
+    runtime = Path(torch.origin).parent / "lib" / "libomp.dylib"
+    if runtime.is_file():
+        with suppress(OSError):
+            ctypes.CDLL(str(runtime))
 
 
 class VectorIndex(VitruvioIndex):
@@ -237,6 +233,7 @@ class VectorIndex(VitruvioIndex):
         expansion_add: int = 128,
         expansion_search: int = 64,
         dtype: str = "f16",
+        vision: Embedder | None = None,
         autoload: bool = True,
     ) -> None:
         """
@@ -253,6 +250,8 @@ class VectorIndex(VitruvioIndex):
             expansion_search (int): Query-time effort. Recorded in the header so a reader knows what it received.
             dtype (str): Precision to build in. An index that is loaded keeps the precision it was stored in until the
                 next build, so a brain written before this choice existed goes on working and keeps its digest.
+            vision (Embedder | None): The model for pictures. The canonical module holds their vectors beside those of
+                its text, in a space of their own. Without a model, the ones a layer brought are kept and not searched.
             autoload (bool): Read an existing sidecar.
         """
         self.embedder = embedder
@@ -264,6 +263,7 @@ class VectorIndex(VitruvioIndex):
             raise ValueError(f"unknown vector precision {dtype!r}; choose one of {', '.join(PRECISIONS)}")
         self.build_dtype = dtype
         self.dtype = dtype
+        self.images = ImageSpace(vision, dtype=dtype)
         self._passages: Callable[[], tuple[Sequence[Block], ContentReader]] | None = None
         self._checking = threading.Lock()
         self._checks = 0
@@ -274,7 +274,7 @@ class VectorIndex(VitruvioIndex):
     @property
     def expected_model_tag(self) -> str:
         """Expose the expected space even when no vectors could be loaded, for runtime compatibility decisions."""
-        return self._tag().render()
+        return self._full_tag()
 
     @property
     def model_tag(self) -> str | None:
@@ -286,7 +286,12 @@ class VectorIndex(VitruvioIndex):
         signal for "there is no layer" and prevents an empty index from being vouched or
         serialized.
         """
-        return self._tag().render() if self._rows else None
+        return self._full_tag() if self.population else None
+
+    def _full_tag(self) -> str:
+        """The tag of each space that holds something. Text comes first, and stands alone for a brain without pictures."""
+        text = self._tag().render()
+        return f"{text}{SEPARATOR}{self.images.tag.render()}" if self.images.rows and self.images.tag else text
 
     def _tag(self) -> ModelTag:
         """The embedder's tag, with this index's dtype, projection and chunker folded in.
@@ -319,11 +324,12 @@ class VectorIndex(VitruvioIndex):
         """
         from dataclasses import replace
 
-        parsed = ModelTag.parse(stored)
+        text = stored.split(SEPARATOR, maxsplit=1)[0]
+        parsed = ModelTag.parse(text)
         if parsed is None or parsed.dtype not in PRECISIONS:
             return None
         adopted = replace(self._tag(), dtype=parsed.dtype)
-        return adopted if adopted.render() == stored else None
+        return adopted if adopted.render() == text else None
 
     def differs_only_in_precision(self, tag: str | None) -> bool:
         """Whether a layer with this tag holds the same space as this index, written down in another precision."""
@@ -396,13 +402,9 @@ class VectorIndex(VitruvioIndex):
         a CPU and a GPU. So only two runtimes known to compute in ``f32`` are held to the strict rule. Otherwise the
         direction decides, together with passages the index already holds.
         """
-        if _vectors_agree(produced, self._references):
-            return True
-        if self.runtime_precision == self._producer == "f32":
-            return False
-        scores = _cosines(produced, self._references)
-        if not scores or min(scores) < ACROSS_PRECISIONS_PROBE:
-            return False
+        same = same_direction(produced, self._references, exact=self.runtime_precision == self._producer == "f32")
+        if same is not None:
+            return same
         if self._passages is None:
             return True
         scores = self.compare(*self._passages(), limit=PASSAGE_SAMPLE)
@@ -440,7 +442,7 @@ class VectorIndex(VitruvioIndex):
             return []
         computed = self.embedder.embed_text([text for text, _ in samples], role=TextRole.PASSAGE)
         # A short answer is a failure of the runtime, and never an index with nothing to compare.
-        return _cosines(computed, [vector for _, vector in samples]) or [0.0]
+        return cosines(computed, [vector for _, vector in samples]) or [0.0]
 
     @property
     def query_failure(self) -> str:
@@ -497,7 +499,7 @@ class VectorIndex(VitruvioIndex):
         except EmbedderUnavailableError:
             return False
         stored = [as_vector(pack(vector, new.dtype), new.dtype) for vector in computed]
-        if not _vectors_agree(stored, [vector for _, vector in samples], new.dtype):
+        if not vectors_agree(stored, [vector for _, vector in samples], new.dtype):
             return False
         self._load_body({**body, "model_tag": new.render()})
         self._table = type(self._table)(body.get("identities", []))
@@ -533,8 +535,19 @@ class VectorIndex(VitruvioIndex):
                 break
         return samples
 
+    def build(self, blocks: Iterable[Block], content: ContentReader) -> None:
+        """Index the pictures as well as the text of a block set, applying only what changed."""
+        held = list(blocks)
+        changed = self.memory_type is MemoryType.CANONICAL and self.images.update(held, content)
+        before = self._built_at
+        super().build(held, content)
+        if changed and self._built_at == before:
+            # The text had nothing to do, so nothing was written.
+            self._built_at = utc_timestamp()
+            self.flush()
+
     def _reset(self) -> None:
-        """Discard every vector and the key table."""
+        """Discard every vector of text and the key table. Pictures are kept: see :meth:`ImageSpace.update`."""
         # key -> (block_id, space, chunk_index, span, cache_key). Keys come from a monotone counter and are never
         # recycled: a recycled key would let a new vector inherit an old one's neighbour references.
         self._rows: Rows = {}
@@ -618,7 +631,7 @@ class VectorIndex(VitruvioIndex):
             produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
         except EmbedderUnavailableError:
             return None
-        return precision if _vectors_agree(produced, references) else None
+        return precision if vectors_agree(produced, references) else None
 
     def _build_engine(self, space: str) -> None:
         """
@@ -631,6 +644,7 @@ class VectorIndex(VitruvioIndex):
         keys = [key for key, row in self._rows.items() if row[1] == space]
         if not keys:
             return
+        _share_threads_with_torch()
         try:
             from usearch.index import Index as Usearch
         except ModuleNotFoundError:  # pragma: no cover - a declared dependency
@@ -662,11 +676,19 @@ class VectorIndex(VitruvioIndex):
         The distinction matters: a chunked document contributes several vectors and is one block, and the planner's
         cardinality reasoning is about blocks.
         """
+        return len({row[0] for row in self._rows.values()} | self.images.rows.keys())
+
+    @property
+    def text_population(self) -> int:
+        """How many blocks have a vector of their text, which is what the text generators can find."""
         return len({row[0] for row in self._rows.values()})
 
     def _capability_extra(self) -> dict[str, Any]:
         """Which embedding spaces hold anything."""
-        return {"spaces": tuple(sorted({row[1] for row in self._rows.values()}))}
+        return {"spaces": tuple(self._spaces())}
+
+    def _spaces(self) -> list[str]:
+        return sorted({row[1] for row in self._rows.values()} | ({SPACE_MULTIMODAL} if self.images.rows else set()))
 
     def _fragment_extra(self) -> dict[str, Any]:
         """
@@ -689,6 +711,14 @@ class VectorIndex(VitruvioIndex):
                 model_tag=self._tag().render(),
                 removed_fraction=self._removed / max(1, len(keys) + self._removed),
                 recall_curve=self._measure_recall(space, keys),
+            )
+        if self.images.rows and self.images.tag:
+            spaces[SPACE_MULTIMODAL] = VectorStats(
+                vectors=len(self.images.rows),
+                blocks=len(self.images.rows),
+                dimensions=self.images.tag.dimensions,
+                metric="cos",
+                model_tag=self.images.tag.render(),
             )
         return {"vectors": spaces}
 
@@ -725,8 +755,8 @@ class VectorIndex(VitruvioIndex):
             "expansion_add": self.expansion_add,
             "expansion_search": self.expansion_search,
             "dtype": self.dtype,
-            "vectors": len(self._rows),
-            "spaces": sorted({row[1] for row in self._rows.values()}),
+            "vectors": len(self._rows) + len(self.images.rows),
+            "spaces": self._spaces(),
             "engine_backed": sorted(self._engines),
         }
 
@@ -752,7 +782,9 @@ class VectorIndex(VitruvioIndex):
         Rebuilding the graph on load costs a little time; publishability is worth more than load speed for the one
         artifact that has to travel.
         """
-        common = {"next_key": self._next_key, "removed": self._removed, "model_tag": self._tag().render()}
+        common: dict[str, Any] = {"next_key": self._next_key, "removed": self._removed, "model_tag": self._full_tag()}
+        if self.images.rows:
+            common["images"] = self.images.dump()
         if self._producer is not None:
             # Beside the tag and not in it: it says how the vectors were computed, not which space they are in.
             common["producer_precision"] = self._producer
@@ -786,7 +818,7 @@ class VectorIndex(VitruvioIndex):
 
     def _expected_model_tag(self) -> str | None:
         """The tag this embedder produces, which a sidecar must carry to be loaded rather than refused."""
-        return self._tag().render()
+        return self._full_tag()
 
     def _load_body(self, body: dict[str, Any]) -> None:
         """
@@ -802,6 +834,7 @@ class VectorIndex(VitruvioIndex):
         adopted = self._adopted(stored) if stored else self._tag()
         if adopted is None:
             current = self._tag().render()
+            self.images.set_aside(body.get("images"))
             raise IndexModelMismatchError(
                 f"the vector index for {self.memory_type.value} cannot be used: {explain_mismatch(stored, current)}"
             )
@@ -817,6 +850,7 @@ class VectorIndex(VitruvioIndex):
         self._producer = body.get("producer_precision")
         self._reference_pending = self.embedder.tag.is_semantic
         self._build_engine(SPACE_TEXT)
+        self.images.load(body.get("images"))
 
     def dump(self) -> bytes:
         """
@@ -830,7 +864,7 @@ class VectorIndex(VitruvioIndex):
                 a vector index and carries none is worse than omitting it -- a consumer can detect absence and cannot
                 detect emptiness.
         """
-        if not self._rows:
+        if not self.population:
             raise DistributionError(
                 f"the vector index for {self.memory_type.value} holds nothing, and an empty travelling layer is worse "
                 f"than an absent one: a consumer can detect absence and cannot detect emptiness"
@@ -871,7 +905,7 @@ class VectorIndex(VitruvioIndex):
         except (IndexError, KeyError, TypeError, ValueError) as error:
             self._reset()
             raise DistributionError(f"the vector index for {self.memory_type.value} is damaged: {error}") from error
-        self._table = type(self._table)(sorted({row[0] for row in self._rows.values()}))
+        self._table = type(self._table)(sorted({row[0] for row in self._rows.values()} | self.images.rows.keys()))
         self._bound_root = header.merkle_root
         self._built_at = header.built_at
 
