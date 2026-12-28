@@ -31,16 +31,27 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import subprocess
 from collections.abc import Callable
 from contextvars import ContextVar
 from dataclasses import dataclass
+from functools import lru_cache
 from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from vitruvio.kernel import TOKEN_URL, CredentialError, Secret, credentials_file, registry_credentials, state_home
+from vitruvio.kernel import (
+    TOKEN_URL,
+    ConfigError,
+    CredentialError,
+    Secret,
+    VitruvioError,
+    credentials_file,
+    registry_credentials,
+    state_home,
+)
 
 HUB_INDEX_HOSTS = frozenset({"docker.io", "index.docker.io"})
 """How people write Docker Hub, and what the registry API is not."""
@@ -55,6 +66,27 @@ The number that matters. ORAS runs the same helper with no timeout at all, which
 output; when vitruvio invokes it, it invokes it bounded.
 """
 
+CONNECT_TIMEOUT = 10.0
+"""Seconds to open a connection to a registry."""
+
+READ_TIMEOUT = 30.0
+"""Seconds a registry may stay silent while answering a read.
+
+Between bytes, not in total: a large blob takes as long as it takes, provided it keeps arriving.
+"""
+
+WRITE_TIMEOUT = 300.0
+"""The same bound for an upload. Longer because a registry may commit a whole blob before it answers the final PUT."""
+
+ENV_REGISTRY_TIMEOUT = "VITRUVIO_REGISTRY_TIMEOUT"
+"""Overrides :data:`READ_TIMEOUT`, in seconds. An upload gets the larger of this and :data:`WRITE_TIMEOUT`."""
+
+REQUEST_ATTEMPTS = 3
+"""Tries per request, the first included."""
+
+PASSING_STATUSES = frozenset({429, *range(500, 600)})
+"""Answers that say nothing about what was asked for, and may be different in a moment."""
+
 PREFLIGHT_TAG = "vitruvio-preflight"
 """Tag used by ``registry check``. Named so an operator seeing it in a repository knows what left it there."""
 
@@ -62,17 +94,21 @@ PREFLIGHT_TAG = "vitruvio-preflight"
 # The host application may delegate a single repository-scoped bearer for a call.
 delegated_bearer: ContextVar[tuple[str, Secret] | None] = ContextVar("delegated_bearer", default=None)
 
+signatures_required: ContextVar[bool] = ContextVar("signatures_required", default=False)
+"""Whether a pull fails when the registry cannot serve the signatures it lists.
+
+The SDK goes on without them, which suits a person who reads the warning. A process that keeps the pulled brain would go
+on reporting a signed head as unsigned long after the registry recovered.
+"""
+
 
 def bearer_client(reference: str, *, insecure: bool) -> Any:
     """Build an isolated ORAS client without a persistent login."""
-    import oras.provider
-    from boltzmann.distribution.oras_client import OrasRegistryClient
-
     delegated = delegated_bearer.get()
     if not delegated or delegated[0] != normalize_reference(reference)[1]:
         raise CredentialError("registry credential is scoped to a different repository")
-    registry = oras.provider.Registry(hostname=host_of(reference), insecure=insecure, auth_backend="token")
-    client = OrasRegistryClient(insecure=insecure, registry=registry)
+    registry = _registry_type()(hostname=host_of(reference), insecure=insecure, auth_backend="token")
+    client = _client_type()(insecure=insecure, registry=registry)
     quiet_oras()
     isolate_docker_config(client)
     registry.auth.set_token_auth(delegated[1].reveal())
@@ -515,6 +551,176 @@ def isolate_docker_config(client: Any) -> str | None:
     return None
 
 
+def read_timeout() -> float:
+    """
+    How long a registry may stay silent on a read, from :data:`ENV_REGISTRY_TIMEOUT` or the default.
+
+    Returns:
+        float: Seconds.
+
+    Raises:
+        ConfigError: If the variable is not a positive, finite number. Requests reads some of those as "forever",
+            which is what the bound exists to prevent.
+    """
+    raw = os.environ.get(ENV_REGISTRY_TIMEOUT, "").strip()
+    if not raw:
+        return READ_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not (math.isfinite(value) and value > 0):
+        raise ConfigError(f"{ENV_REGISTRY_TIMEOUT} must be a positive number of seconds, not {raw!r}")
+    return value
+
+
+def _caused_by(error: BaseException, kinds: tuple[type[BaseException], ...]) -> BaseException | None:
+    """The first exception of these kinds behind one, itself included. urllib3 reports a timed-out send as a reset."""
+    seen: BaseException | None = error
+    while seen is not None and not isinstance(seen, kinds):
+        seen = seen.__cause__ or seen.__context__
+    return seen
+
+
+@lru_cache(maxsize=1)
+def _client_type() -> Any:
+    """The SDK's client, able to tell a signature the registry failed to serve from one that is not valid."""
+    from boltzmann.distribution.oras_client import OrasRegistryClient
+    from boltzmann.exceptions import DistributionError
+    from requests.exceptions import HTTPError, RequestException
+
+    from vitruvio.runtime.mapping import translate
+
+    def refused(error: DistributionError) -> bool:
+        """Whether the registry answered, and its answer was not a passing failure."""
+        found = _caused_by(error, (RequestException,))
+        if isinstance(found, HTTPError) and found.response is not None:
+            return found.response.status_code not in PASSING_STATUSES
+        return found is None
+
+    def unavailable(error: DistributionError) -> VitruvioError:
+        # Translated here, because the SDK takes a DistributionError as "this brain has no signatures" and goes on.
+        return translate(DistributionError(f"the registry could not serve this brain's signatures: {error}"))
+
+    class Client(OrasRegistryClient):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.signatures_required = signatures_required.get()
+
+        async def referrers(self, *args: Any, **kwargs: Any) -> Any:
+            try:
+                return await super().referrers(*args, **kwargs)
+            except DistributionError as error:
+                if self.signatures_required:
+                    raise unavailable(error) from error
+                raise
+
+        async def pull_referrer(self, *args: Any, **kwargs: Any) -> Any:
+            self.registry.last_status = None
+            try:
+                return await super().pull_referrer(*args, **kwargs)
+            except DistributionError as error:
+                # The SDK reports a bad status in words only. Any other failure is a malformed attachment, which
+                # anyone who can push may leave there, and which must not make the brain impossible to pull.
+                passing = self.registry.last_status in PASSING_STATUSES
+                if self.signatures_required and (passing or not refused(error)):
+                    raise unavailable(error) from error
+                raise
+
+        async def pull_blob(self, *args: Any, **kwargs: Any) -> None:
+            try:
+                await super().pull_blob(*args, **kwargs)
+            except DistributionError as error:
+                if self.signatures_required and not refused(error):
+                    raise unavailable(error) from error
+                raise
+
+    return Client
+
+
+@lru_cache(maxsize=1)
+def _registry_type() -> Any:
+    """
+    ORAS's registry, with a timeout on every request and a bounded retry policy.
+
+    ORAS sends no timeout, so a registry that accepts a connection and then says nothing holds the calling thread
+    forever. It also retries any failure five times, sleeping 131 seconds in total, so a timeout alone would only
+    turn "forever" into minutes. Any failure but a timeout is worth trying again; a request that timed out has already
+    used the silence it was allowed, and asking again mostly doubles the wait.
+
+    Types rather than functions patched onto an instance: a patched instance refers to itself, so each server request
+    would keep its socket and its delegated token until the garbage collector ran. Built on first use because
+    importing ORAS is slow.
+    """
+    import time
+    from io import BytesIO
+
+    import oras.provider
+    from boltzmann.exceptions import DistributionError
+    from requests.adapters import HTTPAdapter
+    from requests.exceptions import RequestException, SSLError, Timeout
+
+    # ORAS applies its retry decorator with functools.wraps, which keeps the original reachable.
+    once = getattr(oras.provider.Registry.do_request, "__wrapped__", oras.provider.Registry.do_request)
+
+    class Adapter(HTTPAdapter):
+        """On the session, so that no request made through it can go without a bound."""
+
+        def __init__(self, read: float) -> None:
+            super().__init__()
+            self.read = read
+
+        def send(  # noqa: PLR0917 -- the signature requests calls
+            self,
+            request: Any,
+            stream: bool = False,
+            timeout: Any = None,
+            verify: Any = True,
+            cert: Any = None,
+            proxies: Any = None,
+        ) -> Any:
+            if timeout is None:
+                writing = request.method not in {"GET", "HEAD"}
+                silence = max(self.read, WRITE_TIMEOUT) if writing else self.read
+                connect = CONNECT_TIMEOUT
+                if isinstance(request.body, bytes):
+                    # The connect timeout also covers sending the body, and for a body of bytes it covers all of it
+                    # at once, so a slow uplink could never send a large one. From a file the body leaves in small
+                    # blocks and the timeout applies to each, which makes it a bound on silence again.
+                    request = request.copy()
+                    request.body = BytesIO(request.body)
+                    connect = silence
+                timeout = (connect, silence)
+            return super().send(request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies)
+
+    class Registry(oras.provider.Registry):
+        def __init__(self, **kwargs: Any) -> None:
+            super().__init__(**kwargs)
+            self.read = read_timeout()
+            self.last_status: int | None = None
+            for scheme in ("https://", "http://"):
+                self.session.mount(scheme, Adapter(self.read))
+
+        def do_request(self, url: str, method: str = "GET", *args: Any, **kwargs: Any) -> Any:
+            for attempt in range(1, REQUEST_ATTEMPTS + 1):
+                last = attempt == REQUEST_ATTEMPTS
+                try:
+                    response = once(self, url, method, *args, **kwargs)
+                except RequestException as error:
+                    if last or isinstance(error, SSLError) or _caused_by(error, (TimeoutError, Timeout)):
+                        # Not every SDK call wraps a transport failure, and an unwrapped one reads as an internal error.
+                        raise DistributionError(f"registry request failed: {error}") from error
+                else:
+                    self.last_status = response.status_code
+                    if response.status_code != 500 or last:
+                        return response
+                    response.close()
+                time.sleep(0.5 * 2 ** (attempt - 1))
+            raise AssertionError("unreachable")  # pragma: no cover
+
+    return Registry
+
+
 class _TokenTransport:
     """Retry only the token exchange, never the challenged upload."""
 
@@ -631,14 +837,13 @@ def build_client(reference: str, credential: Credential, *, insecure: bool = Fal
         CredentialError: If the SDK's ``[oci]`` extra is absent.
     """
     try:
-        from boltzmann.distribution.oras_client import OrasRegistryClient
+        client = _client_type()(insecure=insecure, registry=_registry_type()(insecure=insecure))
     except ModuleNotFoundError as error:  # pragma: no cover - a declared dependency of vitruvio-runtime
         raise CredentialError(
             "the registry transport needs the SDK's [oci] extra", hint="pip install 'pyboltzmann[oci]'"
         ) from error
 
     quiet_oras()
-    client = OrasRegistryClient(insecure=insecure)
     _configure_transfers(client)
     if report := transfer_reporter.get():
         _observe_upload(client, report)
