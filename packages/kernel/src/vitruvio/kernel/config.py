@@ -291,6 +291,9 @@ class IndexSpec(BaseModel):
         memory_type (MemoryType): Which module it indexes.
         kind (IndexKind): Which of the six kinds it is.
         embedder (Literal["text", "vision"] | None): Which configured embedder a vector index uses.
+        dtype (Literal["f32", "f16", "i8"]): Precision a vector index is built in. ``f16`` takes half the space of
+            ``f32`` with the same ranking for practical purposes; ``i8`` halves it again and costs some recall. An
+            index already built keeps its own precision until it is rebuilt.
         model_tag (str | None): Written back on the first build. On every later open it is compared against
             the embedder's own tag: a mismatch means the vectors in the index and the vectors a query would
             produce live in unrelated spaces, and the cosines between them are noise. The planner refuses
@@ -302,6 +305,7 @@ class IndexSpec(BaseModel):
     memory_type: MemoryType
     kind: IndexKind
     embedder: Literal["text", "vision"] | None = None
+    dtype: Literal["f32", "f16", "i8"] = "f16"
     model_tag: str | None = None
 
 

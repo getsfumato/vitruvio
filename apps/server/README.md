@@ -259,7 +259,8 @@ Upgrade every worker before sending `output`: an older one rejects the job.
 
 Set `VITRUVIO_SERVER_EMBEDDING_PROFILES` to a JSON object mapping exact model
 tags to server-managed embedding tables (the same shape as `config.embedding`).
-A single declared tag in a verified snapshot can select a matching profile.
+A single declared model in a verified snapshot can select a matching profile. The
+tags are compared without their dtype, since stored precision does not change the model.
 Explicit request configuration takes precedence. The endpoint allowlist
 applies to both paths. Deploy only approved models and restart the service
 after changing profiles. Search reports `data.embedding.declared` and

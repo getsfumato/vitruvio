@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import gzip
 import sqlite3
+from collections.abc import Sequence
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -22,6 +24,8 @@ from vitruvio.embeddings import (
     MemoryCache,
     Modality,
     ModelTag,
+    TextRole,
+    Vector,
     cache_key,
     explain_mismatch,
     resolve,
@@ -35,6 +39,7 @@ from vitruvio.indices import (
     chunk,
 )
 from vitruvio.indices import format as envelope
+from vitruvio.indices.precision import as_vector, pack, width
 from vitruvio.indices.vector import REFERENCE_TEXTS
 
 
@@ -332,7 +337,9 @@ class TestVectorIndex:
         identities = [f"sha256:{position:064x}" for position in range(5)]
         scores = [1.0, 0.9, 0.8, 0.7, 0.6]
         index._rows = {key: (identity, "text", 0, None, b"") for key, identity in enumerate(identities)}
-        index._vectors = {key: (score, (1.0 - score * score) ** 0.5) for key, score in enumerate(scores)}
+        index._vectors = {
+            key: pack((score, (1.0 - score * score) ** 0.5), index.dtype) for key, score in enumerate(scores)
+        }
         index._table = type(index._table)(identities)
         allow = index.ordinals_for([identities[-1]])
 
@@ -346,7 +353,9 @@ class TestVectorIndex:
         owners = [identities[0]] * 8 + identities[1:]
         scores = [1.0 - position * 0.04 for position in range(len(owners))]
         index._rows = {key: (identity, "text", key, None, b"") for key, identity in enumerate(owners)}
-        index._vectors = {key: (score, (1.0 - score * score) ** 0.5) for key, score in enumerate(scores)}
+        index._vectors = {
+            key: pack((score, (1.0 - score * score) ** 0.5), index.dtype) for key, score in enumerate(scores)
+        }
         index._table = type(index._table)(identities)
 
         found = index.lookup(VectorQuery(vector=(1.0, 0.0), exact=True), limit=3)
@@ -370,9 +379,12 @@ class TestVectorIndex:
         index = an_index()
         owners = ["sha256:" + "a" * 64, "sha256:" + "a" * 64, "sha256:" + "b" * 64]
         index._rows = {key: (identity, "text", key, None, b"") for key, identity in enumerate(owners)}
-        index._vectors = {0: (0.2, 0.9797958971), 1: (0.9, 0.4358898944), 2: (-1.0, 0.0)}
+        index._vectors = {
+            key: pack(vector, index.dtype)
+            for key, vector in enumerate([(0.2, 0.9797958971), (0.9, 0.4358898944), (-1.0, 0.0)])
+        }
         monkeypatch.setattr(index.embedder, "embed_text", lambda texts, role=None: [(1.0, 0.0)])
-        assert index.similarities("x") == pytest.approx({owners[0]: 0.9, owners[2]: 0.0})
+        assert index.similarities("x") == pytest.approx({owners[0]: 0.9, owners[2]: 0.0}, abs=1e-3)
 
     def test_similarities_over_nothing_embeds_nothing(self, monkeypatch: pytest.MonkeyPatch) -> None:
         index = an_index()
@@ -399,7 +411,9 @@ class TestVectorIndex:
         owners = [identities[0]] * 8 + identities[1:]
         scores = [1.0 - position * 0.04 for position in range(len(owners))]
         index._rows = {key: (identity, "text", key, None, b"") for key, identity in enumerate(owners)}
-        index._vectors = {key: (score, (1.0 - score * score) ** 0.5) for key, score in enumerate(scores)}
+        index._vectors = {
+            key: pack((score, (1.0 - score * score) ** 0.5), index.dtype) for key, score in enumerate(scores)
+        }
         index._table = type(index._table)(identities)
         probes: list[int] = []
 
@@ -695,8 +709,105 @@ class TestCosineNeedsUnitVectors:
         from vitruvio.indices import VectorIndex
 
         index = VectorIndex(MemoryType.SEMANTIC, embedder=self._embedder("l2"))
-        index._vectors = {0: (1.0, 0.0, 0.0)}
+        index._vectors = {0: pack((1.0, 0.0, 0.0), index.dtype)}
         index._rows = {0: ("sha256:aa", "text", 0, None, b"")}
 
-        with pytest.raises(ValueError, match="zip"):
+        with pytest.raises(ValueError, match="2 dimensions"):
             index._exact_search("text", (1.0, 0.0), 5)
+
+
+class TestPrecision:
+    """How vectors are stored, and what happens to the ones stored before there was a choice."""
+
+    V0_37_5 = Path(__file__).parent / "data" / "vector-v0.37.5.vidx"
+    """Written by the v0.37.5 release from the `semantic_blocks` fixture."""
+
+    @pytest.mark.parametrize(("dtype", "error"), [("f32", 1e-7), ("f16", 3e-4), ("i8", 5e-3)])
+    def test_a_vector_survives_storage_and_is_written_back_unchanged(self, dtype: str, error: float) -> None:
+        vector = FakeEmbedder(dimensions=64).embed_text(["one"], role=TextRole.PASSAGE)[0]
+        packed = pack(vector, dtype)
+        assert len(packed) == width(64, dtype)
+        assert as_vector(packed, dtype) == pytest.approx(vector, abs=error)
+        assert pack([0.0] * 64, dtype)[-64:] == bytes(64), "no direction is not a division by zero"
+
+    @pytest.mark.parametrize("dtype", ["f16", "i8"])
+    def test_a_compact_index_travels_and_ranks_like_the_exact_one(
+        self, dtype: str, semantic_blocks: list[SemanticBlock], content: MemoryContent
+    ) -> None:
+        exact = VectorIndex(MemoryType.SEMANTIC, embedder=FakeEmbedder(dimensions=256), dtype="f32")
+        compact = VectorIndex(MemoryType.SEMANTIC, embedder=FakeEmbedder(dimensions=256), dtype=dtype)
+        for index in (exact, compact):
+            index.build(semantic_blocks, content)
+        received = VectorIndex(MemoryType.SEMANTIC, embedder=FakeEmbedder(dimensions=256))
+        received.load(compact.dump())
+        assert received.dtype == dtype
+        assert received.dump() == compact.dump(), "an index that was only read publishes the same digest"
+        query = VectorQuery(text="fourier")
+        found, expected = received.lookup(query, 4), exact.lookup(query, 4)
+        assert [hit[0] for hit in found] == [hit[0] for hit in expected]
+        assert [hit[1] for hit in found] == pytest.approx([hit[1] for hit in expected], abs=0.01)
+        assert found == compact.lookup(query, 4)
+        assert len(gzip.compress(compact.dump())) < 0.65 * len(gzip.compress(exact.dump()))
+
+    def test_an_index_from_before_the_choice_loads_and_keeps_its_bytes(
+        self, semantic_blocks: list[SemanticBlock], content: MemoryContent, tmp_path: Path
+    ) -> None:
+        old = self.V0_37_5.read_bytes()
+        layer = an_index()
+        layer.load(old)
+        sidecar = tmp_path / "semantic.vector.vidx"
+        sidecar.write_bytes(old)
+        for index in (layer, an_index(home=tmp_path)):
+            index.build(semantic_blocks, content)  # The SDK does this on every open; the blocks are the same.
+            assert index.dtype == "f32"
+            assert index.capability(model_tag=index.expected_model_tag).state == "ready"
+            assert index.dump() == old
+        fresh = VectorIndex(MemoryType.SEMANTIC, embedder=FakeEmbedder(dimensions=32), dtype="f32")
+        fresh.build(semantic_blocks, content)
+        assert layer.lookup(VectorQuery(text="fourier"), 4) == fresh.lookup(VectorQuery(text="fourier"), 4)
+
+    def test_a_new_build_converts_an_old_index_without_embedding_it_again(
+        self, semantic_blocks: list[SemanticBlock], content: MemoryContent, tmp_path: Path
+    ) -> None:
+        class Counting(FakeEmbedder):
+            embedded = 0
+
+            def embed_text(self, texts: Sequence[str], *, role: TextRole = TextRole.PASSAGE) -> list[Vector]:
+                type(self).embedded += len(texts)
+                return super().embed_text(texts, role=role)
+
+        cache = MemoryCache()
+        old = VectorIndex(MemoryType.SEMANTIC, tmp_path, embedder=Counting(dimensions=32), cache=cache, dtype="f32")
+        old.build(semantic_blocks, content)
+        paid = Counting.embedded
+        index = VectorIndex(MemoryType.SEMANTIC, tmp_path, embedder=Counting(dimensions=32), cache=cache)
+        assert index.dtype == "f32"
+        index.build(semantic_blocks[:-1], content)
+        assert index.dtype == "f16"
+        assert ",f16," in (index.model_tag or "")
+        assert Counting.embedded == paid
+
+    def test_only_precision_is_forgiven(self, semantic_blocks: list[SemanticBlock], content: MemoryContent) -> None:
+        index = an_index()
+        index.build(semantic_blocks, content)
+        header, body = envelope.decode(index.dump())
+        for changed in ({"revision": "other"}, {"dtype": "f8"}, {"prompts": "other"}):
+            tag = replace(index._tag(), **changed).render()  # type: ignore[arg-type]
+            data = envelope.encode(header.model_copy(update={"model_tag": tag}), {**body, "model_tag": tag})
+            with pytest.raises(IndexModelMismatchError, match=next(iter(changed))):
+                an_index().load(data)
+
+    @pytest.mark.parametrize("damage", ["short", "future"])
+    def test_a_layer_it_cannot_read_is_refused_and_not_misread(
+        self, damage: str, semantic_blocks: list[SemanticBlock], content: MemoryContent
+    ) -> None:
+        """As the SDK's own error, which leaves the brain usable without this index."""
+        index = an_index()
+        index.build(semantic_blocks, content)
+        header, body = envelope.decode(index.dump())
+        if damage == "short":
+            body["vectors"] = body["vectors"][:-1]
+        else:
+            header = header.model_copy(update={"body_version": 3})
+        with pytest.raises(DistributionError):
+            an_index().load(envelope.encode(header, body))

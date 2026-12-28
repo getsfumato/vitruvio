@@ -76,6 +76,19 @@ said — so `vitruvio.runtime.vouch` closes that gap, in the one place allowed t
 **un-vouches** rather than merely reporting when an index turns out unpublishable. The upstream ask
 (`Brain.vouch(memory_type)`) is documented in that module; it would delete it.
 
+### Precision is recorded, and is not identity
+
+*Added with layer format 2.* The tag records the dtype of the vectors held, and the dtype alone may differ between a
+layer and the index that reads it: a full-precision probe scores against either, so refusing would have made every brain
+published before `f16` unsearchable. Every other field still has to match exactly.
+
+An index keeps the precision it was loaded in until the next build, and an `f32` index is still written in layer
+format 1. So an index that was only read reproduces its own bytes and digest, and older releases read it. They refuse
+any other dtype by its tag, before looking at a body they would misread. The two reference vectors stay in `f32`,
+because they decide whether a runtime is trusted.
+
+In memory a vector is held packed, exactly as it travels, and is widened only while it is scored.
+
 ## Consequences
 
 - **Round-trip equality of results, never of bytes.** `dump()/load()` is asserted by search behaviour. HNSW internals

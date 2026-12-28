@@ -18,6 +18,7 @@ from urllib.parse import urlsplit
 
 import tomli_w
 
+from vitruvio.embeddings.tag import without_precision
 from vitruvio.kernel import ConfigError, ExitCode, ProjectConfig, UsageError, VitruvioError, load_project, resolve
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.ops.remote import RemoteArtifact, resolve_artifact
@@ -301,12 +302,15 @@ def select_query_model(installed: InstalledBrain, root: Path, brain: BrainRef, c
     """Only operator-registered exact tags can select an encoder for a caller."""
     if config.embedding:
         return
-    declared = declared_models(installed.service)
+    # The precision a layer was stored in does not change which model encodes a query for it, and a brain written across
+    # an upgrade holds two.
+    declared = {without_precision(tag) for tag in declared_models(installed.service)}
     if len(declared) != 1:
         return
     mapping = json.loads(os.environ.get("VITRUVIO_SERVER_EMBEDDING_PROFILES", "{}"))
-    if declared[0] in mapping:
-        selected = config.model_copy(update={"embedding": mapping[declared[0]]})
+    profile = next((mapping[tag] for tag in mapping if without_precision(tag) in declared), None)
+    if profile is not None:
+        selected = config.model_copy(update={"embedding": profile})
         replacement = make_service(root, brain, selected)
         installed.service.session.close()
         installed.service = replacement
@@ -328,7 +332,7 @@ def embedding_report(installed: InstalledBrain, consulted: dict[str, list[str]])
     }
     semantic = bool(tags) and not any(tags.values())
     warnings = list(installed.warnings)
-    if declared and set(tags) != set(declared):
+    if declared and {without_precision(tag) for tag in tags} != {without_precision(tag) for tag in declared}:
         warnings.append(f"Embedding mismatch: declared {declared}, effective {sorted(tags)}")
     if not semantic:
         warnings.append(f"Semantic ranking was not used. Declared embedding models: {declared}")

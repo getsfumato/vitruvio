@@ -236,6 +236,7 @@ class RetrievalOps:
                     cast(DegradationResult, item.model_dump(mode="json")) for item in explanation.degradations
                 ],
             }
+            from vitruvio.embeddings.tag import without_precision
             from vitruvio.indices import VectorIndex
 
             declared = self.config.project.text_embedder
@@ -252,7 +253,7 @@ class RetrievalOps:
             plan["used_embeddings"] = sorted({index.expected_model_tag for index in used})
             stored_tags = (
                 {
-                    ref.embedding_model
+                    without_precision(ref.embedding_model)
                     for ref in brain.snapshot().modules.values()
                     if ref.embedding_model and ref.index_digest
                 }
@@ -261,7 +262,9 @@ class RetrievalOps:
             )
             hashing = any(index.embedder.tag.is_fallback for index in used)
             missing = mode == "semantic" and not used
-            changed = stored_tags and not stored_tags.issubset(plan["used_embeddings"])
+            changed = stored_tags and not stored_tags.issubset(
+                {without_precision(tag) for tag in plan["used_embeddings"]}
+            )
             if missing or changed or (hashing and (not declared.is_fallback or mode == "semantic")):
                 plan["degradations"].append(
                     {

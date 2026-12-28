@@ -107,3 +107,53 @@ def test_no_implicit_profile_for_unknown_or_ambiguous_snapshot(tags, monkeypatch
     installed = Mock(spec=brain.InstalledBrain, service=original)
     brain.select_query_model(installed, tmp_path, BrainRef(repository="example/parity", tag="v1"), BrainConfig())
     assert installed.service is original
+
+
+def test_searching_one_module_of_a_brain_in_two_precisions_is_no_mismatch(monkeypatch):
+    from unittest.mock import Mock
+
+    from boltzmann.blocks.memory_type import MemoryType
+
+    from vitruvio.embeddings import ModelTag
+    from vitruvio.indices import VectorIndex
+
+    def tag(dtype, model="e5"):
+        return ModelTag(provider="local-st", model=model, revision="r1", dimensions=8, dtype=dtype).render()
+
+    vector = Mock(spec=VectorIndex, expected_model_tag=tag("f32"))
+    vector.embedder = Mock(tag=Mock(is_fallback=False))
+    service = Mock()
+    service.session.brain.return_value.indices = {MemoryType.CANONICAL: [vector]}
+    installed = Mock(service=service, warnings=[])
+    monkeypatch.setattr(brain, "declared_models", lambda _: [tag("f16"), tag("f32")])
+    assert brain.embedding_report(installed, {"canonical": ["vector"]})[1] == []
+
+    monkeypatch.setattr(brain, "declared_models", lambda _: [tag("f16", model="bge")])
+    assert "Embedding mismatch" in brain.embedding_report(installed, {"canonical": ["vector"]})[1][0]
+
+
+@pytest.mark.parametrize("precisions", [["f16"], ["f16", "f32"]])
+def test_a_profile_applies_whatever_precision_the_vectors_are_stored_in(precisions, monkeypatch, tmp_path):
+    from unittest.mock import Mock
+
+    from vitruvio.embeddings import ModelTag
+
+    def tag(dtype, revision="r1"):
+        return ModelTag(provider="hashing", model="bow", revision=revision, dimensions=8, dtype=dtype).render()
+
+    monkeypatch.setenv(
+        "VITRUVIO_SERVER_EMBEDDING_PROFILES",
+        json.dumps({tag("f32"): {"text": {"provider": "hashing", "model": "bow", "dims": 8}}}),
+    )
+    target = BrainRef(repository="example/parity", tag="v1")
+    monkeypatch.setattr(brain, "declared_models", lambda _: [tag(dtype) for dtype in precisions])
+    monkeypatch.setattr(brain, "make_service", lambda *_args: Mock())
+    installed = Mock(spec=brain.InstalledBrain, service=Mock())
+    original = installed.service
+    brain.select_query_model(installed, tmp_path, target, BrainConfig())
+    assert installed.service is not original
+
+    monkeypatch.setattr(brain, "declared_models", lambda _: [tag("f16", revision="r2")])
+    installed.service = original
+    brain.select_query_model(installed, tmp_path, target, BrainConfig())
+    assert installed.service is original, "any other difference is a different model"

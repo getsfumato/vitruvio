@@ -118,6 +118,8 @@ class VitruvioIndex(AbstractIndex):
     KIND: ClassVar[IndexKind]
     REBUILDABLE: ClassVar[bool] = True
     BODY_VERSION: ClassVar[int] = 1
+    READABLE_VERSIONS: ClassVar[frozenset[int]] = frozenset()
+    """Body versions this build reads, when that is more than the one it writes."""
     ENGINE: ClassVar[str] = "python"
 
     def __init__(self, memory_type: MemoryType, home: Path | None = None, *, autoload: bool = True) -> None:
@@ -402,7 +404,10 @@ class VitruvioIndex(AbstractIndex):
         header, body = found
         if header.kind != self.KIND.value or header.memory_type != self.memory_type.value:
             return
-        if header.body_version != self.BODY_VERSION or header.projection_id != PROJECTION_ID:
+        if (
+            header.body_version not in (self.READABLE_VERSIONS or {self.BODY_VERSION})
+            or header.projection_id != PROJECTION_ID
+        ):
             # A structural index is cheap to rebuild. The same block set projected under different field policy is
             # a different index even when its body encoding did not change; loading either stale form would make a
             # newly indexed key answer confident false negatives.
