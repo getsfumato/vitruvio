@@ -407,10 +407,15 @@ FRENCH = "Le phare fut allumé en 1850 par un vieux marin"
     ("text", "ignored"),
     [
         ("when was the lighthouse of the harbour lit", "the query is in 'en' and the brain in 'es'"),
-        (FRENCH, "words of the query are in no block"),
+        ("what is the repair for the broken pump", "the query is in 'en' and the brain in 'es'"),
+        (FRENCH, None),
         ("cuando se encendió el faro del puerto", None),
+        ("cómo se arregla el ascensor averiado del ayuntamiento", None),
         ("Faro Querandí", None),
         ("The Beatles", None),
+        ("The Old Man and the Sea", None),
+        ("what is the repair for the broken pump E4032", None),
+        ("warum gibt es keinen Strom", None),
     ],
 )
 def test_words_are_ignored_only_where_the_brain_does_not_use_them(
@@ -424,6 +429,8 @@ def test_words_are_ignored_only_where_the_brain_does_not_use_them(
         "El faro del puerto se encendió en 1850 para que los barcos no se perdieran.",
         "El guardián vivía en la torre con su familia y la cuidaba todas las noches.",
         "The Beatles es el nombre de una banda que nunca tocó en el puerto.",
+        "The Old Man and the Sea es una novela que se desarrolla en el mar.",
+        "El código E4032 aparece cuando la bomba de agua se queda sin presión.",
     ):
         service.register(Evidence.from_bytes(body.encode(), origin=f"test://{body[:9]}", media_type="text/markdown"))
 
@@ -433,17 +440,17 @@ def test_words_are_ignored_only_where_the_brain_does_not_use_them(
 
     if ignored is None:
         assert reasons == []
-        assert weights["TermScan"] > 0
+        assert weights["TermScan"] > 0.1
     else:
         assert len(reasons) == 1
         assert ignored in reasons[0]
-        assert weights["TermScan"] == 0
+        assert 0 < weights["TermScan"] < 0.001
     # What the caller of a search sees.
     found = service.search(text)
     assert [item["detail"] for item in found["plan"]["degradations"] if item["kind"] == "words_ignored"] == reasons
 
 
-def test_words_count_again_when_the_vectors_cannot_answer(
+def test_words_still_rank_when_the_vectors_cannot_answer(
     config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
@@ -468,3 +475,50 @@ def test_words_count_again_when_the_vectors_cannot_answer(
     kinds = {item["kind"] for item in found["plan"]["degradations"]}
     assert {"words_ignored", "embedder_unavailable"} <= kinds
     assert [match["score"] for match in found["matches"]] == ["1.00"]
+
+
+def test_words_order_what_a_filter_leaves_of_a_question_in_another_language(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vectors found something, and the filter removed it. What is left still has a best match."""
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    sources = [_register(service, name) for name in ("Uno", "Dos")]
+
+    def commit(source: str, texts: list[str]) -> None:
+        candidates = [
+            {
+                "memory_type": "semantic",
+                "payload": {"kind": "fact", "label": f"{source[7:11]} {number}", "statement": text},
+                "evidence": [source],
+                "locator": "lines:1-1",
+            }
+            for number, text in enumerate(texts)
+        ]
+        service.commit_candidates({"candidates": candidates}, service.define_task(source, allowed=["semantic"]))
+
+    commit(sources[0], [f"El barco número {n} de la flota se hundió en el puerto." for n in range(200)])
+    commit(sources[1], ["El faro Querandí se encendió en 1922.", *(f"Lugar {n} de la costa, 1922." for n in range(5))])
+
+    found = service.search(
+        "when was the Querandí lighthouse lit in 1922", evidence=[sources[1]], memory_types=["semantic"], limit=2
+    )
+
+    assert "words_ignored" in {item["kind"] for item in found["plan"]["degradations"]}
+    assert "recall_floor_lowered" not in {item["kind"] for item in found["plan"]["degradations"]}
+    assert "Querandí" in str(found["matches"][0]["content"])
+
+
+def test_relations_are_not_followed_from_a_word_match_that_does_not_vote() -> None:
+    from vitruvio.planner import fusion
+    from vitruvio.planner.execute import seeds_for
+
+    candidates: dict[str, fusion.Candidate] = {}
+    fusion.accumulate(candidates, "TermScan", [("word", 1.0), ("both", 0.5)])
+    muted = frozenset({"TermScan"})
+    assert seeds_for(candidates.values(), muted) == ("word", "both"), "nothing else was found"
+
+    fusion.accumulate(candidates, "BruteVector", [("both", 0.9), ("meaning", 0.8)])
+    assert seeds_for(candidates.values(), muted) == ("both", "meaning")
+    assert seeds_for(candidates.values(), frozenset()) == ("word", "both", "meaning")

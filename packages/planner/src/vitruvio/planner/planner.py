@@ -25,7 +25,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from collections.abc import Mapping, Sequence
+from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
@@ -53,13 +53,7 @@ from vitruvio.planner.explain import (
     StatsExplain,
     describe_plan,
 )
-from vitruvio.planner.intent import (
-    UNSEEN_THRESHOLD,
-    Intent,
-    admissible_generators,
-    classify,
-    reads_as_a_sentence,
-)
+from vitruvio.planner.intent import UNSEEN_THRESHOLD, Intent, admissible_generators, classify
 from vitruvio.planner.ir import Metrics, Op, Plan
 from vitruvio.stats import ModuleStats
 
@@ -531,7 +525,7 @@ class CostBasedPlanner:
     ) -> str | None:
         """Why word matches would only mislead here, or ``None`` when they should count as usual."""
         from vitruvio.indices import InvertedIndex, query_groups, tokenize
-        from vitruvio.indices.text import TELLING_WORDS, told_language
+        from vitruvio.indices.text import TELLING_WORDS, is_identifier, told_language
 
         indices: list[InvertedIndex] = []
         for memory_type, module in modules.items():
@@ -544,22 +538,28 @@ class CostBasedPlanner:
             index = module.indices.get(IndexKind.INVERTED.value)
             if isinstance(index, InvertedIndex):
                 indices.append(index)
-        if not indices or not reads_as_a_sentence(query.text):
-            # A name reads the same in every language, and a name is what words find best.
-            return None
-
         tokens = tokenize(query.text)
         asked = told_language({language: sum(t in words for t in tokens) for language, words in TELLING_WORDS.items()})
         counts = [index.telling_words() for index in indices]
         held = told_language({language: sum(count[language] for count in counts) for language in TELLING_WORDS})
-        if asked and held and asked != held:
-            return f"the query is in {asked!r} and the brain in {held!r}, so matching words carry no weight"
+        if asked is None or held is None or asked == held:
+            return None
 
+        def seen(group: Iterable[str]) -> bool:
+            return any(index.holds(group) for index in indices)
+
+        if any(is_identifier(token) and any(map(seen, query_groups(token))) for token in tokens):
+            # A code is the same in every language, and only words find it.
+            return None
         groups = query_groups(query.text)
-        unseen = sum(not any(index.holds(group) for index in indices) for group in groups)
-        if groups and unseen / len(groups) > UNSEEN_THRESHOLD:
-            return f"{unseen} of {len(groups)} words of the query are in no block, so matching words carry no weight"
-        return None
+        unseen = sum(not seen(group) for group in groups)
+        if unseen <= UNSEEN_THRESHOLD * len(groups):
+            # A title or a term quoted from the brain, or a brain that holds both languages.
+            return None
+        return (
+            f"the query is in {asked!r} and the brain in {held!r}, and {unseen} of its {len(groups)} words are in no "
+            "block, so matching words only break ties"
+        )
 
     @staticmethod
     def _ranked_by_meaning(

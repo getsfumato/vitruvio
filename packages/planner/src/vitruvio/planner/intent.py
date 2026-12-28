@@ -50,14 +50,16 @@ OOV_THRESHOLD = 0.5
 """Above this fraction of unseen terms, a lexical plan cannot answer the query whatever else it looks like."""
 
 
-def reads_as_a_sentence(text: str) -> bool:
-    """Whether a query is worded as language rather than as a name or a list of keywords."""
-    tokens = text.lower().split()
-    return len(tokens) >= NATURAL_LANGUAGE_TOKENS or any(token in INTERROGATIVES for token in tokens)
+UNSEEN_THRESHOLD = 0.3
+"""Above this fraction of words that occur nowhere in the brain, a question in another language is not quoting it.
 
+Measured over three public sets of questions. A lower one also silences titles and terms that the brain does hold, and a
+higher one leaves accidents in: at 0.6 half of the gain is lost.
+"""
 
-UNSEEN_THRESHOLD = 0.4
-"""Above this fraction of words that occur nowhere in the brain, the ones that do occur are accidents."""
+TIE_BREAK = 1e-4
+"""The weight of a word match that should not vote. Too small to move anything the vectors found, whatever the ranks,
+and enough to keep the order of what only words found."""
 
 
 class IntentKind(StrEnum):
@@ -124,8 +126,7 @@ class Intent:
         recall_floor (float): The minimum expected recall an admissible plan must reach.
         features (tuple[str, ...]): Which rules fired, so a classification can be explained rather than trusted.
         out_of_vocabulary (float): Fraction of query terms no index has seen.
-        muted (Mapping[str, float]): Weights set to zero because words cannot answer this query here. They return
-            when the vectors turn out not to answer it either.
+        muted (frozenset[str]): Generators that only break ties, because words cannot answer this query here.
         muted_because (str | None): Why, for the caller.
     """
 
@@ -135,7 +136,7 @@ class Intent:
     recall_floor: float = 0.9
     features: tuple[str, ...] = ()
     out_of_vocabulary: float = 0.0
-    muted: Mapping[str, float] = field(default_factory=dict)
+    muted: frozenset[str] = frozenset()
     muted_because: str | None = None
 
     def without_words(self, reason: str) -> Intent:
@@ -143,14 +144,12 @@ class Intent:
         This intent for a query whose words the brain does not use, such as one in another language.
 
         The few words that do match are names and accidents. Fusing them with equal standing pushes the passages
-        found by meaning down, and a smaller weight does not help: rank fusion rewards any second opinion.
+        found by meaning down, and half the weight does not help: rank fusion rewards any second opinion.
         """
-        muted = {name: self.weights.get(name, 0.5) for name in ("TermScan", "SeqScan")}
-        silent = dict.fromkeys(muted, 0.0)
+        muted = frozenset({"TermScan", "SeqScan"})
         return replace(
             self,
-            weights={**self.weights, **silent},
-            authority={**self.authority, **silent},
+            weights={**self.weights, **dict.fromkeys(muted, TIE_BREAK)},
             features=(*self.features, reason),
             muted=muted,
             muted_because=reason,
@@ -207,7 +206,7 @@ def classify(
         elif out_of_vocabulary > OOV_THRESHOLD:
             kind = IntentKind.SEMANTIC
             features = [f"out-of-vocabulary ratio {out_of_vocabulary:.2f}: not answerable lexically"]
-        elif reads_as_a_sentence(stripped):
+        elif len(tokens) >= NATURAL_LANGUAGE_TOKENS or any(token in INTERROGATIVES for token in tokens):
             kind = IntentKind.SEMANTIC
             features = ["reads as a sentence rather than a keyword list"]
         elif tokens:

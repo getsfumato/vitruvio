@@ -297,16 +297,22 @@ def told_language(counts: Mapping[str, int]) -> str | None:
     The language that function-word counts point to, or ``None`` when they do not.
 
     Unlike :func:`guess_language`, which always answers because a stemmer has to be chosen, this one may decline. A
-    label, a name or a formula has no function words, and neither language should be assumed for it.
+    label, a name or a formula has no function words, and neither language should be assumed for it. One alone says
+    little: ``in`` is also Italian, and ``es`` is also German.
 
     Args:
         counts (Mapping[str, int]): Occurrences of :data:`TELLING_WORDS`, by language.
 
     Returns:
-        str | None: The language with at least four fifths of them.
+        str | None: The language with at least two of them, and four fifths of the total.
     """
     total = sum(counts.values())
-    return next((language for language, count in counts.items() if total and count >= 0.8 * total), None)
+    return next((language for language, count in counts.items() if count >= max(2, 0.8 * total)), None)
+
+
+def is_identifier(token: str) -> bool:
+    """Whether a token is a code, such as ``e4032``. A number of up to four digits may be a year or a quantity."""
+    return any(character.isdigit() for character in token) and not (token.isdigit() and len(token) <= 4)
 
 
 def stem(token: str, language: str) -> str:

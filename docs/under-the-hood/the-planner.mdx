@@ -57,18 +57,19 @@ Three layers, and the stratification is how pruning happens without violating th
 
 Fusion ranks a passage higher when two indices agree on it. That fails for a question in another language: the only
 words it shares with the brain are names and accidents, and one of those is enough to outrank the passage the vectors
-found. A smaller weight does not help, because fusion rewards any second opinion.
+found. Half the weight does not help, because fusion rewards any second opinion.
 
-The planner gives word matches no weight when two things hold:
+Word matches then only break ties. That happens when all of these hold:
 
-- The question reads as a sentence. A name or a short list of keywords is the same in every language, and words are
-  what finds it best.
-- Its function words belong to another language than the brain's, or more than 40% of its other words occur in no
-  block.
+- The function words of the question belong to one language and the brain's to another. English and Spanish are told
+  apart, and two such words are needed. Any other language counts as unknown, and nothing changes for it.
+- More than 30% of the other words occur in no block. A title quoted from the brain, or a question in the second
+  language of a mixed brain, usually stays under that.
+- The question holds no code that the brain has, such as `E4032`.
 
-This needs a semantic embedder, and a vector index in every module being searched. `plan.degradations` then carries
-`words_ignored` with the reason. If the vectors cannot answer, for example because the model is offline, word matches
-count again. `--mode lexical` never ignores them.
+It also needs a semantic embedder, and a vector index in every module being searched. `plan.degradations` carries
+`words_ignored` with the reason. If the vectors cannot answer, for example because the model is offline, the order the
+words give is what remains. `--mode lexical` is never affected.
 
 ## Reading `explain`
 
