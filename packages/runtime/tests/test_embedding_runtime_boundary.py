@@ -311,3 +311,40 @@ def test_vectors_that_cannot_be_read_leave_the_rest_searchable(
     writer = BrainService(_in_precision(config, "f32"))
     _register(writer, "Wavelets")
     assert len(writer.search("detail")["matches"]) == 2
+
+
+@pytest.mark.parametrize("semantic", [True, False])
+def test_a_small_brain_uses_the_vectors_that_carry_meaning(
+    config: ResolvedConfig, semantic: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A scan of a few blocks is cheaper than one embedding, and it cannot find an answer that shares no word."""
+    if semantic:
+        monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    _register(service, "Fourier")
+    _register(service, "Wavelets")
+
+    found = service.search("something worded otherwise")
+    consulted = {name for names in found["plan"]["indices_consulted"].values() for name in names}
+    assert ("vector" in consulted) is semantic
+    assert bool(found["matches"]) is semantic
+    asked = service.search("something worded otherwise", mode="semantic")
+    assert "vector" in asked["plan"]["indices_consulted"]["canonical"], "semantic mode asks for vectors by name"
+    lexical = service.search("Fourier detail", mode="lexical")
+    assert "vector" not in lexical["plan"]["indices_consulted"].get("canonical", [])
+    assert "inverted" in lexical["plan"]["indices_consulted"].get("canonical", []), "not a scan of every block"
+    assert lexical["matches"]
+
+
+def test_part_of_a_word_is_still_found_when_no_index_matches(service: BrainService) -> None:
+    """An index matches whole words. An empty answer from a small brain has to mean that nothing is there."""
+    _register(service, "Fourier")
+    _register(service, "Wavelets")
+
+    found = service.search("avelet")
+
+    assert len(found["matches"]) == 1
+    assert "matched_parts_of_words" in {item["kind"] for item in found["plan"]["degradations"]}
+    assert "matched_parts_of_words" not in {item["kind"] for item in service.search("wavelets")["plan"]["degradations"]}
+    assert service.search("zzzz")["matches"] == []

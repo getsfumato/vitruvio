@@ -109,7 +109,8 @@ class Intent:
         kind (IntentKind): The shape.
         weights (Mapping[str, float]): Per-generator fusion weights.
         authority (Mapping[str, float]): Per-generator coverage priors, all strictly below 1.0 except for an
-            exhaustive scan and an exact lookup, which genuinely do see everything.
+            exact lookup and an exhaustive scan. The planner lowers the scan's to a term scan's when the brain can
+            also be searched by meaning, which a scan cannot see.
         recall_floor (float): The minimum expected recall an admissible plan must reach.
         features (tuple[str, ...]): Which rules fired, so a classification can be explained rather than trusted.
         out_of_vocabulary (float): Fraction of query terms no index has seen.

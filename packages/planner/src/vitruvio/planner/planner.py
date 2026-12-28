@@ -26,7 +26,8 @@ import hashlib
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
+from functools import partial
 from typing import Any
 
 from boltzmann.blocks.memory_type import MemoryType
@@ -34,7 +35,7 @@ from boltzmann.indices.base import IndexKind
 from boltzmann.module.ledger import Ledger
 from boltzmann.module.module import Module
 from boltzmann.query.evidence import EvidenceBundle
-from boltzmann.query.request import Query
+from boltzmann.query.request import Query, RetrievalMode
 
 from vitruvio.kernel import PlannerConfig
 from vitruvio.planner.cost import (
@@ -52,7 +53,7 @@ from vitruvio.planner.explain import (
     StatsExplain,
     describe_plan,
 )
-from vitruvio.planner.intent import classify
+from vitruvio.planner.intent import Intent, admissible_generators, classify
 from vitruvio.planner.ir import Metrics, Op, Plan
 from vitruvio.stats import ModuleStats
 
@@ -62,6 +63,20 @@ RESERVE_FACTOR = 1
 A ``Resolve`` or ``Verify`` drop can then be backfilled from the spillover rather than shortening the bundle. If the
 reserve empties, fewer are returned and ``truncated`` says so.
 """
+
+
+SCAN_AUTHORITY = 0.6
+"""How much of a term scan's authority an exhaustive scan has where both can run.
+
+Measured over three public sets of questions: the scan put the answer among the first ten between 0.56 and 0.87 times
+as often as BM25 did.
+"""
+
+
+PARTS_OF_WORDS = Degradation(
+    kind="matched_parts_of_words",
+    detail="no index matched the query, so every block was read for parts of its words",
+)
 
 
 @dataclass(frozen=True, slots=True)
@@ -249,7 +264,7 @@ class CostBasedPlanner:
         """Plan, optionally execute, and explain. The one path all three public methods share."""
         started = time.perf_counter()
         scopes = self._scopes(query, modules)
-        capabilities = self.capabilities(modules)
+        capabilities = self._without_hashed_words(query, modules, self.capabilities(modules))
         predicates = self._predicates(query, scopes, capabilities)
         intent = self._classify(query, modules, scopes, capabilities)
 
@@ -334,19 +349,16 @@ class CostBasedPlanner:
             degradations.append(floor_note)
 
         if execute:
-            from vitruvio.planner.execute import Executor
-
-            executor = Executor(
-                planner=self,
-                modules=modules,
-                query=query,
-                intent=intent,
-                capabilities=capabilities,
-                analyze=analyze,
+            run = partial(
+                self._execute, query=query, modules=modules, intent=intent, capabilities=capabilities, analyze=analyze
             )
-            bundle, metrics, prelude, extra = executor.run(chosen_plan)
-            self._last.spans = executor.spans
+            bundle, metrics, prelude, extra = run(chosen_plan)
             degradations.extend(extra)
+            scan = None if bundle.matches else self._last_resort(costed, chosen_plan, intent)
+            if scan is not None:
+                bundle, metrics, prelude, extra = run(scan[0])
+                chosen_plan, chosen_estimates, chosen_recall, chosen_objective, _, _ = scan
+                degradations.extend([*extra, *([PARTS_OF_WORDS] if bundle.matches else [])])
 
         explanation = Explanation(
             query_digest=_digest(query),
@@ -445,7 +457,7 @@ class CostBasedPlanner:
             if stats is not None:
                 predicates |= frozenset(stats.graph.predicates)
 
-        return classify(
+        intent = classify(
             query.text,
             mode=query.hints.mode,
             has_filters=self._has_filters(query),
@@ -453,6 +465,97 @@ class CostBasedPlanner:
             out_of_vocabulary=ratio,
             known_predicates=predicates,
         )
+        content = [scope for scope in scopes if scope != MemoryType.PROVENANCE.value]
+        indexed = bool(content) and all(capabilities.has(scope, IndexKind.INVERTED) for scope in content)
+        if "TermScan" in intent.authority and (indexed or self._ranks_by_meaning(query, modules, scopes, capabilities)):
+            # The scan reads every block, and ranks them by how many words they share. It finds the answer and buries
+            # it, so where an index can rank, a recall of 1.0 would let the scan win on every small brain.
+            scan = SCAN_AUTHORITY * intent.authority["TermScan"]
+            return replace(intent, authority={**intent.authority, "SeqScan": scan})
+        return intent
+
+    @staticmethod
+    def _without_hashed_words(
+        query: Query, modules: Mapping[MemoryType, Module], capabilities: Capabilities
+    ) -> Capabilities:
+        """
+        Leave the hashing embedder's vectors out where the lexical index can answer.
+
+        They hold the same words with collisions and without weights. Fused as a second opinion, they pushed the
+        right block out of first place for half of the questions BM25 had answered. Semantic mode still uses them,
+        because it asks for vectors by name.
+        """
+        from vitruvio.indices import VectorIndex
+
+        if query.hints.mode is RetrievalMode.SEMANTIC:
+            return capabilities
+        usable = dict(capabilities.usable)
+        for memory_type, module in modules.items():
+            scope = memory_type.value
+            index = module.indices.get(IndexKind.VECTOR.value)
+            if (
+                isinstance(index, VectorIndex)
+                and not index.embedder.tag.is_semantic
+                and capabilities.has(scope, IndexKind.INVERTED)
+            ):
+                usable[scope] = usable[scope] - {IndexKind.VECTOR.value}
+        return replace(capabilities, usable=usable)
+
+    @staticmethod
+    def _ranks_by_meaning(
+        query: Query,
+        modules: Mapping[MemoryType, Module],
+        scopes: Sequence[str],
+        capabilities: Capabilities,
+    ) -> bool:
+        """Whether this query may use an index whose vectors carry meaning. Hashed features do not: they are words."""
+        from vitruvio.indices import VectorIndex
+
+        permitted = admissible_generators(query.hints.mode)
+        if permitted is not None and "VectorSearch" not in permitted:
+            return False
+        return any(
+            isinstance(index, VectorIndex) and index.embedder.tag.is_semantic
+            for memory_type, module in modules.items()
+            if memory_type.value in scopes and capabilities.has(memory_type.value, IndexKind.VECTOR)
+            for index in module.indices.values()
+        )
+
+    def _execute(
+        self,
+        plan: Plan,
+        *,
+        query: Query,
+        modules: dict[MemoryType, Module],
+        intent: Intent,
+        capabilities: Capabilities,
+        analyze: bool,
+    ) -> tuple[EvidenceBundle, Metrics, float, list[Degradation]]:
+        """Run one plan, and keep the spans it matched for the caller that reads them next."""
+        from vitruvio.planner.execute import Executor
+
+        executor = Executor(
+            planner=self, modules=modules, query=query, intent=intent, capabilities=capabilities, analyze=analyze
+        )
+        found = executor.run(plan)
+        self._last.spans = executor.spans
+        return found
+
+    def _last_resort(self, costed: Sequence[Any], chosen: Plan, intent: Intent) -> Any | None:
+        """
+        The scan to run when the indices matched nothing, or ``None`` where it is not worth its cost.
+
+        The indices match whole words, and the scan matches parts of them. While reading everything costs less than a
+        miss is worth, an empty answer has to mean that nothing is there.
+        """
+        if "TermScan" not in intent.authority:
+            return None
+        for entry in costed:
+            plan, estimates = entry[0], entry[1]
+            if {plan[node].op for node in plan.generators()} == {Op.SEQ_SCAN}:
+                worthwhile = estimates.total_cost <= self._objective.miss_cost
+                return entry if worthwhile and plan.signature != chosen.signature else None
+        return None
 
     @staticmethod
     def _has_filters(query: Query) -> bool:
@@ -580,6 +683,9 @@ class CostBasedPlanner:
         The rule is about not trusting one index when another could corroborate. Where there is only one, the honest
         choice is between using it and scanning exhaustively, and that choice belongs to the cost model: the scan wins
         on a small module, where reading every block is cheaper than a probe, and loses at scale.
+
+        One that the query's mode rules out cannot corroborate either. Counted, the vectors made every plan of a lexical
+        query that used the inverted index invalid, and left the scan.
         """
         kinds: set[str] = set()
         for scope in scopes:
@@ -589,7 +695,8 @@ class CostBasedPlanner:
                 kinds.add("VectorSearch")
             if query.hints.expand_depth > 0 and capabilities.has(scope, IndexKind.GRAPH):
                 kinds.add("GraphExpand")
-        return kinds
+        permitted = admissible_generators(query.hints.mode)
+        return kinds if permitted is None else kinds & permitted
 
     def _stale(self, scopes: Sequence[str]) -> bool:
         """Whether any scope's statistics are stale, which bypasses the plan cache."""

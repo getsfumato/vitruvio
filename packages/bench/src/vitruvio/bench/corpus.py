@@ -2,10 +2,8 @@
 
 Two reasons this exists rather than a fixture directory.
 
-**Scale.** Below a few hundred blocks an exhaustive scan legitimately *wins* every plan comparison -- reading every
-block costs less than one query embedding -- so a small corpus would pass every planner test without exercising a
-single index path. The crossover from exhaustive to indexed is the central claim of the cost model, and it can only be
-observed on a corpus large enough for it to happen.
+**Scale.** Among a handful of blocks almost any ranking puts the answer in the first ten, so a small corpus would pass
+every planner test whatever the plan did.
 
 **Ground truth.** The corpus is generated *from* its relevance judgements rather than judged afterwards, so recall is
 measurable rather than estimated. Each query has a known answer set, and a plan either finds it or does not.
@@ -129,8 +127,8 @@ def generate(
 
     Args:
         path (Path): Where to create the brain.
-        blocks (int): How many semantic blocks to write. The default is deliberately above the few hundred at which
-            an exhaustive scan stops winning, so index paths are actually exercised.
+        blocks (int): How many semantic blocks to write. The default is large enough for a poor ranking
+            to lose the answer.
         seed (int): Makes the corpus reproducible. No wall-clock time is read, so two machines produce identical
             brains and a benchmark comparison is meaningful.
         queries (int): How many judged queries to build.

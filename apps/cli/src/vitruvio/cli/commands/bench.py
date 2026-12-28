@@ -48,8 +48,8 @@ def bench(
     Parameters
     ----------
     tier
-        Corpus size in blocks. Below a few hundred an exhaustive scan legitimately wins, so a small tier measures
-        the scan rather than the indices.
+        Corpus size in blocks. Among a few hundred almost any ranking finds the answer, so a small tier cannot tell
+        the strategies apart.
     seed
         Makes the corpus reproducible, so two runs are comparable.
     queries

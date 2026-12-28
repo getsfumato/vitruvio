@@ -48,8 +48,8 @@ class BenchmarkOps:
         this at a real brain would produce latency numbers and no way to say whether the results were right.
 
         Args:
-            tier (int): Corpus size, in blocks. Below a few hundred an exhaustive scan legitimately wins, so a small tier
-                measures the scan rather than the indices -- which is why the default is above that.
+            tier (int): Corpus size, in blocks. Among a few hundred almost any ranking finds the answer, so a small
+                tier cannot tell the strategies apart.
             seed (int): Makes the corpus reproducible, so two runs are comparable.
             queries (int): How many judged queries.
             limit (int): Results per query.

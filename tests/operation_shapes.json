@@ -4136,7 +4136,10 @@
       "members[].explanation.chosen.operators[].params.k",
       "members[].explanation.chosen.operators[].params.ledger_blocks",
       "members[].explanation.chosen.operators[].params.method",
+      "members[].explanation.chosen.operators[].params.postings",
+      "members[].explanation.chosen.operators[].params.recall",
       "members[].explanation.chosen.operators[].params.reserve",
+      "members[].explanation.chosen.operators[].params.rows",
       "members[].explanation.chosen.operators[].params.scopes",
       "members[].explanation.chosen.operators[].params.scopes[]",
       "members[].explanation.chosen.operators[].params.selectivity",
@@ -4354,7 +4357,16 @@
       "members[].explanation.chosen.operators[].params.method": [
         "str"
       ],
+      "members[].explanation.chosen.operators[].params.postings": [
+        "int"
+      ],
+      "members[].explanation.chosen.operators[].params.recall": [
+        "float"
+      ],
       "members[].explanation.chosen.operators[].params.reserve": [
+        "int"
+      ],
+      "members[].explanation.chosen.operators[].params.rows": [
         "int"
       ],
       "members[].explanation.chosen.operators[].params.scopes": [
@@ -4783,7 +4795,10 @@
       "members[].plan.operators[].params.k",
       "members[].plan.operators[].params.ledger_blocks",
       "members[].plan.operators[].params.method",
+      "members[].plan.operators[].params.postings",
+      "members[].plan.operators[].params.recall",
       "members[].plan.operators[].params.reserve",
+      "members[].plan.operators[].params.rows",
       "members[].plan.operators[].params.scopes",
       "members[].plan.operators[].params.scopes[]",
       "members[].plan.operators[].params.selectivity",
@@ -5078,7 +5093,16 @@
       "members[].plan.operators[].params.method": [
         "str"
       ],
+      "members[].plan.operators[].params.postings": [
+        "int"
+      ],
+      "members[].plan.operators[].params.recall": [
+        "float"
+      ],
       "members[].plan.operators[].params.reserve": [
+        "int"
+      ],
+      "members[].plan.operators[].params.rows": [
         "int"
       ],
       "members[].plan.operators[].params.scopes": [
@@ -6345,6 +6369,7 @@
   },
   "explain": {
     "optional": [
+      "chosen.operators[].notes[]",
       "chosen.operators[].params.count",
       "chosen.operators[].params.hidden",
       "chosen.operators[].params.high",
@@ -6353,6 +6378,8 @@
       "chosen.operators[].params.ledger_blocks",
       "chosen.operators[].params.low",
       "chosen.operators[].params.method",
+      "chosen.operators[].params.postings",
+      "chosen.operators[].params.recall",
       "chosen.operators[].params.reserve",
       "chosen.operators[].params.rows",
       "chosen.operators[].params.scopes",
@@ -6518,6 +6545,12 @@
       ],
       "chosen.operators[].params.method": [
         "str"
+      ],
+      "chosen.operators[].params.postings": [
+        "int"
+      ],
+      "chosen.operators[].params.recall": [
+        "float"
       ],
       "chosen.operators[].params.reserve": [
         "int"

@@ -8,25 +8,24 @@ vitruvio query explain "TEXT"              # the plan, the alternatives, and why
 vitruvio query explain "TEXT" --analyze    # estimates beside measured actuals
 ```
 
-Vitruvio's planner selects indices **by cost**, from measured statistics. The claim is easy to check, and worth
-checking, because it runs in both directions.
+Vitruvio's planner selects indices **by cost and expected recall**, from measured statistics.
 
-At 3000 blocks:
+A brain with a lexical index and a semantic embedder uses both, whatever its size. A brain without a model is searched
+with BM25 alone: hashed vectors hold the same words with less information, so a second opinion from them only adds
+noise. `--mode semantic` still uses them, because it asks for vectors by name.
 
-```
-chosen      TermScan      13.4 ms   J=61486
-considered  SeqScan      143.0 ms   J=143089
-```
+Reading every block costs less than any index on a small brain, and the planner used to prefer it there. It is a poor
+way to rank, because it counts shared words and nothing else. Over three public sets of questions, this is how often
+the right passage came first for a brain without a model:
 
-At 4 blocks, same code, opposite decision:
+| passages | reading every block | BM25 |
+|---|---|---|
+| 240, in Spanish | 62% | 93% |
+| 1,500, in Spanish | 22% | 65% |
+| 1,500, in English | 32% | 78% |
 
-```
-chosen      SeqScan      350 µs
-considered  TermScan     183 µs   rejected: only 1 scored generator with 2 available
-```
-
-A heuristic router that maps "natural language ⇒ vector index" is simply wrong on a small brain: embedding the query
-costs about 4500 µs, and at 200 blocks that is more than reading every block in the module. A cost model notices.
+The scan now runs in two cases: when a module being searched has no lexical index, and when the indices matched
+nothing. It matches parts of words, which an index does not. `plan.degradations` then carries `matched_parts_of_words`.
 
 ## Cost is in microseconds
 
@@ -43,7 +42,8 @@ Three layers, and the stratification is how pruning happens without violating th
    an exhaustive scan is a *no*-authority plan, not a single-authority one.) The scan earns its recall of 1.0 by
    reading what the indices read: a canonical block's normalized view, through the module store, so every generator
    observes one text. A block registered with no view matches on its media type alone, for the scan exactly as for the
-   indices, and `explain` says how many such blocks a canonical scan is walking past.
+   indices, and `explain` says how many such blocks a canonical scan is walking past. The 1.0 holds only without an
+   index to rank with. Beside one, the scan counts for less than BM25, because it finds a block and ranks it badly.
 2. **A recall floor per intent**, as feasibility rather than as a price — 1.00 exact, 0.95 lexical, 0.85 semantic,
    0.80 associative. Capped at the best recall any valid indexed plan actually achieves, and the capping is reported
    as a degradation: an unreachable floor forced a 5.3-second scan over a 600-microsecond probe at 100k blocks.

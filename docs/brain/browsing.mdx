@@ -142,7 +142,7 @@ The workspace asks for at most 25 matches and does not page them. They are the f
 the brain holds no others; the status says `more may exist` when the Evidence Bundle reports truncation.
 
 The **plan** tab names every operator and, per module, the indices the planner actually consulted. “Available” is
-not the same as “selected”: an installed vector index may lose to an exhaustive scan on a small module, and the UI
+not the same as “selected”: vectors made of hashed words lose to the lexical index, and the UI
 says so instead of drawing a vector view that did not participate.
 
 The other tabs are conditional views over the same execution:

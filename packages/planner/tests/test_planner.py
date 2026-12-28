@@ -534,6 +534,15 @@ class TestRecallObjective:
         both_recall = plan_recall(both, estimate(both, stats), authority)
         assert both_recall > single_recall
 
+    def test_scanning_more_modules_is_not_a_second_opinion(self) -> None:
+        def scan(*scopes: str) -> float:
+            builder = PlanBuilder()
+            nodes = [builder.add(Op.SEQ_SCAN, scope=scope, terms=1) for scope in scopes]
+            plan = builder.finish(builder.add(Op.FUSE, inputs=nodes))
+            return plan_recall(plan, estimate(plan, statistics(10)), {"SeqScan": 0.5})
+
+        assert scan("semantic") == scan("semantic", "canonical", "episodic") == 0.5
+
     def test_every_authority_prior_is_below_one_for_an_index(self) -> None:
         """The numeric form of the claim that no one index can be trusted alone."""
         from vitruvio.planner.intent import PROFILES
@@ -581,26 +590,17 @@ class TestRecallObjective:
 class TestCrossover:
     """The claim the whole cost model exists to make."""
 
-    def test_an_exhaustive_scan_wins_on_a_small_module(self) -> None:
+    def test_an_index_ranks_better_than_a_scan_at_any_size(self) -> None:
+        """The scan finds the block and ranks it by shared words, which buried half of the answers BM25 put first."""
+        for blocks in (4, 20, 3000):
+            planner = CostBasedPlanner(PlannerConfig(), statistics=statistics(blocks))
+            _, plan, _, _ = chosen_plan(planner, a_query(), capabilities(*STRUCTURAL, "inverted"))
+            assert {plan[node].op for node in plan.generators()} == {Op.TERM_SCAN}
+
+    def test_a_brain_without_a_lexical_index_is_scanned(self) -> None:
         planner = CostBasedPlanner(PlannerConfig(), statistics=statistics(20))
-        _, plan, _, _ = chosen_plan(planner, a_query(), capabilities(*STRUCTURAL, "inverted"))
+        _, plan, _, _ = chosen_plan(planner, a_query(), capabilities(*STRUCTURAL))
         assert {plan[node].op for node in plan.generators()} == {Op.SEQ_SCAN}
-
-    def test_the_index_wins_at_scale(self) -> None:
-        planner = CostBasedPlanner(PlannerConfig(), statistics=statistics(3000))
-        _, plan, _, _ = chosen_plan(planner, a_query(), capabilities(*STRUCTURAL, "inverted"))
-        assert Op.TERM_SCAN in {plan[node].op for node in plan.generators()}
-
-    def test_the_same_code_makes_both_decisions(self) -> None:
-        """Nothing is configured differently between the two: only the measured cardinality changes."""
-        small = CostBasedPlanner(PlannerConfig(), statistics=statistics(20))
-        large = CostBasedPlanner(PlannerConfig(), statistics=statistics(50_000))
-        caps = capabilities(*STRUCTURAL, "inverted")
-
-        _, small_plan, _, _ = chosen_plan(small, a_query(), caps)
-        _, large_plan, large_estimates, _ = chosen_plan(large, a_query(), caps)
-        assert small_plan.signature != large_plan.signature
-        assert large_estimates.total_cost < estimate(small_plan, statistics(50_000)).total_cost
 
 
 class TestBruteThreshold:
