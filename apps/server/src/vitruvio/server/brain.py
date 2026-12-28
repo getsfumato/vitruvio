@@ -19,9 +19,8 @@ import tomli_w
 
 from vitruvio.kernel import ConfigError, ExitCode, ProjectConfig, UsageError, VitruvioError, load_project, resolve
 from vitruvio.runtime import BrainService
-from vitruvio.runtime.ops.remote import PreparedRemote, RemoteOps
-from vitruvio.runtime.registry import host_of
-from vitruvio.runtime.wire import manifest as manifest_wire
+from vitruvio.runtime.ops.remote import RemoteArtifact, resolve_artifact
+from vitruvio.runtime.registry import host_of, signatures_required
 from vitruvio.server.models import BrainConfig, BrainRef
 
 ENV_ALLOWED_REGISTRIES = "VITRUVIO_SERVER_ALLOWED_REGISTRIES"
@@ -83,28 +82,6 @@ class InstalledBrain:
             "authenticity": self.authenticity,
             "attribution": self.attribution,
         }
-
-
-@dataclass(slots=True)
-class RemoteManifest:
-    """One resolution of a tag, holding the client it used so later questions about the artifact reuse it."""
-
-    digest: str
-    _remote: RemoteOps
-    _prepared: PreparedRemote
-    _resolved: Any
-
-    def signatures(self) -> list[str]:
-        """
-        The referrers attached to this manifest right now, by digest.
-
-        Signatures are published as OCI referrers of the brain manifest, so they can arrive after the manifest
-        without changing its digest. Listing them is what lets a cache keyed by manifest notice.
-        """
-        referrers = self._remote._run(
-            self._remote._request(self._prepared.client.referrers(self._prepared.effective, self._resolved.digest))
-        )
-        return sorted(str(item.digest) for item in referrers)
 
 
 def local_registry() -> Path | None:
@@ -240,15 +217,13 @@ def make_service(
     return BrainService(selected)
 
 
-def resolve_remote(service: BrainService, brain: BrainRef) -> RemoteManifest:
+def resolve_remote(brain: BrainRef) -> RemoteArtifact:
     """Resolve a tag to the manifest it names now. Blocking; run it off the event loop."""
-    remote = RemoteOps(service.session)
-    prepared = remote._prepare(brain.repository, tag=brain.tag, local=local_registry())
-    resolved = remote._run(remote._request(prepared.client.resolve(prepared.effective, prepared.tag)))
-    digest = str(manifest_wire(resolved)["digest"])
-    if brain.expected_manifest_digest is not None and digest != brain.expected_manifest_digest:
+    require_approved_registry(brain.repository)
+    remote = resolve_artifact(brain.repository, brain.tag, insecure=_insecure(), local=local_registry())
+    if brain.expected_manifest_digest is not None and remote.digest != brain.expected_manifest_digest:
         raise ManifestChangedError("the tag no longer references the requested manifest")
-    return RemoteManifest(digest, remote, prepared, resolved)
+    return remote
 
 
 def installed_manifest_digest(layout: Path, tag: str) -> str | None:
@@ -271,7 +246,11 @@ def installed_manifest_digest(layout: Path, tag: str) -> str | None:
 def install(service: BrainService, brain: BrainRef, expected_digest: str) -> InstalledBrain:
     """Pull one tag into a fresh layout and verify it is the artifact the caller resolved. Blocking."""
     service.init(write_config=False)
-    pulled = service.pull(brain.repository, tag=brain.tag, local=local_registry())
+    scope = signatures_required.set(True)
+    try:
+        pulled = service.pull(brain.repository, tag=brain.tag, local=local_registry())
+    finally:
+        signatures_required.reset(scope)
     observed = installed_manifest_digest(service.config.brain, brain.tag)
     if brain.expected_manifest_digest is not None and observed != brain.expected_manifest_digest:
         raise ManifestChangedError("the installed manifest differs from the requested manifest")
