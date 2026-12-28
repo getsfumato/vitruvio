@@ -190,7 +190,7 @@ Build or refresh the indices.
 
 Print the statistics the query planner costs against.
 
-### `vitruvio index verify`
+### `vitruvio index verify` `--sample`
 
 Check every index against the composition it claims to describe.
 

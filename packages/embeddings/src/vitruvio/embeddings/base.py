@@ -86,6 +86,9 @@ class Embedder(Protocol):
       string whether it was alone or in a batch of a thousand -- otherwise an index's contents depend on how the build
       happened to chunk its work.
     * An over-long input is **truncated**, never silently dropped, and the truncation strategy is named in the tag.
+
+    A provider may also have a ``precision`` property, such as ``f32`` or ``bf16``, saying how its weights are computed.
+    It is optional because most endpoints cannot tell. It never changes the tag: see ADR-0025.
     """
 
     @property

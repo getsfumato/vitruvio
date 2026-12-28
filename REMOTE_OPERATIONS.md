@@ -66,7 +66,7 @@ Capabilities use 0 for inspect, 1 for browse, 2 for retrieve, 3 for write and No
 | IndexOps.index_list | exposed | False | 0 | json | Deferred read — needs a scoped response and resource limits |
 | IndexOps.index_build | exposed | True | 3 | json | Excluded — requires write authorization |
 | IndexOps.index_stats | exposed | False | 0 | json | Deferred read — needs a scoped response and resource limits |
-| IndexOps.index_verify | exposed | False | 0 | json | Deferred read — needs a scoped response and resource limits |
+| IndexOps.index_verify | exposed | False | 2 | json | Deferred read — needs a scoped response and resource limits |
 | IndexOps.index_gc | exposed | True | None | json | Excluded — requires write authorization |
 | BenchmarkOps.bench | local | False | 2 | json | Local only — host resources |
 | EmbedderOps.embedders | exposed | False | None | json | Administrative — deployment or trust policy |

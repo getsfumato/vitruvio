@@ -51,3 +51,32 @@ lazily on the next indexed open; `inspect doctor` can report `indices.unbuilt` i
 Treating every runtime name as the model identity would make the same vectors appear incompatible across gateways.
 Publishing a hashing rebuild as a substitute would erase the meaning of a semantic layer, so it is confined to
 retrieval.
+
+## Amendment: a runtime in another precision (issue #126)
+
+The reference check compared components within 1e-4, which refuses the same model on other hardware. Measured with
+`bge-m3` on two probes and 40 passages in Spanish and English:
+
+| runtimes compared | largest component difference | lowest cosine | mean cosine |
+|---|---|---|---|
+| `f32` on CPU and on GPU | 2e-7 | 1.0000 | 1.0000 |
+| Ollama `f16` on CPU and on GPU | 2.1e-4 | 1.0000 | 1.0000 |
+| `f32` and `f16` | 3.3e-4 | 1.0000 | 1.0000 |
+| `f32` and `bf16` | 2.5e-3 | 0.9994 | 0.9999 |
+
+A runtime is now accepted when its reference vectors agree within 1e-4, as before. When they do not, and unless both
+runtimes are known to compute in `f32`, it is accepted when each reference vector has a cosine of at least 0.995 with
+the stored one, and the mean over eight stored passages is at least 0.998. The strict rule covers `f32` alone and not
+every shared precision, because of the second row above.
+
+The index records the precision its producer ran in, when the runtime can tell. That is metadata beside the tag. In the
+tag it would make the same model look like another one. The embedding cache is shared by all precisions of a model, and
+a build takes the reference vectors from there together with the passages. If this runtime does not reproduce them, the
+precision is recorded as unknown, and the strict rule does not apply to that index.
+
+An index whose passages cannot be read, because their content is not on this machine, is checked by its reference
+vectors alone.
+
+These rows were measured on Apple hardware. The issue reports 0.9968 as the lowest cosine between `f32` and `bf16`,
+which the limits also accept. A TEI server on an NVIDIA GPU has not been measured with this code.
+`vitruvio index verify --sample N` prints the distribution for a brain and a runtime.

@@ -588,12 +588,29 @@ class OllamaEmbedder(OpenAICompatibleEmbedder):
         """As the base, plus the memo :attr:`available` needs. See :data:`PROBE_TTL_SECONDS`."""
         super().__init__(spec, timeout=timeout)
         self._probe: tuple[float, bool] | None = None
+        self._weights: str | None = None
         self.probe_failure: str | None = None
         """Why the last probe decided the daemon was unreachable, or ``None``.
 
         Kept because ``available`` has to answer with a bool and a configuration mistake and a stopped daemon are
         not the same problem. A caller reporting unavailability can say which one it was.
         """
+
+    @property
+    def precision(self) -> str | None:
+        """How the daemon's copy of the model is quantized, or ``None`` when it does not say."""
+        import httpx
+
+        if self._weights is None:
+            try:
+                response = httpx.post(
+                    self.base_url.removesuffix("/v1") + "/api/show", json={"model": self.model}, timeout=2.0
+                )
+                level = response.json()["details"]["quantization_level"]
+            except (httpx.HTTPError, httpx.InvalidURL, ValueError, KeyError, TypeError):
+                return None
+            self._weights = level.lower() if isinstance(level, str) and level else None
+        return self._weights
 
     @property
     def available(self) -> bool:

@@ -25,6 +25,7 @@ installed, so chunk boundaries -- and therefore cache keys and vector identity -
 
 from __future__ import annotations
 
+import threading
 from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
@@ -77,6 +78,15 @@ REFERENCE_TEXTS = (
     "Referencia de embeddings Vitruvio: evidencia, procedencia y fechas.",
 )
 """Public fixed anchors used to verify a different runtime produces the same vector space."""
+
+ACROSS_PRECISIONS_PROBE = 0.995
+"""The cosine every reference probe needs unless both runtimes are known to compute in ``f32``."""
+
+ACROSS_PRECISIONS_MEAN = 0.998
+"""The mean cosine stored passages need as well. Two probes alone would say little about real text."""
+
+PASSAGE_SAMPLE = 8
+"""How many stored passages that check embeds again. It runs once for each index opened."""
 
 
 class IndexModelMismatchError(DistributionError):
@@ -180,6 +190,22 @@ def _vectors_agree(actual: Sequence[Vector], expected: Sequence[Vector], dtype: 
     )
 
 
+def _cosines(actual: Sequence[Vector], expected: Sequence[Vector]) -> list[float]:
+    """The cosine of each pair, or nothing when a response is partial or of another width."""
+    import numpy as np
+
+    if len(actual) != len(expected) or any(len(a) != len(b) for a, b in zip(actual, expected, strict=True)):
+        return []
+    scores = []
+    for left, right in zip(actual, expected, strict=True):
+        a, b = np.asarray(left, dtype=np.float64), np.asarray(right, dtype=np.float64)
+        scale = float(np.linalg.norm(a) * np.linalg.norm(b))
+        # A runtime that overflows answers with NaN, which must not agree with anything.
+        score = float(a @ b) / scale if scale else 0.0
+        scores.append(score if np.isfinite(score) else 0.0)
+    return scores
+
+
 class VectorIndex(VitruvioIndex):
     """
     Similarity search over usearch HNSW, with an explicit key table that travels.
@@ -190,6 +216,7 @@ class VectorIndex(VitruvioIndex):
     """
 
     _references: list[Vector]
+    _producer: str | None
     _reference_pending: bool
     _reference_valid: bool
 
@@ -237,6 +264,9 @@ class VectorIndex(VitruvioIndex):
             raise ValueError(f"unknown vector precision {dtype!r}; choose one of {', '.join(PRECISIONS)}")
         self.build_dtype = dtype
         self.dtype = dtype
+        self._passages: Callable[[], tuple[Sequence[Block], ContentReader]] | None = None
+        self._checking = threading.Lock()
+        self._checks = 0
         super().__init__(memory_type, home, autoload=autoload)
 
     # --- Identity -------------------------------------------------------------
@@ -321,22 +351,96 @@ class VectorIndex(VitruvioIndex):
         self._runtime_unavailable = not self.embedder.available
         if self._runtime_unavailable or self.embedder.tag.normalization != "l2":
             return False
-        if self._reference_pending:
+        seen = self._checks
+        with self._checking:
+            # Others wait. Answering them meanwhile would let a query use vectors that are about to be refused. They then
+            # take the answer they waited for, a failure included: asking a dead endpoint in turn would add up its waits.
+            if self._reference_pending and self._checks == seen:
+                try:
+                    self._check_references()
+                finally:
+                    self._checks += 1
+            return self._reference_valid and not self._reference_pending
+
+    def _check_references(self) -> None:
+        """Compare this runtime with the stored reference vectors, once for each index opened."""
+        try:
+            produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
+            # Before reference probes existed the exact model tag was the compatibility contract. Preserve
+            # that contract for an unchanged tag and establish anchors for its next serialization.
+            if not self._references:
+                self._references = produced
+                self._producer = self.runtime_precision
+            self._reference_valid = len(produced) == len(REFERENCE_TEXTS) and self._same_space(produced)
             self._reference_pending = False
-            try:
-                produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
-                # Before reference probes existed the exact model tag was the compatibility contract. Preserve
-                # that contract for an unchanged tag and establish anchors for its next serialization.
-                if not self._references:
-                    self._references = produced
-                self._reference_valid = len(produced) == len(REFERENCE_TEXTS) and _vectors_agree(
-                    produced, self._references
-                )
-            except EmbedderUnavailableError:
-                self._reference_valid = False
-                self._reference_pending = True
-                self._runtime_unavailable = True
-        return self._reference_valid
+        except EmbedderUnavailableError:
+            self._reference_valid = False
+            self._runtime_unavailable = True
+
+    @property
+    def producer_precision(self) -> str | None:
+        """The precision the model ran in when it made these vectors, when that is known."""
+        return self._producer
+
+    @property
+    def runtime_precision(self) -> str | None:
+        """The precision this machine's model runs in, when it can tell. Not the one vectors are stored in."""
+        return getattr(self.embedder, "precision", None)
+
+    def _same_space(self, produced: Sequence[Vector]) -> bool:
+        """
+        Whether this runtime's reference vectors, and its passages, land where the stored ones did.
+
+        One model computed in two precisions moves every component by more than rounding does, and moves the direction
+        hardly at all. Sharing a reduced precision is not enough to avoid it: one ``f16`` model differs by 2e-4 between
+        a CPU and a GPU. So only two runtimes known to compute in ``f32`` are held to the strict rule. Otherwise the
+        direction decides, together with passages the index already holds.
+        """
+        if _vectors_agree(produced, self._references):
+            return True
+        if self.runtime_precision == self._producer == "f32":
+            return False
+        scores = _cosines(produced, self._references)
+        if not scores or min(scores) < ACROSS_PRECISIONS_PROBE:
+            return False
+        if self._passages is None:
+            return True
+        scores = self.compare(*self._passages(), limit=PASSAGE_SAMPLE)
+        return not scores or sum(scores) / len(scores) >= ACROSS_PRECISIONS_MEAN
+
+    def sample_from(self, passages: Callable[[], tuple[Sequence[Block], ContentReader]]) -> None:
+        """
+        Say where the text behind the stored vectors can be read, for the check across precisions.
+
+        The index holds vectors and not text, and reads this only when the reference probes leave room for doubt.
+
+        Args:
+            passages (Callable[[], tuple[Sequence[Block], ContentReader]]): The module's blocks and their content.
+        """
+        self._passages = passages
+        self._reference_pending = self._reference_pending or (bool(self._references) and self.embedder.tag.is_semantic)
+
+    def compare(self, blocks: Sequence[Block], content: ContentReader, *, limit: int) -> list[float]:
+        """
+        Embed stored passages again and compare them with their vectors.
+
+        Args:
+            blocks (Sequence[Block]): The module's blocks.
+            content (ContentReader): Where their text is read.
+            limit (int): How many passages, taken evenly across the index.
+
+        Returns:
+            list[float]: One cosine per passage, empty when no stored vector has readable text.
+
+        Raises:
+            EmbedderUnavailableError: If the runtime cannot answer.
+        """
+        samples = self._samples((self._rows, self._vectors), self.dtype, blocks, content, limit)
+        if not samples:
+            return []
+        computed = self.embedder.embed_text([text for text, _ in samples], role=TextRole.PASSAGE)
+        # A short answer is a failure of the runtime, and never an index with nothing to compare.
+        return _cosines(computed, [vector for _, vector in samples]) or [0.0]
 
     @property
     def query_failure(self) -> str:
@@ -384,7 +488,7 @@ class VectorIndex(VitruvioIndex):
             or header.body_version not in self.READABLE_VERSIONS
         ):
             return False
-        samples = self._legacy_samples(_rows_and_vectors(body, new), new.dtype, blocks, content)
+        samples = self._samples(_rows_and_vectors(body, new), new.dtype, blocks, content, 3)
         if not samples or not self.embedder.available:
             return False
         try:
@@ -401,19 +505,23 @@ class VectorIndex(VitruvioIndex):
         self._built_at = header.built_at
         self._refused_tag = None
         self._references = anchors
+        self._producer = self.runtime_precision
         self._reference_pending = False
         self.flush()
         return True
 
     @staticmethod
-    def _legacy_samples(
-        stored: tuple[Rows, dict[int, bytes]], dtype: str, blocks: Sequence[Block], content: ContentReader
+    def _samples(
+        stored: tuple[Rows, dict[int, bytes]], dtype: str, blocks: Sequence[Block], content: ContentReader, limit: int
     ) -> list[tuple[str, Vector]]:
-        """Recover original chunk texts rather than comparing probes that the old model never embedded."""
+        """Recover original chunk texts with their vectors, evenly spread so that one document does not fill it."""
         rows, vectors = stored
         by_id = {str(block.block_id): block for block in blocks}
         samples: list[tuple[str, Vector]] = []
-        for key, row in sorted(rows.items()):
+        ordered = sorted(rows.items())
+        # The others follow, for a chosen one whose text is not here.
+        chosen = [at * len(ordered) // limit for at in range(limit)] if ordered else []
+        for key, row in (ordered[at] for at in dict.fromkeys([*chosen, *range(len(ordered))])):
             block = by_id.get(row[0])
             if block is None or key not in vectors:
                 continue
@@ -421,7 +529,7 @@ class VectorIndex(VitruvioIndex):
             text = next((text for position, text, _ in pieces if position == row[2]), None)
             if text is not None:
                 samples.append((text, as_vector(vectors[key], dtype)))
-            if len(samples) == 3:
+            if len(samples) == limit:
                 break
         return samples
 
@@ -437,6 +545,7 @@ class VectorIndex(VitruvioIndex):
         self._engines: dict[str, Any] = {}
         self._removed = 0
         self._references = []
+        self._producer = None
         self._reference_pending = False
         self._reference_valid = True
         self._runtime_unavailable = False
@@ -489,10 +598,27 @@ class VectorIndex(VitruvioIndex):
                     self.cache.put_many(fresh, SPACE_TEXT)
                     cached = {**cached, **fresh}
                 self._references = [tuple(cached[key]) for key in keys]
+                self._producer = self._precision_of(self._references, fresh=len(missing) == len(keys))
             except EmbedderUnavailableError:
                 self._references = []
         self._engines = {}
         self._build_engine(SPACE_TEXT)
+
+    def _precision_of(self, references: Sequence[Vector], *, fresh: bool) -> str | None:
+        """
+        This runtime's precision if it made the reference vectors, and ``None`` when that is not known.
+
+        The cache is shared by every runtime of a model, so vectors found there may come from another precision, and so
+        may the passages beside them. Naming this one would hold them to a rule they do not meet.
+        """
+        precision = self.runtime_precision
+        if precision is None or fresh:
+            return precision
+        try:
+            produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
+        except EmbedderUnavailableError:
+            return None
+        return precision if _vectors_agree(produced, references) else None
 
     def _build_engine(self, space: str) -> None:
         """
@@ -627,6 +753,9 @@ class VectorIndex(VitruvioIndex):
         artifact that has to travel.
         """
         common = {"next_key": self._next_key, "removed": self._removed, "model_tag": self._tag().render()}
+        if self._producer is not None:
+            # Beside the tag and not in it: it says how the vectors were computed, not which space they are in.
+            common["producer_precision"] = self._producer
         if self.dtype == "f32":
             # Full precision keeps the first body format. Older releases read it, and a layer that was only loaded
             # writes back the bytes it came from. They refuse any other precision by its tag, before the body.
@@ -685,6 +814,7 @@ class VectorIndex(VitruvioIndex):
             for value in body.get("references", [])
             if value
         ]
+        self._producer = body.get("producer_precision")
         self._reference_pending = self.embedder.tag.is_semantic
         self._build_engine(SPACE_TEXT)
 

@@ -9,10 +9,11 @@ from boltzmann.blocks.canonical import CanonicalBlock
 from boltzmann.blocks.memory_type import MemoryType
 from boltzmann.indices.base import IndexKind
 
+from vitruvio.embeddings import FakeEmbedder
 from vitruvio.indices import VectorIndex
 from vitruvio.indices import format as envelope
 from vitruvio.ingest.evidence import Evidence
-from vitruvio.kernel import EmbedderSpec, ResolvedConfig, remember_embedding_choice, resolve
+from vitruvio.kernel import EmbedderSpec, ResolvedConfig, UsageError, remember_embedding_choice, resolve
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.assembly import build_indices
 from vitruvio.runtime.capability import Capability
@@ -661,3 +662,97 @@ def test_a_match_found_by_words_alone_carries_no_span(service: BrainService) -> 
     (match,) = service.search("Fourier")["matches"]
 
     assert "span" not in match
+
+
+def test_verify_reports_how_far_the_runtime_lands_from_the_stored_vectors(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    monkeypatch.setattr(FakeEmbedder, "precision", "bf16", raising=False)
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    service = BrainService(configured)
+    service.init()
+    _register(service, "Fourier")
+    _register(service, "Laplace")
+
+    assert service.index_verify()["samples"] == []
+    (row,) = service.index_verify(sample=5)["samples"]
+    assert (row["passages"], row["agrees"]) == (2, True)
+    assert (row["built_in"], row["queried_in"]) == ("bf16", "bf16")
+    assert row["min"] == pytest.approx(1.0, abs=1e-3)
+
+    monkeypatch.delattr(FakeEmbedder, "precision")
+    original = FakeEmbedder._vector
+    monkeypatch.setattr(FakeEmbedder, "_vector", lambda self, seed: original(self, "other weights:" + seed))
+    (row,) = BrainService(configured).index_verify(sample=1)["samples"]
+    assert (row["passages"], row["agrees"]) == (1, False)
+    assert (row["built_in"], row["queried_in"]) == ("bf16", None)
+
+    with pytest.raises(UsageError):
+        service.index_verify(sample=-1)
+
+
+def test_verify_does_not_compare_hashed_words_with_themselves(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    service = BrainService(configured)
+    service.init()
+    _register(service, "Fourier")
+    monkeypatch.setattr(FakeEmbedder, "available", False)
+
+    (row,) = BrainService(configured).index_verify(sample=5)["samples"]
+
+    assert (row["agrees"], row["passages"], row["mean"]) == (None, 0, None)
+    assert "no model" in row["detail"]
+
+    monkeypatch.undo()
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    other = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=16))
+    (row,) = BrainService(other).index_verify(sample=5)["samples"]
+    assert (row["agrees"], row["detail"]) == (None, "there are no vectors of the model this machine queries with")
+
+
+def test_every_view_checks_stored_passages_as_a_search_does(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vitruvio.indices.vector import REFERENCE_TEXTS
+
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    service = BrainService(configured)
+    service.init()
+    _register(service, "Fourier")
+
+    def turned(vector: tuple[float, ...], sine: float) -> tuple[float, ...]:
+        across = [part for a, b in zip(vector[::2], vector[1::2], strict=True) for part in (-b, a)]
+        return tuple((1 - sine**2) ** 0.5 * a + sine * b for a, b in zip(vector, across, strict=True))
+
+    # Close on the reference texts, and far on real ones.
+    embed = FakeEmbedder.embed_text
+    monkeypatch.setattr(
+        FakeEmbedder,
+        "embed_text",
+        lambda self, texts, **options: [
+            turned(vector, 0.05 if text in REFERENCE_TEXTS else 0.5)
+            for text, vector in zip(texts, embed(self, texts, **options), strict=True)
+        ],
+    )
+
+    opened = BrainService(configured)
+    kinds = {item["kind"] for item in opened.search("Fourier")["plan"]["degradations"]}
+    assert "model_mismatch" in kinds
+    for listed in (opened.index_verify()["capabilities"], opened.index_list()["indices"]):
+        (state,) = {row["state"] for row in listed if row["kind"] == "vector" and row["memory_type"] == "canonical"}
+        assert state == "model_mismatch"
+
+
+def test_verify_accepts_a_module_with_no_text_to_embed(config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    service = BrainService(configured)
+    service.init()
+    service.register(Evidence.from_bytes(b"\x89PNG\r\n\x1a\n", origin="test://dot.png", media_type="image/png"))
+
+    assert BrainService(configured).index_verify(sample=5)["samples"] == []

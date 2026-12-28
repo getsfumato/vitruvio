@@ -447,3 +447,25 @@ class TestRegistry:
     def test_an_unknown_provider_is_still_refused_rather_than_substituted(self) -> None:
         with pytest.raises(EmbedderUnavailableError, match="no embedder provider"):
             resolve(EmbedderSpec(provider="telepathy", model="m"))
+
+
+class TestOllamaPrecision:
+    @pytest.mark.parametrize(
+        ("answer", "precision"),
+        [({"details": {"quantization_level": "F16"}}, "f16"), ({"details": None}, None), ({}, None), ([], None)],
+    )
+    def test_it_is_what_the_daemon_says_about_the_model(
+        self, monkeypatch: pytest.MonkeyPatch, answer: Any, precision: str | None
+    ) -> None:
+        import httpx
+
+        asked: list[tuple[str, Any]] = []
+
+        def post(url: str, *, json: Any, timeout: float) -> httpx.Response:
+            asked.append((url, json))
+            return httpx.Response(200, json=answer)
+
+        monkeypatch.setattr(httpx, "post", post)
+
+        assert ollama(model="bge-m3").precision == precision
+        assert asked == [("http://localhost:11434/api/show", {"model": "bge-m3"})]

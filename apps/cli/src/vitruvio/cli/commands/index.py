@@ -14,7 +14,7 @@ from __future__ import annotations
 from typing import Annotated
 
 from cyclopts import App, Parameter
-from rich.console import RenderableType
+from rich.console import Group, RenderableType
 from rich.text import Text
 
 from vitruvio.cli import render
@@ -202,14 +202,20 @@ def stats(
 
 
 @app.command(name="verify")
-def verify() -> ExitCode:
+def verify(*, sample: int = 0) -> ExitCode:
     """Check every index against the composition it claims to describe.
 
     Exits 5 when an index is stale, so this is usable as a gate before a publish. Staleness is not corruption:
     the fix is `index build`, and the message says so.
+
+    Parameters
+    ----------
+    sample
+        Embed up to this many stored passages of each vector index again and report how closely they match the stored
+        vectors. It calls the embedding model.
     """
     console = current().console
-    result = current().service().index_verify()
+    result = current().service().index_verify(sample=sample)
 
     if not result["capabilities"]:
         view: RenderableType = render.empty("No indices registered.")
@@ -223,6 +229,17 @@ def verify() -> ExitCode:
                 Text(row["detail"] or "", style="muted"),
             )
         view = table
+    if result["samples"]:
+        table = render.table("module", "built in", "queried in", "passages", "min", "p10", "median", "mean")
+        for row in result["samples"]:
+            table.add_row(
+                render.kind(row["memory_type"]),
+                row["built_in"] or "unknown",
+                row["queried_in"] or "unknown",
+                str(row["passages"]),
+                *("-" if row[name] is None else f"{row[name]:.4f}" for name in ("min", "p10", "median", "mean")),
+            )
+        view = Group(view, table)
 
     problems = []
     if result["stale"]:
@@ -231,6 +248,17 @@ def verify() -> ExitCode:
         problems.append(
             f"{result['mismatched']} vector index(es) were built with an embedder other than the configured one"
         )
+    problems.extend(
+        f"this machine's embedding model does not reproduce the {row['memory_type']} vectors "
+        f"(mean cosine {row['mean']:.4f} over {row['passages']} passages, lowest {row['min']:.4f})"
+        for row in result["samples"]
+        if row["agrees"] is False
+    )
+    problems.extend(
+        f"the {row['memory_type']} vectors were not compared: {row['detail']}"
+        for row in result["samples"]
+        if row["agrees"] is None
+    )
     if problems:
         from vitruvio.kernel import VitruvioError
 

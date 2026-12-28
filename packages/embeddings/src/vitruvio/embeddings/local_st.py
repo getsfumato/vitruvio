@@ -56,6 +56,14 @@ class SentenceTransformerEmbedder:
         return self._dimensions
 
     @property
+    def precision(self) -> str | None:
+        """The precision the weights were loaded in, which depends on the device and not on the model."""
+        parameters = getattr(self.model, "parameters", None)
+        weight = next(iter(parameters()), None) if callable(parameters) else None
+        name = str(getattr(weight, "dtype", "")).removeprefix("torch.")
+        return {"float32": "f32", "float16": "f16", "bfloat16": "bf16"}.get(name)
+
+    @property
     def modalities(self) -> frozenset[Modality]:
         return frozenset({Modality.TEXT})
 
