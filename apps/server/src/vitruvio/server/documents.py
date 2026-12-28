@@ -7,6 +7,8 @@ import ipaddress
 import logging
 import os
 import socket
+import zlib
+from collections.abc import Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -26,7 +28,10 @@ logger = logging.getLogger(__name__)
 ENV_ALLOWED_HOSTS = "VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS"
 """Comma-separated hosts a document may come from. Unset, any host with a public address."""
 
-NAT64 = ipaddress.ip_network("64:ff9b::/96")
+EMBEDDED_IPV4 = tuple(ipaddress.IPv6Network(prefix) for prefix in ("64:ff9b::/96", "::/96", "::ffff:0:0:0/96"))
+"""IPv6 forms whose last four bytes are the IPv4 address a gateway delivers to: NAT64, compatible and translated."""
+
+NO_SUCH_NAME = frozenset({socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)})
 
 
 def max_document_bytes(configured: int | None) -> int:
@@ -38,9 +43,9 @@ def _is_public(address: str) -> bool:
     """Whether an address is on the public internet, looking through the IPv6 forms that carry an IPv4 one."""
     ip = ipaddress.ip_address(address.split("%", 1)[0])
     if isinstance(ip, ipaddress.IPv6Address):
-        # A NAT64 or 6to4 gateway delivers to the embedded address, so that is the one that has to be public.
-        nat64 = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF) if ip in NAT64 else None
-        embedded = ip.ipv4_mapped or ip.sixtofour or nat64
+        # A gateway delivers to the embedded address, so that is the one that has to be public.
+        last = ipaddress.IPv4Address(int(ip) & 0xFFFFFFFF) if any(ip in network for network in EMBEDDED_IPV4) else None
+        embedded = ip.ipv4_mapped or ip.sixtofour or last
         if embedded is not None:
             return _is_public(str(embedded))
         if ip.is_site_local:
@@ -70,14 +75,31 @@ async def _public_addresses(host: str, port: int) -> list[str]:
     try:
         found = await asyncio.get_running_loop().getaddrinfo(host, port, type=socket.SOCK_STREAM)
     except (OSError, UnicodeError) as error:
-        logger.info("a document host could not be resolved: %s", error)
+        if isinstance(error, OSError) and error.errno not in NO_SUCH_NAME:
+            # The resolver failed, which says nothing about the name. The same document can be read later.
+            raise SourceError("document host could not be looked up") from error
         found = []
     addresses = list(dict.fromkeys(str(entry[4][0]) for entry in found))
     if not addresses or not all(_is_public(address) for address in addresses):
+        logger.warning("document host %s refused: it %s", host, "is not public" if addresses else "does not exist")
         # One answer for a name that does not exist and for one that is internal. Telling them apart would let a
         # tenant list the names of the internal network.
         raise EvidenceRefusedError("document host does not resolve to a public address")
     return addresses
+
+
+def _inflater(encoding: str) -> Callable[[bytes, int], bytes] | None:
+    """
+    How to undo a content encoding without producing more than a given size.
+
+    The request asks for none, but a host that stores its files compressed sends them that way regardless. The HTTP
+    client would decompress each chunk whole, and a chunk of a few hundred bytes can expand to hundreds of megabytes.
+    """
+    if encoding.strip().lower() in {"", "identity"}:
+        return None
+    if encoding.strip().lower() not in {"gzip", "x-gzip"}:
+        raise EvidenceRefusedError("document host sent an unsupported content encoding")
+    return zlib.decompressobj(zlib.MAX_WBITS | 16).decompress
 
 
 async def _read_https(uri: str, max_bytes: int) -> bytes:
@@ -99,7 +121,7 @@ async def _read_https(uri: str, max_bytes: int) -> bytes:
             request = client.build_request(
                 "GET",
                 url.copy_with(host=address),
-                headers={"Host": url.netloc.decode("ascii")},
+                headers={"Host": url.netloc.decode("ascii"), "Accept-Encoding": "identity"},
                 extensions={"sni_hostname": url.raw_host.decode("ascii")},
             )
             try:
@@ -113,8 +135,10 @@ async def _read_https(uri: str, max_bytes: int) -> bytes:
                 if int(response.headers.get("content-length", "0")) > max_bytes:
                     raise EvidenceRefusedError(f"document exceeds the {max_bytes} byte limit")
                 body = bytearray()
-                async for chunk in response.aiter_bytes():
-                    body.extend(chunk)
+                inflate = _inflater(response.headers.get("content-encoding", ""))
+                async for chunk in response.aiter_raw():
+                    # One byte past the limit is enough to know, and all that a compressed chunk may expand to.
+                    body.extend(inflate(chunk, max_bytes + 1 - len(body)) if inflate else chunk)
                     if len(body) > max_bytes:
                         raise EvidenceRefusedError(f"document exceeds the {max_bytes} byte limit")
                 return bytes(body)
@@ -129,7 +153,7 @@ async def read_document(uri: str, max_bytes: int) -> bytes:
         try:
             async with asyncio.timeout(DOWNLOAD_SECONDS):
                 return await _read_https(uri, max_bytes)
-        except (httpx.HTTPError, TimeoutError) as error:
+        except (httpx.HTTPError, TimeoutError, zlib.error) as error:
             raise SourceError("HTTPS document download failed") from error
     if parsed.scheme == "s3" and parsed.netloc and parsed.path.lstrip("/"):
         return await asyncio.to_thread(_read_s3, parsed.netloc, parsed.path.lstrip("/"), max_bytes)

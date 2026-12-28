@@ -180,7 +180,7 @@ container:
 | exit | meaning |
 |---|---|
 | `0` | a job reached a terminal state; read its result from the ingest API |
-| `3` | the queue was empty |
+| `3` | there was nothing to claim. A job that another worker holds, or left less than two minutes ago, does not count |
 | `4` | the job is unfinished, for example because the registry is unreachable. It stays queued, and a later worker claims it once it has been idle for two minutes |
 
 ### Gateway credentials

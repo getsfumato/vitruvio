@@ -46,7 +46,7 @@ def parser() -> argparse.ArgumentParser:
     worker.add_argument(
         "--once",
         action="store_true",
-        help="handle at most one job and exit: 0 finished, 3 the queue was empty, 4 the job is left for a later worker",
+        help="handle at most one job and exit: 0 finished, 3 there was nothing to claim, 4 the job is left for a later worker",
     )
     return root
 

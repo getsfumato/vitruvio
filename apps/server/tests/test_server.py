@@ -3,10 +3,12 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
 import socket
 import threading
 import time
+import tracemalloc
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from itertools import pairwise
@@ -1479,6 +1481,11 @@ def _resolver(monkeypatch: pytest.MonkeyPatch, *answers: list[str]) -> list[str]
     return seen
 
 
+async def _chunks(data: bytes) -> Any:
+    """A body that arrives, where plain bytes would be a response that was already read."""
+    yield data
+
+
 def _sent(monkeypatch: pytest.MonkeyPatch, *, unreachable: frozenset[str] = frozenset()) -> list[httpx.Request]:
     """Record what would reach the network."""
     requests: list[httpx.Request] = []
@@ -1487,7 +1494,7 @@ def _sent(monkeypatch: pytest.MonkeyPatch, *, unreachable: frozenset[str] = froz
         requests.append(request)
         if request.url.host in unreachable:
             raise httpx.ConnectError("no route")
-        return httpx.Response(200, content=b"body")
+        return httpx.Response(200, content=_chunks(b"body"))
 
     monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
     return requests
@@ -1505,6 +1512,8 @@ def _sent(monkeypatch: pytest.MonkeyPatch, *, unreachable: frozenset[str] = froz
         "100.64.0.1",
         "0.0.0.0",
         "224.0.0.1",
+        "::7f00:1",
+        "::ffff:0:a00:1",
         "::1",
         "::",
         "fc00::1",
@@ -1606,7 +1615,7 @@ async def test_a_missing_name_and_an_internal_one_answer_alike(monkeypatch: pyte
     from vitruvio.server.documents import read_document
 
     async def missing(*_args: Any, **_kwargs: Any) -> list[Any]:
-        raise socket.gaierror("no such name")
+        raise socket.gaierror(socket.EAI_NONAME, "no such name")
 
     async def refusal() -> tuple[str, str]:
         with pytest.raises(VitruvioError) as refused:
@@ -1617,6 +1626,42 @@ async def test_a_missing_name_and_an_internal_one_answer_alike(monkeypatch: pyte
     internal = await refusal()
     monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", missing)
     assert await refusal() == internal
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> list[Any]:
+        raise socket.gaierror(socket.EAI_AGAIN, "try again")
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", unavailable)
+    with pytest.raises(SourceError) as failed:
+        await read_document("https://billing.internal.example/a", 100)
+    assert failed.value.retryable, "the resolver failed, not the document"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["gzip", "gzip, gzip", "br"])
+async def test_a_compressed_document_cannot_outgrow_the_limit(monkeypatch: pytest.MonkeyPatch, encoding: str) -> None:
+    from vitruvio.kernel import EvidenceRefusedError
+    from vitruvio.server.documents import read_document
+
+    answer = {"body": gzip.compress(b"0" * 50_000_000)}
+    if "," in encoding:
+        answer["body"] = gzip.compress(answer["body"])
+
+    async def send(_transport: Any, _request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-encoding": encoding}, content=_chunks(answer["body"]))
+
+    _resolver(monkeypatch, ["93.184.215.14"])
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    tracemalloc.start()
+    try:
+        with pytest.raises(EvidenceRefusedError):
+            await read_document("https://files.example.org/a", 1000)
+        assert tracemalloc.get_traced_memory()[1] < 5_000_000
+    finally:
+        tracemalloc.stop()
+
+    answer["body"] = gzip.compress(b"small")
+    if encoding == "gzip":
+        assert await read_document("https://files.example.org/a", 5) == b"small"
 
 
 @pytest.mark.asyncio
