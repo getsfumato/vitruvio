@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import json
 import os
 import tempfile
@@ -11,12 +12,13 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from datetime import UTC, datetime
 from pathlib import Path
-from typing import Any
+from typing import Annotated, Any
 
 import redis.asyncio as redis
-from fastapi import FastAPI, HTTPException
+from fastapi import FastAPI, Header, HTTPException
+from redis.exceptions import WatchError
 
-from vitruvio.kernel import ConfigError
+from vitruvio.kernel import ConfigError, ExitCode, Secret, UsageError, VitruvioError
 from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential, validate_auth
 from vitruvio.server.brain import make_service
 from vitruvio.server.models import IngestionRequest
@@ -24,7 +26,16 @@ from vitruvio.server.response import envelope, install_errors
 
 STREAM = "vitruvio:ingest:jobs"
 JOB_PREFIX = "vitruvio:ingest:job:"
+IDEMPOTENCY_PREFIX = "vitruvio:ingest:idem:"
 RESULT_TTL = 7 * 24 * 60 * 60
+EXPIRED = "CREDENTIAL_EXPIRED"
+"""The failure of a job whose delegated token ran out, which a repeated submission with a fresh one undoes."""
+
+
+class IdempotencyKeyReusedError(VitruvioError):
+    code = "IDEMPOTENCY_KEY_REUSED"
+    exit_code = ExitCode.USAGE
+    http_status = 409
 
 
 @asynccontextmanager
@@ -56,7 +67,15 @@ async def ready() -> dict[str, str]:
 
 
 @app.post("/v1/ingestions", status_code=202, openapi_extra=REGISTRY_HEADER_DOC)
-async def submit(request: IngestionRequest) -> dict[str, Any]:
+async def submit(
+    request: IngestionRequest,
+    idempotency_key: Annotated[
+        str | None,
+        Header(description="Names this submission. Repeating it with the same body returns the job it created."),
+    ] = None,
+) -> dict[str, Any]:
+    if idempotency_key is not None and not (0 < len(idempotency_key) <= 255 and idempotency_key.isprintable()):
+        raise UsageError("Idempotency-Key must be 1 to 255 printable characters")
     if request.config.actor is None:
         raise ConfigError("ingestion requires a declared actor in config.actor")
     secret = credential.get()
@@ -76,25 +95,83 @@ async def submit(request: IngestionRequest) -> dict[str, Any]:
 
     await asyncio.to_thread(validate_config)
 
-    job_id = uuid.uuid4().hex
-    key = f"{JOB_PREFIX}{job_id}"
-    now = datetime.now(UTC).isoformat()
-    async with app.state.redis.pipeline(transaction=True) as pipe:
-        pipe.hset(
-            key,
-            mapping={
-                "id": job_id,
-                "status": "queued",
-                "created_at": now,
-                "updated_at": now,
-                "request": payload,
-                **({"registry_bearer": secret.reveal()} if secret else {}),
-            },
-        )
-        pipe.expire(key, RESULT_TTL)
-        pipe.xadd(STREAM, {"job_id": job_id})
-        await pipe.execute()
-    return envelope("ingest.submit", {"job_id": job_id, "status": "queued", "status_url": f"/v1/ingestions/{job_id}"})
+    job_id, status = await _enqueue(app.state.redis, request, payload, secret, idempotency_key)
+    return envelope("ingest.submit", {"job_id": job_id, "status": status, "status_url": f"/v1/ingestions/{job_id}"})
+
+
+async def _enqueue(
+    client: Any, request: IngestionRequest, payload: str, secret: Secret | None, idempotency_key: str | None
+) -> tuple[str, str]:
+    """
+    Create the job, or find the one an earlier attempt at this submission created.
+
+    The key and the job are written in one transaction. Written apart, a crash between them would leave either a job
+    nobody can find again or a key naming a job that never existed.
+
+    Returns:
+        tuple[str, str]: The job and its status.
+    """
+    # Defaults are left out, so a field added by an upgrade does not make a retry look like a different request.
+    fingerprint = hashlib.sha256(
+        json.dumps(request.model_dump(mode="json", exclude_defaults=True), sort_keys=True).encode()
+    ).hexdigest()
+    bearer = {"registry_bearer": secret.reveal()} if secret else {}
+    # Hashed because the caller chooses it, and nothing needs to read it back.
+    claim = IDEMPOTENCY_PREFIX + hashlib.sha256(idempotency_key.encode()).hexdigest() if idempotency_key else None
+    async with client.pipeline(transaction=True) as pipe:
+        while True:
+            try:
+                if claim is not None:
+                    await pipe.watch(claim)
+                    if held := await pipe.get(claim):
+                        job_id, _, earlier = held.partition(":")
+                        if earlier != fingerprint:
+                            raise IdempotencyKeyReusedError("this Idempotency-Key was used for a different request")
+                        key = f"{JOB_PREFIX}{job_id}"
+                        await pipe.watch(key)
+                        status, error = await pipe.hmget(key, "status", "error")
+                        if status in {"queued", "running"} and bearer:
+                            # The first token is short-lived and may expire before a worker, or its next attempt, needs it.
+                            pipe.multi()
+                            pipe.hset(key, mapping=bearer)
+                            await pipe.execute()
+                        elif status == "failed" and bearer and json.loads(error or "{}").get("code") == EXPIRED:
+                            # Nothing was wrong with the job, and a new one would repeat what this one may have published.
+                            now = datetime.now(UTC).isoformat()
+                            fresh = {"status": "queued", "updated_at": now, "request": payload, **bearer}
+                            pipe.multi()
+                            pipe.hdel(key, "error", "attempts")
+                            pipe.hset(key, mapping=fresh)
+                            pipe.expire(key, RESULT_TTL)
+                            pipe.expire(claim, RESULT_TTL)
+                            pipe.xadd(STREAM, {"job_id": job_id})
+                            await pipe.execute()
+                            status = "queued"
+                        if status is not None:
+                            return job_id, status
+                job_id = uuid.uuid4().hex
+                key = f"{JOB_PREFIX}{job_id}"
+                now = datetime.now(UTC).isoformat()
+                pipe.multi()
+                pipe.hset(
+                    key,
+                    mapping={
+                        "id": job_id,
+                        "status": "queued",
+                        "created_at": now,
+                        "updated_at": now,
+                        "request": payload,
+                        **bearer,
+                    },
+                )
+                pipe.expire(key, RESULT_TTL)
+                pipe.xadd(STREAM, {"job_id": job_id})
+                if claim is not None:
+                    pipe.set(claim, f"{job_id}:{fingerprint}", ex=RESULT_TTL)
+                await pipe.execute()
+                return job_id, "queued"
+            except WatchError:
+                continue
 
 
 @app.get("/v1/ingestions/{job_id}")
