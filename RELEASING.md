@@ -14,12 +14,14 @@ One workflow, [`.github/workflows/release.yml`](.github/workflows/release.yml), 
 | `gate` | that the commit deserves a tag: lint, types, layering, skills reference, fast tests |
 | `release` | bumps every member's version, relocks, writes the changelog, tags, builds, publishes |
 | `images` | builds the server image from the tag and publishes it under the same version |
-| `smoke` | that `install.sh` installs the release it just published, on three runners |
+| `smoke` | that `install.sh` installs the release it just published, on two Linux runners |
 
-`smoke` runs on ubuntu-latest, **ubuntu-22.04** and macos-latest, and the middle one is not padding: its
+`smoke` runs on ubuntu-latest and **ubuntu-22.04**, and the second one is not padding: its
 system Python is 3.10, below the 3.11 floor. That is the runner that caught uv resolving against the host
 interpreter and refusing to install rather than fetching a newer Python — a failure invisible on every
-machine that happens to have a new enough one, which is to say on every developer's laptop.
+machine that happens to have a new enough one, which is to say on every developer's laptop. macOS is not
+covered: its runners were often not assigned in time, which turned the run of a good release red. Run
+`install.sh` on a Mac after changing it.
 
 The version arithmetic is not in the workflow. It is `[tool.semantic_release]` in `pyproject.toml`, read by
 [python-semantic-release](https://python-semantic-release.readthedocs.io/), which is also what makes the
@@ -145,12 +147,6 @@ the case below.
 
 **The tag exists but the workflow did not finish.** Delete the draft release, delete the tag locally and on
 the remote, and re-run. Do not move a tag that a published release already points at.
-
-**`smoke` failed on `install macos-latest` alone, with `403` from `api.github.com`.** That is the runner, not
-the installer: the anonymous limit on the API is per source address, and the macOS runners share theirs. The
-wait step and `install.sh` both send `GITHUB_TOKEN` now, which is what closed it; if it reappears, re-run the
-job before reading anything into it. Every release from v0.30.0 to v0.31.0 went red this way and installed fine
-on the re-run.
 
 **`smoke` failed after the release went out.** The release is live and `install.sh` is broken for the case
 that runner covers. The installer is a file in the repo and an asset on the release, so fixing it and merging
