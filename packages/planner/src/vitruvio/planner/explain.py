@@ -165,7 +165,7 @@ class Degradation(BaseModel):
 
     Attributes:
         kind (str): What happened -- ``index_absent``, ``index_empty``, ``stats_stale``, ``model_mismatch``,
-            ``embedder_unavailable``, ``verification_failed``.
+            ``embedder_unavailable``, ``verification_failed``, ``words_ignored``.
         detail (str): The specifics.
         recall_before (float | None): Expected recall before the degradation.
         recall_after (float | None): Expected recall after it.

@@ -398,3 +398,219 @@ def test_a_fallback_that_finds_nothing_keeps_the_plan_that_ran(
     monkeypatch.setattr(Executor, "run", counted)
     assert service.search("Fourier", subject="unknown")["matches"] == []
     assert len(ran) == 1, "an index already showed that the filter admits nothing"
+
+
+FRENCH = "Le phare fut allumé en 1850 par un vieux marin"
+
+
+@pytest.mark.parametrize(
+    ("text", "ignored"),
+    [
+        ("when was the lighthouse of the harbour lit", "the query is in 'en' and the brain in 'es'"),
+        ("what is the repair for the broken pump", "the query is in 'en' and the brain in 'es'"),
+        (FRENCH, None),
+        ("Qui est le client de la facture", None),
+        ("Quais foram as causas do incêndio", None),
+        ("quante persone vivono in Italia", None),
+        ("cuando se encendió el faro del puerto", None),
+        ("cómo se arregla el ascensor averiado del ayuntamiento", None),
+        ("Faro Querandí", None),
+        ("The Beatles", None),
+        ("The Old Man and the Sea", None),
+        ("quién escribió The Old Man and the Sea", None),
+        ("warum gibt es keinen Strom", None),
+    ],
+)
+def test_words_are_ignored_only_where_the_brain_does_not_use_them(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch, text: str, ignored: str | None
+) -> None:
+    """Rank fusion rewards any second opinion, so one accidental word outranked the passage found by meaning."""
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    for body in (
+        "El faro del puerto se encendió en 1850 para que los barcos no se perdieran.",
+        "El guardián vivía en la torre con su familia y la cuidaba todas las noches.",
+        "The Beatles es el nombre de una banda que nunca tocó en el puerto.",
+        "The Old Man and the Sea es una novela que se desarrolla en el mar.",
+        "El código E4032 aparece cuando la bomba de agua se queda sin presión.",
+    ):
+        service.register(Evidence.from_bytes(body.encode(), origin=f"test://{body[:9]}", media_type="text/markdown"))
+
+    explanation = service.explain(text)
+    reasons = [item["detail"] for item in explanation["degradations"] if item["kind"] == "words_ignored"]
+
+    assert len(reasons) == (ignored is not None)
+    assert not ignored or ignored in reasons[0]
+    # What the caller of a search sees.
+    found = service.search(text)
+    assert [item["detail"] for item in found["plan"]["degradations"] if item["kind"] == "words_ignored"] == reasons
+
+
+def test_words_still_rank_when_the_vectors_cannot_answer(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    service.register(
+        Evidence.from_bytes(
+            "El faro Querandí se encendió para que los barcos no se perdieran.".encode(),
+            origin="test://faro",
+            media_type="text/markdown",
+        )
+    )
+
+    def unavailable(*_args: object, **_kwargs: object) -> object:
+        raise RuntimeError("the model is offline")
+
+    service.search("anything")
+    monkeypatch.setattr(VectorIndex, "lookup", unavailable)
+
+    found = service.search("when was the Querandí lighthouse lit")
+
+    kinds = {item["kind"] for item in found["plan"]["degradations"]}
+    assert {"words_ignored", "embedder_unavailable"} <= kinds
+    assert [match["score"] for match in found["matches"]] == ["1.00"]
+
+
+def test_words_order_what_a_filter_leaves_of_a_question_in_another_language(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The vectors found something, and the filter removed it. What is left still has a best match."""
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    sources = [_register(service, name) for name in ("Uno", "Dos")]
+
+    def commit(source: str, texts: list[str]) -> None:
+        candidates = [
+            {
+                "memory_type": "semantic",
+                "payload": {"kind": "fact", "label": f"{source[7:11]} {number}", "statement": text},
+                "evidence": [source],
+                "locator": "lines:1-1",
+            }
+            for number, text in enumerate(texts)
+        ]
+        service.commit_candidates({"candidates": candidates}, service.define_task(source, allowed=["semantic"]))
+
+    commit(sources[0], [f"El barco número {n} de la flota se hundió en el puerto." for n in range(200)])
+    commit(sources[1], ["El faro Querandí se encendió en 1922.", *(f"Lugar {n} de la costa, 1922." for n in range(5))])
+
+    found = service.search(
+        "when was the Querandí lighthouse lit in 1922", evidence=[sources[1]], memory_types=["semantic"], limit=2
+    )
+
+    assert "words_ignored" in {item["kind"] for item in found["plan"]["degradations"]}
+    assert "recall_floor_lowered" not in {item["kind"] for item in found["plan"]["degradations"]}
+    assert "Querandí" in str(found["matches"][0]["content"])
+
+
+def test_relations_are_not_followed_from_a_word_match_that_does_not_vote() -> None:
+    from vitruvio.planner import fusion
+    from vitruvio.planner.execute import seeds_for
+
+    candidates: dict[str, fusion.Candidate] = {}
+    fusion.accumulate(candidates, "TermScan", [("word", 1.0), ("both", 0.5)], named=())
+    assert seeds_for(candidates.values()) == ("word", "both"), "nothing else was found"
+
+    fusion.accumulate(candidates, "BruteVector", [("both", 0.9), ("meaning", 0.8)])
+    assert seeds_for(candidates.values()) == ("both", "meaning")
+
+    fusion.accumulate(candidates, "TermScan", [("named", 1.0)], named={"named"})
+    assert seeds_for(candidates.values()) == ("both", "meaning", "named")
+
+
+SPANISH_BRAIN = [f"El barco número {n} de la flota se hundió en el puerto con su carga." for n in range(40)]
+ENGLISH_BRAIN = [f"The ship with number {n} sank in the harbour and was lost with its cargo." for n in range(40)]
+PORTUGUESE_BRAIN = [f"O navio número {n} da frota afundou no porto com a sua carga e as velas." for n in range(40)]
+
+
+@pytest.mark.parametrize(
+    ("brain", "answer", "question"),
+    [
+        (SPANISH_BRAIN, "Para BK-27 hay que pedir la pieza al taller.", "what is the replacement for BK-27"),
+        (SPANISH_BRAIN, "El 4012 indica que falta agua en la caldera.", "what is the meaning of 4012 on the display"),
+        (SPANISH_BRAIN, "El E4032 indica que falta agua en la caldera.", "what is the repair for the broken E4032"),
+        (SPANISH_BRAIN, "La novela The Old Man and the Sea es de 1952.", "quién escribió The Old Man and the Sea"),
+        (SPANISH_BRAIN, "El faro Querandí se encendió con su lente.", "when was the Querandí lighthouse lit"),
+        (ENGLISH_BRAIN, "Francisco de la Vega can be reached at the desk.", "cuál es el teléfono de Francisco Vega"),
+        (ENGLISH_BRAIN, "Francisco de la Vega can be reached at the desk.", "Francisco de la Vega phone"),
+        (
+            [*ENGLISH_BRAIN, *(f"Juan de la Vega and Ana Cruz sailed on ship {n}." for n in range(4))],
+            "Juan de la Cruz can be reached at the desk.",
+            "cuál es el teléfono de Juan de la Cruz",
+        ),
+        (
+            [
+                *SPANISH_BRAIN,
+                *(f"La isla Good tiene un muelle Bad y un faro Ugly, dice el mapa {n}." for n in range(4)),
+            ],
+            "La película The Good, the Bad and the Ugly es de 1966.",
+            "quién dirigió The Good, the Bad and the Ugly",
+        ),
+        (PORTUGUESE_BRAIN, "As causas do incêndio foram elétricas.", "Quais foram as causas do incêndio"),
+    ],
+)
+def test_a_code_a_title_or_a_name_is_found_from_any_language(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch, brain: list[str], answer: str, question: str
+) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    source = _register(service, "Uno")
+    task = service.define_task(source, allowed=["semantic"])
+    service.commit_candidates(
+        {
+            "candidates": [
+                {
+                    "memory_type": "semantic",
+                    "payload": {"kind": "fact", "label": f"{number}", "statement": text},
+                    "evidence": [source],
+                    "locator": "lines:1-1",
+                }
+                for number, text in enumerate([*brain, answer])
+            ]
+        },
+        task,
+    )
+    # This embedder orders blocks at random. Every block has to be ranked for the word match to decide.
+    found = service.search(question, memory_types=["semantic"], limit=len(brain) + 1)["matches"]
+    assert answer in str(found[0]["content"])
+
+
+def test_a_superseded_block_does_not_count_as_holding_a_name(service: BrainService) -> None:
+    from vitruvio.indices import InvertedIndex
+
+    old, new, other = (_register(service, name) for name in ("El faro Querandí", "El nuevo faro Querandí", "El puerto"))
+    module = service.brain(Capability.RETRIEVE).module(MemoryType.CANONICAL)
+    (index,) = (item for item in module.indices.values() if isinstance(item, InvertedIndex))
+    assert index.identified("when was the Querandí lit") == set()
+    assert index.identified("when was the Querandí lit", hidden=[old]) == {new}
+    assert other not in index.identified("the Querandí", hidden=[old])
+
+
+def test_a_corrected_fact_is_still_found_by_its_name(config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    for number in range(20):
+        service.register(
+            Evidence.from_bytes(
+                f"El barco número {number} de la flota se hundió en el puerto con su carga.".encode(),
+                origin=f"test://{number}",
+                media_type="text/markdown",
+            )
+        )
+
+    def evidence(year: int) -> Evidence:
+        body = f"El faro Querandí se encendió en {year} con su lente."
+        return Evidence.from_bytes(body.encode(), origin=f"test://faro-{year}", media_type="text/markdown")
+
+    old = str(service.register(evidence(1921))["block_id"])
+    new = str(service.replace(evidence(1922), supersedes=old)["block_id"])
+
+    found = service.search("when was the Querandí lighthouse lit", memory_types=["canonical"], limit=30)
+    assert "words_ignored" in {item["kind"] for item in found["plan"]["degradations"]}
+    assert found["matches"][0]["block_id"] == new

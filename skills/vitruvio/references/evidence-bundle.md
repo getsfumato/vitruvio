@@ -162,8 +162,8 @@ one that does not exist. `intent` is the query's kind as the planner classified 
 the physical plan; `est_cost_us` and `est_recall` are what it expected of itself.
 
 `degradations` is why the answer might be worse than it could be: `stale_statistics`, `index_absent`,
-`model_mismatch`, `embedder_unavailable`, `recall_floor_lowered`, `matched_parts_of_words`, `verification_failed`. An
-empty list is the clean case. If you are about to state that the brain has no knowledge of something, read this list first: `index_absent`
+`model_mismatch`, `embedder_unavailable`, `recall_floor_lowered`, `matched_parts_of_words`, `words_ignored`,
+`verification_failed`. An empty list is the clean case. If you are about to state that the brain has no knowledge of something, read this list first: `index_absent`
 plus a lexical-only plan is a very different claim from a clean exhaustive search.
 
 `vitruvio query explain` returns the same plan in full, with every alternative the planner considered and why each

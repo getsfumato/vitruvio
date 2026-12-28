@@ -53,7 +53,7 @@ from vitruvio.planner.explain import (
     StatsExplain,
     describe_plan,
 )
-from vitruvio.planner.intent import Intent, admissible_generators, classify
+from vitruvio.planner.intent import UNSEEN_THRESHOLD, Intent, admissible_generators, classify
 from vitruvio.planner.ir import Metrics, Op, Plan
 from vitruvio.stats import ModuleStats
 
@@ -353,9 +353,8 @@ class CostBasedPlanner:
         bundle = EvidenceBundle(matches=[], verified_against={}, truncated=False)
         # `consulted` is what the first plan asked, even when a scan answers in its place.
         prelude, consulted = 0.0, chosen_plan.indices_consulted()
-        degradations = list(capabilities.degradations)
-        if floor_note is not None:
-            degradations.append(floor_note)
+        muted = Degradation(kind="words_ignored", detail=intent.muted_because) if intent.muted_because else None
+        degradations = [*capabilities.degradations, *(note for note in (muted, floor_note) if note is not None)]
 
         if execute:
             run = partial(
@@ -478,14 +477,16 @@ class CostBasedPlanner:
             known_predicates=predicates,
         )
         content = {scope for scope in scopes if scope != MemoryType.PROVENANCE.value}
-        ranked = {scope for scope in content if capabilities.has(scope, IndexKind.INVERTED)}
-        ranked |= self._ranked_by_meaning(query, modules, scopes, capabilities)
+        meaning = self._ranked_by_meaning(query, modules, scopes, capabilities)
+        ranked = meaning | {scope for scope in content if capabilities.has(scope, IndexKind.INVERTED)}
         if "TermScan" in intent.authority and content and content <= ranked:
             # The scan reads every block, and ranks them by how many words they share. It finds the answer and buries
             # it, so where an index can rank, a recall of 1.0 would let the scan win on every small brain. Every
             # module needs one: only a scan reaches the blocks of a module without any.
             scan = SCAN_AUTHORITY * intent.authority["TermScan"]
-            return replace(intent, authority={**intent.authority, "SeqScan": scan})
+            intent = replace(intent, authority={**intent.authority, "SeqScan": scan})
+            if meaning and (reason := self._words_cannot_answer(query, modules, scopes, capabilities)):
+                return replace(intent, muted_because=reason)
         return intent
 
     @staticmethod
@@ -514,6 +515,49 @@ class CostBasedPlanner:
             ):
                 usable[scope] = usable[scope] - {IndexKind.VECTOR.value}
         return replace(capabilities, usable=usable)
+
+    @staticmethod
+    def _words_cannot_answer(
+        query: Query,
+        modules: Mapping[MemoryType, Module],
+        scopes: Sequence[str],
+        capabilities: Capabilities,
+    ) -> str | None:
+        """Why word matches would only mislead here, or ``None`` when they should count as usual."""
+        from vitruvio.indices import InvertedIndex, query_groups, tokenize
+        from vitruvio.indices.text import TELLING_WORDS, language_evidence, told_language
+
+        indices: list[InvertedIndex] = []
+        for memory_type, module in modules.items():
+            scope = memory_type.value
+            if scope not in scopes or not capabilities.has(scope, IndexKind.INVERTED):
+                continue
+            if not capabilities.has(scope, IndexKind.VECTOR):
+                # Words are the only way into this module.
+                return None
+            index = module.indices.get(IndexKind.INVERTED.value)
+            if isinstance(index, InvertedIndex):
+                indices.append(index)
+        asked = told_language(language_evidence(tokenize(query.text)))
+        evidence = [index.language_evidence() for index in indices]
+        held = told_language(
+            {
+                language: (sum(item[language][0] for item in evidence), sum(item[language][1] for item in evidence))
+                for language in TELLING_WORDS
+            }
+        )
+        if asked is None or held is None or asked == held:
+            return None
+
+        groups = query_groups(query.text)
+        unseen = sum(not any(index.holds(group) for index in indices) for group in groups)
+        if unseen <= UNSEEN_THRESHOLD * len(groups):
+            # A title or a term quoted from the brain, or a brain that holds both languages.
+            return None
+        return (
+            f"the query is in {asked!r} and the brain in {held!r}, and {unseen} of its {len(groups)} words are in no "
+            "block, so matching words only break ties unless they name a block"
+        )
 
     @staticmethod
     def _ranked_by_meaning(

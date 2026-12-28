@@ -50,6 +50,14 @@ OOV_THRESHOLD = 0.5
 """Above this fraction of unseen terms, a lexical plan cannot answer the query whatever else it looks like."""
 
 
+UNSEEN_THRESHOLD = 0.3
+"""Above this fraction of words that occur nowhere in the brain, a question in another language is not quoting it.
+
+Measured over three public sets of questions. A lower one also silences titles and terms that the brain does hold, and a
+higher one leaves accidents in: at 0.6 half of the gain is lost.
+"""
+
+
 class IntentKind(StrEnum):
     """What shape a query has."""
 
@@ -114,6 +122,8 @@ class Intent:
         recall_floor (float): The minimum expected recall an admissible plan must reach.
         features (tuple[str, ...]): Which rules fired, so a classification can be explained rather than trusted.
         out_of_vocabulary (float): Fraction of query terms no index has seen.
+        muted_because (str | None): Why shared words say little about this query here, or ``None`` when they count as
+            usual. A match then only breaks ties, unless it names the block.
     """
 
     kind: IntentKind
@@ -122,6 +132,7 @@ class Intent:
     recall_floor: float = 0.9
     features: tuple[str, ...] = ()
     out_of_vocabulary: float = 0.0
+    muted_because: str | None = None
 
     @property
     def is_exact(self) -> bool:
