@@ -554,7 +554,7 @@ class CostBasedPlanner:
         )
         found = executor.run(plan)
         self._last.spans = executor.spans
-        self._last.excluded = not found[0].matches and executor.admits_nothing()
+        self._last.admits_nothing = partial(executor.admits_nothing, self._scopes(query, modules))
         return found
 
     def _last_resort(self, costed: Sequence[Any], chosen: Plan, intent: Intent) -> Any | None:
@@ -564,13 +564,15 @@ class CostBasedPlanner:
         The indices match whole words, and the scan matches parts of them. On a small brain an empty answer has to
         mean that nothing is there. Where an index already showed that the filters admit no block, it does.
         """
-        if "TermScan" not in intent.authority or self._last.excluded:
+        if "TermScan" not in intent.authority:
             return None
         for entry in costed:
             plan, estimates = entry[0], entry[1]
             if {plan[node].op for node in plan.generators()} == {Op.SEQ_SCAN}:
-                worthwhile = estimates.total_cost <= LAST_RESORT_SHARE * self._objective.miss_cost
-                return entry if worthwhile and plan.signature != chosen.signature else None
+                affordable = estimates.total_cost <= LAST_RESORT_SHARE * self._objective.miss_cost
+                # The filters are asked last, because one by class reads the blocks.
+                worthwhile = affordable and plan.signature != chosen.signature and not self._last.admits_nothing()
+                return entry if worthwhile else None
         return None
 
     @staticmethod

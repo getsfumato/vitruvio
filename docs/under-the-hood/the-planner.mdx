@@ -24,8 +24,12 @@ the right passage came first for a brain without a model:
 | 1,500, in Spanish | 22% | 65% |
 | 1,500, in English | 32% | 78% |
 
-The scan now runs in two cases: when a module being searched has no index that can rank, and when the indices
-matched nothing on a brain of up to about 350 blocks. It matches parts of words, which an index does not. `plan.degradations` then carries `matched_parts_of_words`.
+The scan now competes only when a module being searched has no index that can rank. It is chosen there on a small
+brain. On a larger one the other modules' indices win, and that module is not searched: `indices_available` shows it
+without any, so keep the lexical index on every module.
+
+The scan also runs when the indices matched nothing on a brain of up to about 350 blocks. It matches parts of words,
+which an index does not, and `plan.degradations` then carries `matched_parts_of_words`.
 
 ## Cost is in microseconds
 
@@ -53,8 +57,8 @@ Three layers, and the stratification is how pruning happens without violating th
 
 Four fields answer most questions:
 
-- **`indices_available` vs `indices_consulted`.** "Why did it not use the vector index" has exactly four possible
-  answers — absent, stale, model tag mismatched, or cost — and all four are visible here.
+- **`indices_available` vs `indices_consulted`.** "Why did it not use the vector index" has five possible
+  answers: absent, stale, model tag mismatched, cost, or vectors of hashed words where a lexical index exists.
 - **`considered`** — every rejected plan with its reason. `only 1 scored generator with 3 available` is the
   single-authority rule refusing a plan.
 - **`statistics`** — per module: fresh or stale, and the fingerprint.

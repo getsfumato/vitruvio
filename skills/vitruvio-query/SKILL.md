@@ -70,8 +70,8 @@ obvious and was not stated.
 **2. Ask the planner why.** Run `vitruvio query explain "TEXT" --json` and read three fields:
 
 - `indices_available` vs `indices_consulted`. The most common complaint is "why did it not use the vector
-  index", and the answer is one of exactly four: it is absent, it is stale, its model tag does not match, or it
-  cost more than the alternative. All four are visible here.
+  index", and the answer is one of five: it is absent, it is stale, its model tag does not match, it cost more
+  than the alternative, or it holds hashed words and a lexical index exists.
 - `statistics` — a module reported `stale` means selectivity estimates were pessimistic and the plan cache was
   bypassed. `vitruvio index build` fixes it.
 - `considered` — every rejected plan with its reason. "only 1 scored generator with 3 available" is the
