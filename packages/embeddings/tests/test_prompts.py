@@ -97,6 +97,13 @@ def test_cohere_receives_the_role_at_its_native_endpoint(sent: list[tuple[str, d
     ]
 
 
+def test_a_cohere_model_with_one_width_is_not_asked_for_another(sent: list[tuple[str, dict[str, Any]]]) -> None:
+    spec = EmbedderSpec(provider="cohere", model="embed-multilingual-v3.0", dims=2, prompt="cohere-input-type")
+    resolve(spec).embed_text(["x"])
+
+    assert "output_dimension" not in sent[0][1]
+
+
 def test_nothing_changes_without_a_prompt(sent: list[tuple[str, dict[str, Any]]]) -> None:
     embedder = resolve(EmbedderSpec(provider="cohere", model="embed-v4.0", dims=2))
     embedder.embed_text(["x"], role=TextRole.QUERY)

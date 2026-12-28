@@ -99,7 +99,7 @@ CHECKS: tuple[Check, ...] = (
     Check(
         "embedder.unavailable",
         "embedder",
-        "install the extra for the configured provider; `vitruvio config embedder list` names it",
+        "install the extra that `vitruvio config embedder list` names, or correct [embedding.text] if the row says so",
     ),
     Check(
         "embedder.semantic",
@@ -167,8 +167,8 @@ def _tag_differences(held: Any, spec: Any) -> list[str]:
     """
     How a sidecar's model tag disagrees with the configured embedder, field by field.
 
-    Only the fields the configuration actually states are compared: provider and model always, revision and width when
-    pinned. The rest of the tag -- dtype, pooling, the projection and chunker identities -- is the embedder's own to
+    Only the fields the configuration actually states are compared: the model always, revision and width when
+    pinned, and the prompt. The rest of the tag -- dtype, pooling, the projection and chunker identities -- is the embedder's own to
     render, and comparing it would mean constructing the embedder, which is the one thing this check avoids.
 
     Args:
@@ -178,15 +178,22 @@ def _tag_differences(held: Any, spec: Any) -> list[str]:
     Returns:
         list[str]: ``field: held vs configured`` per differing field; empty when they agree.
     """
+    from vitruvio.embeddings.prompts import PROMPTS, prompt_of
+
     differing: list[str] = []
-    if held.provider != spec.provider:
-        differing.append(f"provider: {held.provider} vs {spec.provider}")
-    if held.model != spec.model:
-        differing.append(f"model: {held.model} vs {spec.model}")
+    name = f"{held.provider}/{held.model}"
+    if name not in {spec.canonical_model, f"{spec.provider}/{spec.model}"}:
+        # By identity, because one model is reached through several providers.
+        differing.append(f"model: {name} vs {spec.canonical_model}")
     if spec.revision and held.revision != spec.revision:
         differing.append(f"revision: {held.revision} vs {spec.revision}")
     if spec.dims and held.dimensions != spec.dims:
         differing.append(f"dimensions: {held.dimensions} vs {spec.dims}")
+    prompt = prompt_of(spec)
+    if prompt is not None and held.prompts != prompt.name:
+        differing.append(f"prompt: {held.prompts} vs {prompt.name}")
+    elif prompt is None and (held.prompts.startswith("custom-") or held.prompts in PROMPTS.keys() - {"none"}):
+        differing.append(f"prompt: {held.prompts} vs none configured")
     return differing
 
 
@@ -491,6 +498,7 @@ class DiagnosisOps:
         a model to answer a question about a file. That is also what makes the check work after a pull onto a machine
         without the extra the index needs: the sidecar still says what it was built with.
         """
+        from vitruvio.embeddings import EmbedderUnavailableError
         from vitruvio.embeddings.tag import ModelTag
 
         mismatched: list[dict[str, Any]] = []
@@ -506,7 +514,11 @@ class DiagnosisOps:
             if held is None:
                 unparseable.append({"module": header.memory_type, "tag": header.model_tag})
                 continue
-            differing = _tag_differences(held, spec)
+            try:
+                differing = _tag_differences(held, spec)
+            except EmbedderUnavailableError:
+                # The configuration itself is wrong, and the row about the embedder says how.
+                continue
             if differing:
                 mismatched.append({"module": header.memory_type, "tag": header.model_tag, "differs": differing})
             else:
@@ -548,6 +560,13 @@ class DiagnosisOps:
             if extra:
                 detail += f" -- install {extra}"
             return [row("embedder.unavailable", FAIL, detail, data={"text": text, "extra": extra})]
+        from vitruvio.embeddings import EmbedderUnavailableError
+        from vitruvio.embeddings.registry import validate_spec
+
+        try:
+            validate_spec(self.config.text_embedder)
+        except EmbedderUnavailableError as error:
+            return [row("embedder.unavailable", FAIL, str(error), data={"text": text, "extra": None})]
         semantic = bool(report["semantic"])
         detail = f"{provider}/{text['model']}"
         if not semantic:

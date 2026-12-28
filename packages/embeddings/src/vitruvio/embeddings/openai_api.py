@@ -544,7 +544,8 @@ class CohereEmbedder(OpenAICompatibleEmbedder):
             del body["encoding_format"]
             body["texts"] = body.pop("input")
             body["embedding_types"] = ["float"]
-            if self.spec.dims is not None:
+            if self.spec.dims is not None and "-v3" not in self.model:
+                # Cohere documents this field from embed-v4 on. A v3 model has one width, which the answer is checked for.
                 body["output_dimension"] = self.spec.dims
         return body
 

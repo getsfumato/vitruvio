@@ -14,6 +14,7 @@ from __future__ import annotations
 from collections.abc import Callable
 
 from vitruvio.embeddings.base import Embedder, EmbedderUnavailableError, FakeEmbedder, HashingEmbedder
+from vitruvio.embeddings.prompts import prompt_of
 from vitruvio.kernel import EmbedderSpec
 
 Factory = Callable[["EmbedderSpec"], Embedder]
@@ -169,3 +170,4 @@ def validate_spec(spec: EmbedderSpec) -> None:
         raise EmbedderUnavailableError(f"no embedder provider named {spec.provider!r} in this build; {detail}")
     if spec.provider == "hashing" and spec.model != "bow":
         raise EmbedderUnavailableError("hashing provides only the 'bow' model")
+    prompt_of(spec)

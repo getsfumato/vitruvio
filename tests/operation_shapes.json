@@ -5958,6 +5958,7 @@
       "checks[].data.brain",
       "checks[].data.detail",
       "checks[].data.error",
+      "checks[].data.extra",
       "checks[].data.fresh",
       "checks[].data.fresh[]",
       "checks[].data.installed[]",
@@ -5976,6 +5977,7 @@
       "checks[].data.reachable",
       "checks[].data.reference",
       "checks[].data.resolvable",
+      "checks[].data.semantic",
       "checks[].data.stale",
       "checks[].data.stale[]",
       "checks[].data.tag",
@@ -6041,6 +6043,9 @@
       "checks[].data.error": [
         "null",
         "str"
+      ],
+      "checks[].data.extra": [
+        "null"
       ],
       "checks[].data.fresh": [
         "array"
@@ -6150,7 +6155,8 @@
         "object"
       ],
       "checks[].data.text.prompt": [
-        "null"
+        "null",
+        "str"
       ],
       "checks[].data.text.provider": [
         "str"
@@ -6410,7 +6416,8 @@
         "object"
       ],
       "text.prompt": [
-        "null"
+        "null",
+        "str"
       ],
       "text.provider": [
         "str"
