@@ -20,7 +20,7 @@ import tomli_w
 from vitruvio.kernel import ConfigError, ExitCode, ProjectConfig, UsageError, VitruvioError, load_project, resolve
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.ops.remote import RemoteArtifact, resolve_artifact
-from vitruvio.runtime.registry import host_of
+from vitruvio.runtime.registry import host_of, signatures_required
 from vitruvio.server.models import BrainConfig, BrainRef
 
 ENV_ALLOWED_REGISTRIES = "VITRUVIO_SERVER_ALLOWED_REGISTRIES"
@@ -246,7 +246,11 @@ def installed_manifest_digest(layout: Path, tag: str) -> str | None:
 def install(service: BrainService, brain: BrainRef, expected_digest: str) -> InstalledBrain:
     """Pull one tag into a fresh layout and verify it is the artifact the caller resolved. Blocking."""
     service.init(write_config=False)
-    pulled = service.pull(brain.repository, tag=brain.tag, local=local_registry())
+    scope = signatures_required.set(True)
+    try:
+        pulled = service.pull(brain.repository, tag=brain.tag, local=local_registry())
+    finally:
+        signatures_required.reset(scope)
     observed = installed_manifest_digest(service.config.brain, brain.tag)
     if brain.expected_manifest_digest is not None and observed != brain.expected_manifest_digest:
         raise ManifestChangedError("the installed manifest differs from the requested manifest")

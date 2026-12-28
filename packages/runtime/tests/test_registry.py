@@ -1016,7 +1016,7 @@ def test_a_quick_registry_failure_is_retried_and_a_persistent_one_is_reported(mo
     from io import BytesIO
 
     from boltzmann.exceptions import DistributionError
-    from requests import ConnectionError, Response
+    from requests import ConnectionError, ReadTimeout, Response
     from requests.adapters import HTTPAdapter
 
     from vitruvio.runtime.registry import build_client
@@ -1048,6 +1048,14 @@ def test_a_quick_registry_failure_is_retried_and_a_persistent_one_is_reported(mo
     outcomes[:] = [ConnectionError("reset")] * 3
     with pytest.raises(DistributionError, match="reset"):
         client.registry.do_request(url)
+    outcomes[:] = [ReadTimeout("silent"), 200]
+    with pytest.raises(DistributionError, match="silent"):
+        client.registry.do_request(url)
+    assert outcomes == [200], "a request that used up its silence is not sent again"
+    clock = iter(range(0, 10_000, 100))
+    monkeypatch.setattr("time.monotonic", lambda: float(next(clock)))
+    outcomes[:] = [500, 201]
+    assert client.registry.do_request(url, "PUT", data=b"x").status_code == 201, "slow is not silent"
     assert seen[0] == ("GET", (10.0, 30.0))
     assert seen[3] == ("PUT", (300.0, 300.0)), "the first number also bounds sending each block of the body"
 
