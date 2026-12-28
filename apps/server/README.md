@@ -183,7 +183,11 @@ reported `failed`.
 `"publish": "draft"` publishes the result unsigned. The server never signs a draft: the job needs no `sign_with`, no
 SSH agent and no key, on a governed brain too, and combining it with `sign_with` is refused with `422`. The result reports
 `"authenticity": "unsigned"` with the output digest. A person then pulls the draft, reviews it and signs it on their own
-machine. Pulling an unsigned head of a governed brain warns and does not fail.
+machine.
+
+Pull a draft into a new local brain. There, an unsigned head of a governed brain warns and does not fail. A local brain
+that has already pulled a signed head from the same repository refuses it, because a missing signature is what an attack
+that strips signatures looks like. Publishing drafts to an [`output`](#where-a-delegated-job-publishes) repository of their own avoids that too.
 
 Without the field, or with `"signed"`, a governed brain needs `sign_with` as before. Upgrade every worker before
 sending drafts: an older one rejects the job.

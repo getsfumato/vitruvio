@@ -213,7 +213,11 @@ class Worker:
         target = BrainRef(repository=output["repository"], tag=output["tag"])
         expected = values["prepared_digest"]
         with tempfile.TemporaryDirectory(prefix="vitruvio-recover-") as work:
-            probe = make_service(Path(work), target, request.config, assisted_by=request.assisted_by)
+            config = request.config
+            if request.publish == "draft" and config.authenticity.get("unsigned") == "refuse":
+                # That asks for a signed source. The draft is this job's own output, and is checked by its digest.
+                config = config.model_copy(update={"authenticity": {**config.authenticity, "unsigned": "warn"}})
+            probe = make_service(Path(work), target, config, assisted_by=request.assisted_by)
             try:
                 remote = await asyncio.to_thread(resolve_remote, target)
             except VitruvioError as error:

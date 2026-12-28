@@ -1990,10 +1990,34 @@ def test_a_draft_of_a_governed_brain_is_published_unsigned_and_can_be_pulled(
     assert any("unsigned" in warning for warning in installed.warnings)
 
 
+def test_a_copy_that_saw_the_signed_head_refuses_the_draft_and_a_new_one_takes_it(
+    unsigned_draft: tuple[Path, str, IngestionRequest], tmp_path: Path
+) -> None:
+    registry, reference, request = unsigned_draft
+    client = fakeredis.FakeRedis(decode_responses=True)
+    key, message_id, fields = _queue(client, request, "draft")
+    worker.Worker(client)._deliver(message_id, fields)
+    assert client.hget(key, "status") == "completed"
+
+    def reader(name: str) -> BrainService:
+        service = BrainService(resolve(brain=tmp_path / name, actor_id="reader@example.org", require_layout=False))
+        service.init(write_config=False)
+        return service
+
+    held, fresh = reader("held"), reader("fresh")
+    held.pull(reference, tag="v1", local=registry)
+    with pytest.raises(VitruvioError, match="previously seen signed"):
+        held.pull(reference, tag="ingest-draft", local=registry)
+    assert fresh.pull(reference, tag="ingest-draft", local=registry)
+
+
+@pytest.mark.parametrize("unsigned", ["warn", "refuse"])
 def test_a_draft_whose_push_answer_was_lost_is_recovered_without_signing(
-    unsigned_draft: tuple[Path, str, IngestionRequest], monkeypatch: pytest.MonkeyPatch
+    unsigned: str, unsigned_draft: tuple[Path, str, IngestionRequest], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     _, _, request = unsigned_draft
+    config = request.config.model_copy(update={"authenticity": {"unsigned": unsigned}})
+    request = request.model_copy(update={"config": config})
     push = BrainService.push
     pushes: list[str] = []
 
