@@ -9,7 +9,15 @@ from typing import Any
 
 import pytest
 
-from vitruvio.embeddings import FakeEmbedder, ImageInput, ModelTag, Vector, registry
+from vitruvio.embeddings import (
+    EmbedderUnavailableError,
+    FakeEmbedder,
+    ImageInput,
+    ModelTag,
+    TextRole,
+    Vector,
+    registry,
+)
 from vitruvio.indices import format as envelope
 from vitruvio.indices.images import ImageSpace
 from vitruvio.ingest.evidence import Evidence
@@ -27,16 +35,26 @@ class SeeingEmbedder(FakeEmbedder):
 
     PROVIDER = "seeing"
     relevance_floor = 0.9
+    calls = 0
 
     def __init__(self, spec: EmbedderSpec) -> None:
+        self.broken = spec.model == "broken"
         captions = {"a box of eggs": EGG_CARTON, "a cat": CAT}
         super().__init__(spec.dims or 32, {text: hashlib.sha256(data).hexdigest() for text, data in captions.items()})
 
     @property
     def tag(self) -> ModelTag:
-        return ModelTag(provider="seeing", model="pictures", revision="1", dimensions=self.dimensions)
+        model = "broken" if self.broken else "pictures"
+        return ModelTag(provider="seeing", model=model, revision="1", dimensions=self.dimensions)
+
+    def embed_text(self, texts: Sequence[str], *, role: TextRole = TextRole.PASSAGE) -> list[Vector]:
+        type(self).calls += 1
+        return super().embed_text(texts, role=role)
 
     def embed_images(self, images: Sequence[ImageInput]) -> list[Vector]:
+        type(self).calls += 1
+        if self.broken:
+            raise EmbedderUnavailableError("the weights do not load")
         if any(image.data == DAMAGED for image in images):
             raise ValueError("not a readable picture")
         return [self._vector(hashlib.sha256(image.data).hexdigest()) for image in images]
@@ -161,3 +179,74 @@ def test_pictures_survive_the_trip_through_a_layer_and_refuse_another_model() ->
     assert not other.available
     assert other.failure == "model_mismatch"
     assert other.dump()["vectors"] == held["vectors"]
+
+
+def test_a_drawing_found_by_its_words_is_text(config: ResolvedConfig) -> None:
+    """Otherwise the scan for parts of words runs as well, and wheat takes the place of heat."""
+    service = _service(config, None)
+    service.init()
+    svg = b'<svg xmlns="http://www.w3.org/2000/svg"><text>heat exchanger inlet valve</text></svg>'
+    drawing = _add(service, svg, "image/svg+xml")
+    for number in range(4):
+        _add(service, f"The wheat harvest of field {number}.".encode(), "text/plain")
+
+    assert _found(service, "heat", limit=3) == [drawing]
+
+
+def test_a_brain_of_pictures_alone_fills_the_answer(config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr(SeeingEmbedder, "relevance_floor", -1.0)
+    service = _service(config, SEEING)
+    service.init()
+    for number in range(8):
+        _add(service, b"\x89PNG %d" % number, "image/png")
+
+    assert len(_found(service, "a box of eggs", limit=6)) == 6
+    _add(service, b"Fourier wrote about heat.", "text/plain")
+    assert len(_found(service, "a box of eggs", limit=6)) <= 4
+
+
+@pytest.mark.parametrize("vision", [None, EmbedderSpec(provider="seeing", model="broken")])
+def test_a_model_that_cannot_run_never_costs_the_vectors_held(
+    config: ResolvedConfig, vision: EmbedderSpec | None
+) -> None:
+    service = _service(config, SEEING)
+    service.init()
+    eggs = _add(service, EGG_CARTON, "image/png")
+    service.index_build(force=True)
+    tag = _model_tag(service.config)
+
+    other = _service(config, vision)
+    _add(other, b"Fourier wrote about heat.", "text/plain")
+    assert _model_tag(other.config) == tag
+    other.index_build(force=True)
+    assert _model_tag(other.config) == tag
+    assert eggs in _found(_service(config, SEEING), "a box of eggs")
+
+
+def test_a_removed_picture_takes_its_vector_along() -> None:
+    from types import SimpleNamespace
+
+    from boltzmann.blocks.canonical import CanonicalBlock
+
+    space = ImageSpace(SeeingEmbedder(SEEING), dtype="f16")
+    block = CanonicalBlock.model_construct(blob="sha256:eggs", media_type="image/png")
+    content = SimpleNamespace(get_bytes=lambda _blob: EGG_CARTON)
+    assert space.update([block], content)
+    assert not space.update([block], content)
+    assert space.update([], content)
+    assert not space.rows
+
+
+def test_the_picture_model_runs_only_when_it_is_needed(config: ResolvedConfig) -> None:
+    service = _service(config, SEEING)
+    service.init()
+    _add(service, EGG_CARTON, "image/png")
+    _add(service, DAMAGED, "image/png")
+
+    again = _service(config, SEEING)
+    SeeingEmbedder.calls = 0
+    _add(again, b"Fourier wrote about heat.", "text/plain")
+    again.search("heat", mode="lexical")
+    assert SeeingEmbedder.calls == 0, "a damaged picture is tried once, and words need no picture model"
+    again.search("a box of eggs")
+    assert SeeingEmbedder.calls > 0

@@ -21,6 +21,9 @@ MAX_PIXELS = 50_000_000
 """A picture over this is refused from its header. The model reads a few hundred pixels a side, and a small file can
 declare a picture that takes gigabytes to decode."""
 
+FORMATS = ("PNG", "JPEG", "WEBP", "GIF", "BMP", "TIFF")
+"""What Pillow may read. It goes by the content of a file, and some of its other readers start a program."""
+
 MATCH_PROBABILITY = 1e-4
 """How likely the model must find a match for it to count. Matching captions are rarely under it, and unrelated pictures
 seldom over it."""
@@ -140,15 +143,17 @@ class SiglipEmbedder:
         if not images:
             return []
         _, processor, _ = self._loaded()
-        inputs = processor(images=[self._decoded(image) for image in images], return_tensors="pt")
-        return self._vectors("get_image_features", inputs)
+        # One at a time, because the processor shrinks them: a batch at full size can take gigabytes.
+        small = [processor(images=[self._decoded(image)], return_tensors="pt") for image in images]
+        joined = import_module("torch").cat([one["pixel_values"] for one in small])
+        return self._vectors("get_image_features", {"pixel_values": joined})
 
     @staticmethod
     def _decoded(image: ImageInput) -> Any:
         from PIL import Image, ImageOps, UnidentifiedImageError
 
         try:
-            with Image.open(BytesIO(image.data)) as opened:
+            with Image.open(BytesIO(image.data), formats=FORMATS) as opened:
                 if opened.width * opened.height > MAX_PIXELS:
                     raise ValueError(f"the picture is {opened.width}x{opened.height}, over {MAX_PIXELS} pixels")
                 return ImageOps.exif_transpose(opened).convert("RGB")
@@ -159,7 +164,7 @@ class SiglipEmbedder:
         torch = import_module("torch")
         network, _, place = self._loaded()
         with torch.no_grad():
-            produced = getattr(network, method)(**inputs.to(place))
+            produced = getattr(network, method)(**{name: value.to(place) for name, value in inputs.items()})
         # A tensor in Transformers 4, and an output object that holds it in 5.
         rows = getattr(produced, "pooler_output", produced).float().cpu().tolist()
         if any(len(row) != self._dimensions for row in rows):

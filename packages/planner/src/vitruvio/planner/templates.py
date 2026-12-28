@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from boltzmann.indices.base import IndexKind
-from boltzmann.query.request import Query, RetrievalMode
+from boltzmann.query.request import Query
 
 from vitruvio.kernel import PlannerConfig
 from vitruvio.planner.intent import Intent, IntentKind, admissible_generators, is_date_query, requires
@@ -117,10 +117,6 @@ def build_templates(
     return list(unique.values())
 
 
-WITHOUT_PICTURES = frozenset({RetrievalMode.EXACT, RetrievalMode.LEXICAL})
-"""Modes in which the caller asked for an identity or for words, and a picture has neither."""
-
-
 def _generator_sets(
     query: Query,
     scopes: Sequence[str],
@@ -192,10 +188,9 @@ def _assemble(
             )
 
         pictures = capabilities.images.get(scope)
-        if pictures is not None and query.text.strip() and query.hints.mode not in WITHOUT_PICTURES:
-            vectors, dimensions = pictures
+        if pictures is not None and query.text.strip():
+            vectors, dimensions, beside_text = pictures
             # Every text has a nearest picture. Beside text, a few are enough and more would push passages out.
-            beside_text = any(capabilities.has(scope, kind) for kind in (IndexKind.INVERTED, IndexKind.VECTOR))
             produced.append(
                 builder.add(
                     Op.IMAGE_SEARCH,

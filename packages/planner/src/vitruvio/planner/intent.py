@@ -78,6 +78,9 @@ class IntentKind(StrEnum):
 # Per-intent generator weights for fusion, and per-generator authority priors for the recall model. Authority is
 # always strictly below 1.0, for every generator, in every intent -- which is precisely the claim that no single
 # index can be trusted alone, written as a number the objective consumes.
+WITHOUT_PICTURES = frozenset({RetrievalMode.EXACT, RetrievalMode.LEXICAL})
+"""Modes in which the caller asked for an identity or for words, and a picture has neither."""
+
 IMAGE_WEIGHT = 0.985
 """What a picture's rank counts for, against the strongest of the text generators in the same intent.
 

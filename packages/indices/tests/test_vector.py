@@ -815,9 +815,9 @@ class TestPrecision:
             an_index().load(envelope.encode(header, body))
 
 
-@pytest.mark.parametrize("platform", ["darwin", "linux"])
+@pytest.mark.parametrize("system", ["Darwin", "Linux"])
 def test_torch_threads_are_loaded_before_the_engine_on_macos(
-    platform: str,
+    system: str,
     semantic_blocks: list[SemanticBlock],
     content: MemoryContent,
     tmp_path: Path,
@@ -832,9 +832,9 @@ def test_torch_threads_are_loaded_before_the_engine_on_macos(
     monkeypatch.delitem(sys.modules, "torch", raising=False)
     loaded: list[str] = []
     monkeypatch.setattr("vitruvio.indices.vector.ctypes", SimpleNamespace(CDLL=loaded.append))
-    monkeypatch.setattr("vitruvio.indices.vector.sys", SimpleNamespace(platform=platform, modules=sys.modules))
+    monkeypatch.setattr("vitruvio.indices.vector.platform", SimpleNamespace(system=lambda: system))
 
     VectorIndex(MemoryType.SEMANTIC, embedder=FakeEmbedder(dimensions=8)).build(semantic_blocks, content)
 
-    assert loaded == ([str(runtime)] if platform == "darwin" else [])
+    assert loaded == ([str(runtime)] if system == "Darwin" else [])
     assert "torch" not in sys.modules

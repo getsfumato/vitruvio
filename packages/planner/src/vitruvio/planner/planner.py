@@ -53,7 +53,7 @@ from vitruvio.planner.explain import (
     StatsExplain,
     describe_plan,
 )
-from vitruvio.planner.intent import UNSEEN_THRESHOLD, Intent, admissible_generators, classify
+from vitruvio.planner.intent import UNSEEN_THRESHOLD, WITHOUT_PICTURES, Intent, admissible_generators, classify
 from vitruvio.planner.ir import Metrics, Op, Plan
 from vitruvio.stats import ModuleStats
 
@@ -96,22 +96,18 @@ class Capabilities:
         available (dict[str, list[str]]): Every registered index kind, per scope.
         usable (dict[str, frozenset[str]]): The subset that may be planned on.
         degradations (tuple[Degradation, ...]): Why the difference.
-        images (Mapping[str, tuple[int, int]]): Per scope that has searchable pictures, how many and how wide a vector.
+        images (Mapping[str, tuple[int, int, bool]]): Per scope that has searchable pictures, how many, how wide a vector
+            is, and whether the brain holds text as well.
     """
 
     available: dict[str, list[str]]
     usable: dict[str, frozenset[str]]
     degradations: tuple[Degradation, ...] = ()
-    images: Mapping[str, tuple[int, int]] = field(default_factory=dict)
+    images: Mapping[str, tuple[int, int, bool]] = field(default_factory=dict)
 
     def has(self, scope: str, kind: IndexKind) -> bool:
         """Whether one index may be planned on for one module."""
         return kind.value in self.usable.get(scope, frozenset())
-
-
-def _found_text(bundle: EvidenceBundle) -> bool:
-    """Whether anything but pictures was found. A query always has a nearest picture, so one says nothing of the text."""
-    return any(not str(match.content.get("media_type", "")).startswith("image/") for match in bundle.matches)
 
 
 class CostBasedPlanner:
@@ -208,12 +204,13 @@ class CostBasedPlanner:
 
     # --- Capability probing ---------------------------------------------------
 
-    def capabilities(self, modules: Mapping[MemoryType, Module]) -> Capabilities:
+    def capabilities(self, modules: Mapping[MemoryType, Module], *, pictures: bool = True) -> Capabilities:
         """
         What each module's indices can currently answer.
 
         Args:
             modules (Mapping[MemoryType, Module]): The installed modules.
+            pictures (bool): Whether the query looks at pictures. Asking loads their model.
 
         Returns:
             Capabilities: Available, usable, and why they differ.
@@ -221,7 +218,7 @@ class CostBasedPlanner:
         available: dict[str, list[str]] = {}
         usable: dict[str, set[str]] = {}
         degradations: list[Degradation] = []
-        images: dict[str, tuple[int, int]] = {}
+        images: dict[str, tuple[int, int, bool]] = {}
         from vitruvio.indices import VectorIndex
 
         for memory_type, module in modules.items():
@@ -244,12 +241,17 @@ class CostBasedPlanner:
                     )
                     continue
                 if isinstance(index, VectorIndex):
-                    if index.images.rows and index.images.available and index.images.tag:
-                        images[scope] = len(index.images.rows), index.images.tag.dimensions
-                    elif index.images.rows:
+                    held = index.images if pictures and index.images.rows else None
+                    if held and held.available and held.tag:
+                        text = any(
+                            isinstance(other := each.indices.get("vector"), VectorIndex) and other.text_population
+                            for each in modules.values()
+                        )
+                        images[scope] = len(held.rows), held.tag.dimensions, text
+                    elif held:
                         degradations.append(
                             Degradation(
-                                kind=index.images.failure,
+                                kind=held.failure,
                                 detail=f"{scope} holds pictures that this configuration cannot search by text",
                             )
                         )
@@ -294,7 +296,8 @@ class CostBasedPlanner:
         """Plan, optionally execute, and explain. The one path all three public methods share."""
         started = time.perf_counter()
         scopes = self._scopes(query, modules)
-        capabilities = self._without_hashed_words(query, modules, self.capabilities(modules))
+        pictures = query.hints.mode not in WITHOUT_PICTURES
+        capabilities = self._without_hashed_words(query, modules, self.capabilities(modules, pictures=pictures))
         predicates = self._predicates(query, scopes, capabilities)
         intent = self._classify(query, modules, scopes, capabilities)
 
@@ -384,11 +387,11 @@ class CostBasedPlanner:
             )
             bundle, metrics, prelude, extra = run(chosen_plan)
             degradations.extend(extra)
-            scan = None if _found_text(bundle) else self._last_resort(costed, chosen_plan, intent)
+            scan = None if self._found_text(bundle) else self._last_resort(costed, chosen_plan, intent)
             if scan is not None:
                 found, measured, spent, extra = run(scan[0])
                 prelude += spent
-                if _found_text(found):
+                if self._found_text(found):
                     bundle, metrics = found, measured
                     chosen_plan, chosen_estimates, chosen_recall, chosen_objective, _, _ = scan
                     degradations.extend([*extra, PARTS_OF_WORDS])
@@ -620,8 +623,17 @@ class CostBasedPlanner:
         )
         found = executor.run(plan)
         self._last.spans = executor.spans
+        self._last.pictures = executor.pictures
         self._last.admits_nothing = partial(executor.admits_nothing, self._scopes(query, modules))
         return found
+
+    def _found_text(self, bundle: EvidenceBundle) -> bool:
+        """
+        Whether the last plan found anything besides pictures by what they show.
+
+        Those say nothing of the text. A drawing found by its words does.
+        """
+        return any(str(match.block_id) not in self._last.pictures for match in bundle.matches)
 
     def _last_resort(self, costed: Sequence[Any], chosen: Plan, intent: Intent) -> Any | None:
         """

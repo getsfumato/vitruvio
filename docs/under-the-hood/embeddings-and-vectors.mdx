@@ -124,7 +124,11 @@ nearest photograph. The `lexical` and `exact` modes do not look at pictures.
 
 The layer's model tag names both models, separated by `|`. A brain without pictures keeps the tag and the bytes it had. On
 a machine without the picture model, text search works as before, `plan.degradations` says that the pictures were not
-searched, and their vectors are kept when the brain is changed and published.
+searched, and their vectors are kept when the brain is changed, rebuilt or published. A new picture model replaces the
+vectors of the old one once it has made its own.
+
+Releases before the one that added pictures cannot read a layer with both models. They open the brain and search its
+canonical text by words only. Upgrade every reader before you publish pictures.
 
 SVG drawings and the pages of a PDF are not embedded as pictures.
 

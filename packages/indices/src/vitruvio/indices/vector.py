@@ -26,6 +26,7 @@ installed, so chunk boundaries -- and therefore cache keys and vector identity -
 from __future__ import annotations
 
 import ctypes
+import platform
 import sys
 import threading
 from collections.abc import Callable, Iterable, Sequence
@@ -190,7 +191,7 @@ def _share_threads_with_torch() -> None:
     On macOS each brings a copy, and a process that loads usearch's first dies with a segmentation fault as soon as
     torch computes on the CPU. torch itself is not imported, so this costs under a millisecond.
     """
-    if sys.platform != "darwin" or "torch" in sys.modules:
+    if platform.system() != "Darwin" or "torch" in sys.modules:
         return
     torch = find_spec("torch")
     if torch is None or torch.origin is None:

@@ -42,6 +42,7 @@ class ImageSpace:
         embedder (Embedder | None): The configured picture model.
         rows (dict[str, tuple[str, bytes]]): Block identity to the digest of its picture and the packed vector.
         tag (ModelTag | None): The model the rows belong to.
+        unreadable (frozenset[str]): Digests of pictures the model could not read, so that each is tried once.
     """
 
     def __init__(self, embedder: Embedder | None, *, dtype: str) -> None:
@@ -52,6 +53,8 @@ class ImageSpace:
         """
         self.embedder = embedder
         self.dtype = dtype
+        self.unreadable: frozenset[str] = frozenset()
+        self._before: dict[str, Any] | None = None
         self._discard()
 
     def _discard(self) -> None:
@@ -69,9 +72,9 @@ class ImageSpace:
         """
         Embed the pictures that have no vector yet, and drop those whose block is gone.
 
-        Vectors of the configured model are never computed again, and those of another are kept while none is configured. A
-        machine without the picture model can therefore add text to a brain and publish it with its pictures still
-        searchable.
+        Vectors of the configured model are never computed again, and those of another are kept until the configured one
+        has made its own. A machine that cannot run the picture model can therefore add text to a brain, or rebuild it,
+        and publish it with its pictures still searchable.
 
         Args:
             blocks (Sequence[Block]): The module's blocks.
@@ -85,17 +88,22 @@ class ImageSpace:
             for block in blocks
             if isinstance(block, CanonicalBlock) and block.media_type.split(";")[0].strip().lower() in MEDIA_TYPES
         }
+        before = dict(self.__dict__) if self.rows else self._before
+        rows_before, tag_before = self.rows, self.tag
         kept = {identity: row for identity, row in self.rows.items() if pictures.get(identity) == row[0]}
         replacement = self.embedder.tag if self.embedder and self.embedder.available else self.tag
         if replacement and self.tag and replace(replacement, dtype=self.tag.dtype) != self.tag:
             # A build with another model replaces the vectors, as it does for text.
             kept = {}
+            self.unreadable = frozenset()
         if not kept:
             # Nothing is left of an earlier model, so the configured one starts over.
             self._discard()
-        changed = len(kept) != len(self.rows)
-        self.rows = kept
-        missing = [identity for identity in pictures if identity not in kept]
+        self.rows = dict(kept)
+        # An empty build is how a rebuild starts, and it tries everything again.
+        self.unreadable &= frozenset(pictures.values())
+        failed_before = self.unreadable
+        missing = [name for name, digest in pictures.items() if name not in kept and digest not in self.unreadable]
         if missing and self.embedder is not None and self.available:
             wanted = {str(block.block_id): block for block in blocks if isinstance(block, CanonicalBlock)}
             for start in range(0, len(missing), BATCH):
@@ -103,14 +111,31 @@ class ImageSpace:
                 images = {name: self._read(wanted[name], content) for name in window}
                 for identity, vector in self._embed({k: v for k, v in images.items() if v is not None}).items():
                     self.rows[identity] = (pictures[identity], pack(vector, self._stored_in))
-                    changed = True
             if self.rows and not self._references:
-                self._references = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.QUERY)
-                self._producer = getattr(self.embedder, "precision", None)
-                self._floor = float(getattr(self.embedder, "relevance_floor", 0.0))
-                self._valid = True
+                try:
+                    self._references = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.QUERY)
+                    self._producer = getattr(self.embedder, "precision", None)
+                    self._floor = float(getattr(self.embedder, "relevance_floor", 0.0))
+                    self._valid = True
+                except EmbedderUnavailableError as error:
+                    logger.warning("pictures were not embedded: %s", error)
+                    self.rows = {}
+        if not self.rows and before is not None:
+            self._restore(before, pictures)
+        self._before = None if self.rows else before
         self._matrix = None
-        return changed
+        return (self.rows, self.tag) != (rows_before, tag_before) or bool(
+            self.rows and self.unreadable != failed_before
+        )
+
+    def _restore(self, before: dict[str, Any], pictures: dict[str, str]) -> None:
+        """Go back to the vectors held before, for the pictures still there, when no model could replace them."""
+        rows = {name: row for name, row in before["rows"].items() if pictures.get(name) == row[0]}
+        if not rows or self.unreadable.issuperset(digest for digest, _ in rows.values()):
+            return
+        self.__dict__.update({**before, "rows": rows, "unreadable": self.unreadable})
+        configured = replace(self.embedder.tag, dtype=self._stored_in) if self.embedder else self.tag
+        self._valid = None if configured == self.tag else False
 
     @property
     def _stored_in(self) -> str:
@@ -137,7 +162,9 @@ class ImageSpace:
             return {}
         except Exception as error:
             if len(images) == 1:
-                logger.warning("the picture of %s could not be embedded: %s", next(iter(images)), error)
+                ((name, image),) = images.items()
+                logger.warning("the picture of %s could not be embedded: %s", name, error)
+                self.unreadable |= {str(image.digest)}
                 return {}
         return {name: vector for one in images for name, vector in self._embed({one: images[one]}).items()}
 
@@ -210,11 +237,14 @@ class ImageSpace:
             "references": [pack(vector, "f32") for vector in self._references],
             "relevance_floor": self._floor,
             **({"producer_precision": self._producer} if self._producer else {}),
+            **({"unreadable": sorted(self.unreadable)} if self.unreadable else {}),
         }
 
     def load(self, held: dict[str, Any] | None) -> None:
         """Restore from a layer. Vectors of a model that is not the configured one are kept, and not searched."""
         self._discard()
+        self._before = None
+        self.unreadable = frozenset(held.get("unreadable", ())) if held else frozenset()
         stored = ModelTag.parse(str(held["model_tag"])) if held else None
         if held is None or stored is None:
             return

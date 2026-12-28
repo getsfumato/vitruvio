@@ -71,6 +71,7 @@ class Executor:
     degradations: list[Degradation] = field(default_factory=list)
     offsets: dict[str, tuple[int, int]] = field(default_factory=dict, init=False)
     spans: dict[str, tuple[int, int, str]] = field(default_factory=dict, init=False)
+    pictures: frozenset[str] = field(default=frozenset(), init=False)
     _eligible_catalog_sources: frozenset[BlockId] | None = field(default=None, init=False, repr=False)
 
     # One branch per physical operator keeps EXPLAIN metrics aligned with the plan nodes that actually ran.
@@ -154,6 +155,9 @@ class Executor:
             date_hits.sort(key=lambda hit: hit[1], reverse=True)
             fusion.accumulate(candidates, Op.DATE_SCAN.value, [(identity, 1.0) for identity, _ in date_hits])
 
+        self.pictures = frozenset(
+            name for name, item in candidates.items() if set(item.ranks) == {Op.IMAGE_SEARCH.value}
+        )
         bundle = self._finalize(plan, candidates, ledger, searched, exhausted=exhausted, metrics=metrics)
         return bundle, metrics, prelude, self.degradations
 
