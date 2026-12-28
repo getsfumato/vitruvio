@@ -153,6 +153,12 @@ therefore report `changed: true` and that evidence may be present in the publish
 Both listening roles expose `/health/live` and `/health/ready`; ingest readiness checks Redis. Job results expire
 after seven days.
 
+Send an `Idempotency-Key` header to make a submission safe to repeat after a timeout. The same key with the same body
+returns the job it already created, with its current status, and renews the delegated registry token of a job that has
+not finished. A job that failed with `CREDENTIAL_EXPIRED` is queued again under its own id. To repeat a job that failed
+for another reason, use a new key. The same key with a different body is refused with `409 IDEMPOTENCY_KEY_REUSED`.
+Keys are 1 to 255 printable characters, last seven days, and are shared by every caller of the service, so use a UUID.
+
 ### How a job survives its worker
 
 Each attempt at a job holds a lease in Redis (`vitruvio:ingest:lease:<job_id>`, 120 s, renewed every 10 s by

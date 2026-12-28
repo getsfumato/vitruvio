@@ -252,7 +252,7 @@ class Worker:
 
         scope = delegated_bearer.set(None)
         try:
-            raw = values.pop("registry_bearer", None)
+            raw = values.get("registry_bearer")
             if raw and _expired(raw):
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
             if attempts >= self.max_attempts:
@@ -287,14 +287,18 @@ class Worker:
             )
             return False
         except Exception as error:
-            return self._fail(key, lease, request, error)
+            return self._fail(key, lease, request, error, values.get("registry_bearer"))
 
-    def _fail(self, key: str, lease: Lease, request: IngestionRequest, error: Exception) -> bool:  # noqa: PLR0911
+    def _fail(  # noqa: PLR0911
+        self, key: str, lease: Lease, request: IngestionRequest, error: Exception, used: str | None
+    ) -> bool:
         """
         Finalize a failed attempt -- unless its push may have landed, in which case the registry decides.
 
         Returns False, leaving the job ``running`` with its request and prepared record intact, when the registry
-        cannot answer: the delivery stays pending and the check runs again on the next claim.
+        cannot answer: the delivery stays pending and the check runs again on the next claim. A job whose token ran out
+        fails at once, even if a repeated submission left a fresh one: waiting for the next claim would spend that one
+        too, and submitting again starts the job right away.
         """
         latest = cast(dict[str, str], self.client.hgetall(key))
 
@@ -305,7 +309,7 @@ class Worker:
                 return self._stop(key, lease, "RETRIES_EXHAUSTED")
             return False
 
-        if _expired(latest.get("registry_bearer", "")):
+        if _expired(used or ""):
             return self._stop(key, lease, "CREDENTIAL_EXPIRED")
         if "prepared" in latest:
             try:
