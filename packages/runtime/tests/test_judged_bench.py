@@ -41,22 +41,21 @@ def test_the_vector_row_measures_the_vectors_alone(config: ResolvedConfig, datas
     """A planner plan also reads words, which would credit an embedding model for what it did not find."""
     embedding = {"text": EmbedderSpec(provider="fake", model="deterministic", dims=32)}
     project = config.project.model_copy(update={"embedding": embedding})
-    asked: list[str] = []
+    from boltzmann.brain import Brain
 
-    from vitruvio.indices import VectorIndex
-
-    lookup = VectorIndex.lookup
+    planned: list[object] = []
+    search = Brain.search
     with pytest.MonkeyPatch.context() as patch:
 
-        def record(self: VectorIndex, query: object, limit: int = 10, **options: object) -> object:
-            asked.append(str(getattr(query, "text", query)))
-            return lookup(self, query, limit, **options)  # type: ignore[arg-type]
+        def record(self: Brain, query: object) -> object:
+            planned.append(query)
+            return search(self, query)  # type: ignore[arg-type]
 
-        patch.setattr(VectorIndex, "lookup", record)
+        patch.setattr(Brain, "search", record)
         result = BrainService(config.model_copy(update={"project": project})).bench(dataset=dataset)
 
     scores = {row["configuration"]: row["mrr"] for row in result["measurements"]}
-    assert {"apple3", "passage 4 apple4"} <= set(asked)
+    assert len(planned) == 4, "two questions, planned for the lexical row and for the planner's own"
     # These vectors carry no meaning, so only the words can have found the answers that the planner returns.
     assert scores["vector"] < scores["planner"] == 1.0
 

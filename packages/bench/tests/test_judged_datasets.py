@@ -85,11 +85,37 @@ def test_passages_that_share_a_title_are_all_written(tmp_path: Path) -> None:
     assert all(len(judgement.relevant) == 1 for judgement in corpus.judgements)
 
 
+def test_a_passage_may_hold_any_line_separator(tmp_path: Path) -> None:
+    text = "Uno.\u2028Dos.\u0085Tres.\u2029Cuatro."
+    source = squad(("Faro", text, {"q": "¿Cuántos?"}))
+    datasets.convert({"es": source}, tmp_path / "odd", corpus="es", passages=None, questions=1, seed=1)
+    with (tmp_path / "odd" / "qrels.tsv").open("a", encoding="utf-8") as file:
+        file.write("\n")
+
+    assert [passage.text for passage in datasets.load(tmp_path / "odd").passages] == [text]
+
+
+def test_copies_of_a_passage_are_one_block_with_the_highest_grade(tmp_path: Path) -> None:
+    copies = [datasets.Passage(name, name, "El mismo texto.", "es") for name in ("a", "b", "c")]
+    other = datasets.Passage("d", "", "Otro texto.", "es")
+    question = datasets.Question("q", "texto", "es", {"a": 3, "b": 1})
+
+    corpus = from_dataset(tmp_path / "brain", datasets.Dataset("copies", "0" * 64, [*copies, other], [question]))
+
+    assert corpus.blocks == 2
+    assert [grade for _, grade in corpus.judgements[0].grades] == [3]
+
+
 @pytest.mark.parametrize(
     ("name", "content", "message"),
     [
         ("qrels.tsv", "query-id\tcorpus-id\tscore\nq1-es\tmissing\t1\n", "unknown passage"),
         ("qrels.tsv", "query-id\tcorpus-id\tscore\n", "judges no query"),
+        ("qrels.tsv", "query-id\tcorpus-id\tscore\nq1-es\tp\t4\n", "line 2 is not a query, a passage and a grade"),
+        ("qrels.tsv", "query-id\tcorpus-id\tscore\nq1-es\n", "line 2 is not a query, a passage and a grade"),
+        ("queries.jsonl", '\n{"_id": "q1-es", "text": " "}\n', "queries.jsonl line 2 has an empty text"),
+        ("corpus.jsonl", '{"_id": "p", "text": ""}', "corpus.jsonl line 1 has an empty text"),
+        ("corpus.jsonl", '{"_id": "p", "text": 3}', "not a dataset"),
         ("corpus.jsonl", "{", "not a dataset"),
         ("queries.jsonl", None, "queries.jsonl cannot be read"),
     ],

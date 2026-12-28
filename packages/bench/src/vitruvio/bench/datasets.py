@@ -92,30 +92,48 @@ def load(path: Path) -> Dataset:
     try:
         passages = [
             Passage(row["_id"], row.get("title", ""), row["text"], row.get("language", "und"))
-            for row in _rows(texts["corpus.jsonl"])
+            for row in _rows(texts, "corpus.jsonl", "text")
         ]
         known = {passage.id for passage in passages}
         grades: dict[str, dict[str, int]] = {}
-        for line in texts["qrels.tsv"].splitlines()[1:]:
-            question, passage, grade = line.split("\t")
+        for number, line in _lines(texts["qrels.tsv"]):
+            if number == 1:
+                continue
+            question, passage, grade = _judgement(number, line)
             if passage not in known:
                 raise ValueError(f"a judgement names the unknown passage {passage!r}")
-            if int(grade) > 0:
-                grades.setdefault(question, {})[passage] = int(grade)
+            if grade:
+                grades.setdefault(question, {})[passage] = grade
         questions = [
             Question(row["_id"], row["text"], row.get("language", "und"), grades[row["_id"]])
-            for row in _rows(texts["queries.jsonl"])
+            for row in _rows(texts, "queries.jsonl", "text")
             if row["_id"] in grades
         ]
-    except (KeyError, TypeError, json.JSONDecodeError) as error:
+    except (AttributeError, KeyError, TypeError, json.JSONDecodeError) as error:
         raise ValueError(f"{path} is not a dataset: {error!r}") from error
     if not questions:
         raise ValueError(f"{path} judges no query")
     return Dataset(path.name, digest.hexdigest(), passages, questions)
 
 
-def _rows(text: str) -> Iterator[dict[str, Any]]:
-    return (json.loads(line) for line in text.splitlines() if line.strip())
+def _lines(text: str) -> Iterator[tuple[int, str]]:
+    """The numbered lines that hold something. Only a newline ends one: `splitlines` also cuts inside a passage."""
+    return ((number, line) for number, line in enumerate(text.split("\n"), 1) if line.strip())
+
+
+def _rows(texts: dict[str, str], name: str, required: str) -> Iterator[dict[str, Any]]:
+    for number, line in _lines(texts[name]):
+        row = json.loads(line)
+        if not row[required].strip():
+            raise ValueError(f"{name} line {number} has an empty {required}")
+        yield row
+
+
+def _judgement(number: int, line: str) -> tuple[str, str, int]:
+    fields = line.rstrip("\r").split("\t")
+    if len(fields) != 3 or fields[2] not in {"0", "1", "2", "3"}:
+        raise ValueError(f"qrels.tsv line {number} is not a query, a passage and a grade from 0 to 3")
+    return fields[0], fields[1], int(fields[2])
 
 
 def convert(

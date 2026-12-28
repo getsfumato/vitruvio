@@ -237,6 +237,8 @@ def from_dataset(path: Path, dataset: Dataset) -> Corpus:
         RegistrationRequest(media_type="text/plain", actor=actor, origin="vitruvio.bench"),
     )
     task = brain.define_task(source.block_id, allowed=[MemoryType.SEMANTIC])
+    # Copies of one text are one block. Judged apart, returning the other copy would count as a miss.
+    first: dict[str, str] = {}
     candidates = [
         Candidate(
             memory_type=MemoryType.SEMANTIC,
@@ -246,6 +248,7 @@ def from_dataset(path: Path, dataset: Dataset) -> Corpus:
             payload={"kind": "fact", "label": f"{passage.title} {index}".strip(), "statement": passage.text},
         )
         for index, passage in enumerate(dataset.passages)
+        if first.setdefault(passage.text, passage.id) == passage.id
     ]
     for start in range(0, len(candidates), 500):
         brain.commit(
@@ -253,7 +256,7 @@ def from_dataset(path: Path, dataset: Dataset) -> Corpus:
         )
 
     module = brain.module(MemoryType.SEMANTIC)
-    # Recognised by their text, which is what a block is addressed by. Two passages with one text share one block.
+    # Recognised by their text, which each block holds alone.
     written = {getattr(module.get(identity), "statement", None): str(identity) for identity in module.block_ids}
     blocks = {passage.id: written[passage.text] for passage in dataset.passages if passage.text in written}
     if missing := [passage.id for passage in dataset.passages if passage.id not in blocks]:
@@ -263,7 +266,8 @@ def from_dataset(path: Path, dataset: Dataset) -> Corpus:
         Judgement.graded(
             question.text,
             f"{question.language}->{'+'.join(sorted({languages[passage] for passage in question.grades}))}",
-            {blocks[passage]: grade for passage, grade in question.grades.items()},
+            # In ascending order, so the highest grade given to a copy is the one kept.
+            {blocks[passage]: grade for passage, grade in sorted(question.grades.items(), key=lambda item: item[1])},
         )
         for question in dataset.questions
     ]

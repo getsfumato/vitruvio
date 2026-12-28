@@ -87,7 +87,7 @@ rather than counted as covered.
 *Amended 2026-12-28.* `SeqScan`'s 1.0 confused finding a block with ranking it. The scan reads everything and orders it
 by the share of query words, so it won every small brain and buried the answer. Over 240 to 1,500 passages and questions
 written by people, it put the right one first for 22% to 62% of them, and BM25 alone did for 65% to 93%. It also hid the
-vectors: for questions in another language, 23% against 80%.
+vectors: for questions in another language, 23% against 83%.
 
 - Where every module searched has an index that can rank, lexical or by meaning, `SeqScan` carries 0.6 of
   `TermScan`'s authority, the measured ratio of their recall at ten.

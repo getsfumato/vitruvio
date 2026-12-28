@@ -47,8 +47,8 @@ vitruvio bench --dataset ./mlqa-es
 
 The first command downloads a public dataset and converts it. `xquad` and `mlqa` are supported; check their licences
 before you redistribute anything derived from them. The second builds a brain with the configured `[embedding.text]`
-model and reports recall, nDCG, MRR and latency, in total and for each pair of languages, such as `en->es` for English
-questions over Spanish passages.
+model and reports latency, recall, nDCG and MRR. The last three are also given for each pair of languages, such as
+`en->es` for English questions over Spanish passages.
 
 The `vector` row asks the vector index directly. The `planner` row is what a caller gets. The result names the
 dataset's digest, so two reports are comparable only when the digests match.
