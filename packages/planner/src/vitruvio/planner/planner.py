@@ -26,7 +26,7 @@ import hashlib
 import threading
 import time
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from functools import partial
 from typing import Any
 
@@ -96,15 +96,22 @@ class Capabilities:
         available (dict[str, list[str]]): Every registered index kind, per scope.
         usable (dict[str, frozenset[str]]): The subset that may be planned on.
         degradations (tuple[Degradation, ...]): Why the difference.
+        images (Mapping[str, tuple[int, int]]): Per scope that has searchable pictures, how many and how wide a vector.
     """
 
     available: dict[str, list[str]]
     usable: dict[str, frozenset[str]]
     degradations: tuple[Degradation, ...] = ()
+    images: Mapping[str, tuple[int, int]] = field(default_factory=dict)
 
     def has(self, scope: str, kind: IndexKind) -> bool:
         """Whether one index may be planned on for one module."""
         return kind.value in self.usable.get(scope, frozenset())
+
+
+def _found_text(bundle: EvidenceBundle) -> bool:
+    """Whether anything but pictures was found. A query always has a nearest picture, so one says nothing of the text."""
+    return any(not str(match.content.get("media_type", "")).startswith("image/") for match in bundle.matches)
 
 
 class CostBasedPlanner:
@@ -214,6 +221,8 @@ class CostBasedPlanner:
         available: dict[str, list[str]] = {}
         usable: dict[str, set[str]] = {}
         degradations: list[Degradation] = []
+        images: dict[str, tuple[int, int]] = {}
+        from vitruvio.indices import VectorIndex
 
         for memory_type, module in modules.items():
             scope = memory_type.value
@@ -234,6 +243,18 @@ class CostBasedPlanner:
                         Degradation(kind="stats_stale", detail=f"{scope}.{kind} was built against another composition")
                     )
                     continue
+                if isinstance(index, VectorIndex):
+                    if index.images.rows and index.images.available and index.images.tag:
+                        images[scope] = len(index.images.rows), index.images.tag.dimensions
+                    elif index.images.rows:
+                        degradations.append(
+                            Degradation(
+                                kind=index.images.failure,
+                                detail=f"{scope} holds pictures that this configuration cannot search by text",
+                            )
+                        )
+                    if not index.text_population:
+                        continue
                 if kind == "vector" and not getattr(index, "queryable", False):
                     degradations.append(
                         Degradation(
@@ -257,6 +278,7 @@ class CostBasedPlanner:
             available=available,
             usable={scope: frozenset(kinds) for scope, kinds in usable.items()},
             degradations=tuple(degradations),
+            images=images,
         )
 
     # --- Planning -------------------------------------------------------------
@@ -362,11 +384,11 @@ class CostBasedPlanner:
             )
             bundle, metrics, prelude, extra = run(chosen_plan)
             degradations.extend(extra)
-            scan = None if bundle.matches else self._last_resort(costed, chosen_plan, intent)
+            scan = None if _found_text(bundle) else self._last_resort(costed, chosen_plan, intent)
             if scan is not None:
                 found, measured, spent, extra = run(scan[0])
                 prelude += spent
-                if found.matches:
+                if _found_text(found):
                     bundle, metrics = found, measured
                     chosen_plan, chosen_estimates, chosen_recall, chosen_objective, _, _ = scan
                     degradations.extend([*extra, PARTS_OF_WORDS])

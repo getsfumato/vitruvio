@@ -8262,6 +8262,8 @@
       "statistics[].columns.predicate",
       "statistics[].columns.semantic_kind",
       "statistics[].columns.subject",
+      "statistics[].vectors.multimodal",
+      "statistics[].vectors.text",
       "vouched.episodic",
       "vouched.procedural",
       "vouched.semantic"
@@ -8378,6 +8380,9 @@
       ],
       "statistics[].vectors": [
         "object"
+      ],
+      "statistics[].vectors.multimodal": [
+        "int"
       ],
       "statistics[].vectors.text": [
         "int"

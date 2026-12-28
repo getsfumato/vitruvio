@@ -315,6 +315,13 @@ def estimate(  # noqa: PLR0912, PLR0915
             produced, spent = count, count * calibration.dict_probe
             node_recall = 1.0
 
+        elif node.op is Op.IMAGE_SEARCH:
+            available = int(parameters.get("vectors", 0))
+            produced = min(int(parameters.get("k", available)), available)
+            # The probe is this model's own, so it is paid even when the text model embedded the query as well.
+            spent = calibration.embed_text + available * calibration.distance_per_dim * int(parameters["dimensions"])
+            node_recall = 1.0
+
         elif node.op in {Op.RANGE_SCAN, Op.DATE_SCAN}:
             produced = int(parameters.get("rows", cardinality))
             spent = calibration.btree_seek + produced * calibration.btree_step

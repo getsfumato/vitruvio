@@ -19,7 +19,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any
 
 from boltzmann.indices.base import IndexKind
-from boltzmann.query.request import Query
+from boltzmann.query.request import Query, RetrievalMode
 
 from vitruvio.kernel import PlannerConfig
 from vitruvio.planner.intent import Intent, IntentKind, admissible_generators, is_date_query, requires
@@ -117,6 +117,10 @@ def build_templates(
     return list(unique.values())
 
 
+WITHOUT_PICTURES = frozenset({RetrievalMode.EXACT, RetrievalMode.LEXICAL})
+"""Modes in which the caller asked for an identity or for words, and a picture has neither."""
+
+
 def _generator_sets(
     query: Query,
     scopes: Sequence[str],
@@ -184,6 +188,23 @@ def _assemble(
                     scope=scope,
                     index=IndexKind.HASH_MAP.value,
                     count=1,
+                )
+            )
+
+        pictures = capabilities.images.get(scope)
+        if pictures is not None and query.text.strip() and query.hints.mode not in WITHOUT_PICTURES:
+            vectors, dimensions = pictures
+            # Every text has a nearest picture. Beside text, a few are enough and more would push passages out.
+            beside_text = any(capabilities.has(scope, kind) for kind in (IndexKind.INVERTED, IndexKind.VECTOR))
+            produced.append(
+                builder.add(
+                    Op.IMAGE_SEARCH,
+                    scope=scope,
+                    index=IndexKind.VECTOR.value,
+                    inputs=[mask] if mask is not None else [],
+                    vectors=vectors,
+                    dimensions=dimensions,
+                    k=max(3, limit // 3) if beside_text else pool,
                 )
             )
 
@@ -350,7 +371,7 @@ def _generator_node(  # noqa: PLR0911
     if generator == "VectorSearch":
         if not capabilities.has(scope, IndexKind.VECTOR) or not query.text.strip():
             return None
-        view = next(iter(stats.vectors.values()), None) if stats else None
+        view = stats.vectors.get("text") if stats else None
         vectors = view.vectors if view else cardinality
         dimensions = view.dimensions if view else 384
 

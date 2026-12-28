@@ -78,6 +78,13 @@ class IntentKind(StrEnum):
 # Per-intent generator weights for fusion, and per-generator authority priors for the recall model. Authority is
 # always strictly below 1.0, for every generator, in every intent -- which is precisely the claim that no single
 # index can be trusted alone, written as a number the objective consumes.
+IMAGE_WEIGHT = 0.985
+"""What a picture's rank counts for, against the strongest of the text generators in the same intent.
+
+The scores of the two models cannot be compared, so only the ranks are. Just under 1 puts the best picture right after the
+first passage, whichever kind the caller was after.
+"""
+
 PROFILES: dict[IntentKind, tuple[dict[str, float], dict[str, float], float]] = {
     IntentKind.EXACT: ({"ExactLookup": 1.0}, {"ExactLookup": 1.0}, 1.0),
     IntentKind.NAVIGATIONAL: (

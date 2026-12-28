@@ -126,7 +126,16 @@ class IndexSet:
 
                     cache = EmbeddingCache.for_model(cache_home, embedder.tag.render())
                 vector_home = (vector_homes or {}).get(spec.embedder or "text", home)
-                built.add(VectorIndex(spec.memory_type, vector_home, embedder=embedder, cache=cache, dtype=spec.dtype))
+                built.add(
+                    VectorIndex(
+                        spec.memory_type,
+                        vector_home,
+                        embedder=embedder,
+                        cache=cache,
+                        dtype=spec.dtype,
+                        vision=(embedders or {}).get("vision") if spec.memory_type is MemoryType.CANONICAL else None,
+                    )
+                )
                 continue
 
             assert engine is not None

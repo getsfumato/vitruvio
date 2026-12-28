@@ -128,6 +128,7 @@ def create_index_set(config: ResolvedConfig, *, local_query: bool = False) -> In
     import hashlib
 
     from vitruvio.embeddings import EmbedderUnavailableError, resolve
+    from vitruvio.embeddings.tag import SEPARATOR
     from vitruvio.indices import IndexSet
     from vitruvio.kernel import DEFAULT_TEXT_EMBEDDER
 
@@ -145,9 +146,11 @@ def create_index_set(config: ResolvedConfig, *, local_query: bool = False) -> In
         if candidate is not None:
             embedders[name] = candidate
     home = indices_home(config)
+    pictures = SEPARATOR + embedders["vision"].tag.render() if "vision" in embedders else ""
     vector_homes = (
         {
-            name: home / "local" / hashlib.sha256(embedder.tag.render().encode()).hexdigest()[:16]
+            # The picture model as well: a copy made before it was configured would hold no pictures.
+            name: home / "local" / hashlib.sha256((embedder.tag.render() + pictures).encode()).hexdigest()[:16]
             for name, embedder in embedders.items()
         }
         if local_query

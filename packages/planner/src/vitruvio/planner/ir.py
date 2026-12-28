@@ -62,6 +62,7 @@ class Op(StrEnum):
     TERM_SCAN = "TermScan"
     VECTOR_SEARCH = "VectorSearch"
     BRUTE_VECTOR = "BruteVector"
+    IMAGE_SEARCH = "ImageSearch"
     BITMAP_FILTER = "BitmapFilter"
     MASK_APPLY = "MaskApply"
     RESIDUAL = "Residual"

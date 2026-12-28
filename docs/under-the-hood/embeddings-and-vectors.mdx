@@ -17,7 +17,7 @@ vitruvio config embedder use local-st intfloat/multilingual-e5-base --model-id i
 | `ollama` | `ollama:nomic-embed-text` | `[api]` | text — a model already running on your machine |
 | `openrouter` | `openrouter:openai/text-embedding-3-large` | `[api]` | text — one key across several vendors |
 | `local-st` | `local-st:intfloat/multilingual-e5-base` | `[local]` | text — multilingual, because material and the questions asked of it need not share a language |
-| `local-siglip` | `local-siglip:google/siglip-base-patch16-224` | `[vision]` | text, image |
+| `local-siglip` | `local-siglip:google/siglip2-base-patch16-224` | `[vision]` | image, and text to look for images |
 | `openai` / `voyage` / `cohere` | `openai:text-embedding-3-large` | `[api]` | text |
 
 ## The OpenAI-shaped providers
@@ -109,8 +109,24 @@ model and tags them `model`. To share a brain between `local-st` and another run
 
 ## Two spaces, one index
 
-`Space.TEXT` for text, `Space.MULTIMODAL` (SigLIP's image tower) for images. A text query is embedded into **both** and
-both are searched; results fuse by rank with the space visible on every hit.
+Images are searched by describing them. Configure a picture model beside the text one and build the index:
+
+```toml
+[embedding.vision]
+provider = "local-siglip"
+model = "google/siglip2-base-patch16-224"
+```
+
+The canonical module then holds one vector per PNG, JPEG, WebP, GIF, BMP or TIFF next to the vectors of its text. A query
+is embedded into **both** spaces and both are searched. The plan shows the second as `ImageSearch`, and the results fuse
+by rank. Pictures below the model's own relevance floor are left out, so a question about text is not answered with the
+nearest photograph. The `lexical` and `exact` modes do not look at pictures.
+
+The layer's model tag names both models, separated by `|`. A brain without pictures keeps the tag and the bytes it had. On
+a machine without the picture model, text search works as before, `plan.degradations` says that the pictures were not
+searched, and their vectors are kept when the brain is changed and published.
+
+SVG drawings and the pages of a PDF are not embedded as pictures.
 
 Not one SigLIP space for everything: its text tower is trained on alt-text of at most 64 tokens and measurably degrades
 pure text retrieval, which is most of the traffic. Not two indices: the protocol has one vector index per module and

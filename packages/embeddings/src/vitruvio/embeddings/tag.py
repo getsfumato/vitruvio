@@ -106,10 +106,10 @@ class ModelTag:
             value (str): A rendered tag.
 
         Returns:
-            ModelTag | None: The parsed tag, or ``None`` when it was not produced by :meth:`render` -- an older
+            ModelTag | None: The parsed tag, of the text space when a layer has several, or ``None`` when it was not produced by :meth:`render` -- an older
             vitruvio, or another implementation entirely.
         """
-        match = PATTERN.match(value)
+        match = PATTERN.match(value.split(SEPARATOR, maxsplit=1)[0])
         if match is None:
             return None
         fields = match.groupdict()

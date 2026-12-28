@@ -36,7 +36,7 @@ from boltzmann.query.request import Query
 
 from vitruvio.planner import fusion
 from vitruvio.planner.explain import Degradation
-from vitruvio.planner.intent import Intent, has_content_filters, is_date_query
+from vitruvio.planner.intent import IMAGE_WEIGHT, Intent, has_content_filters, is_date_query
 from vitruvio.planner.ir import Metrics, Op, Plan
 from vitruvio.planner.planner import Capabilities, CostBasedPlanner
 
@@ -98,7 +98,7 @@ class Executor:
         for node_id, node in enumerate(plan.nodes):
             if node.op is Op.EMPTY:
                 continue
-            if node.scope is None or (not node.op.is_generator and node.op is not Op.EXACT_LOOKUP):
+            if node.scope is None or (not node.op.is_generator and node.op not in {Op.EXACT_LOOKUP, Op.IMAGE_SEARCH}):
                 continue
 
             memory_type = MemoryType(node.scope)
@@ -210,6 +210,9 @@ class Executor:
 
         if node.op in {Op.VECTOR_SEARCH, Op.BRUTE_VECTOR}:
             return self._semantic(module, node, limit)
+
+        if node.op is Op.IMAGE_SEARCH:
+            return self._pictures(module, limit)
 
         if node.op is Op.GRAPH_EXPAND:
             return self._associative(module, node, candidates)
@@ -452,6 +455,22 @@ class Executor:
                 self.offsets[identity] = span
         return [(identity, score) for identity, score, _, _ in results], len(results) < limit
 
+    def _pictures(self, module: Module, limit: int) -> tuple[list[tuple[str, float]], bool]:
+        """The pictures the query describes. A model that cannot run leaves the text results as they are."""
+        from vitruvio.indices import VectorIndex
+
+        index = self._index(module, IndexKind.VECTOR)
+        if not isinstance(index, VectorIndex):
+            return [], True
+        try:
+            hits = index.images.search(self.query.text, limit, allow=self._mask(module))
+        except Exception as error:
+            self.degradations.append(
+                Degradation(kind="embedder_unavailable", detail=f"{module.memory_type.value} pictures: {error}")
+            )
+            return [], True
+        return hits, len(hits) < limit
+
     def _associative(
         self, module: Module, node: Any, candidates: dict[str, fusion.Candidate]
     ) -> tuple[list[tuple[str, float]], bool]:
@@ -510,6 +529,13 @@ class Executor:
         exhausted = len(resolvable) <= limit and len(reached) + len(seeds) < max_nodes
         return resolvable[:limit], exhausted
 
+    def _weights(self) -> dict[str, float]:
+        """The intent's weights, and that of pictures beside them."""
+        return {
+            **self.intent.weights,
+            Op.IMAGE_SEARCH.value: IMAGE_WEIGHT * max(self.intent.weights.values(), default=1.0),
+        }
+
     # --- The fixed tail -------------------------------------------------------
 
     def _finalize(
@@ -524,7 +550,7 @@ class Executor:
     ) -> EvidenceBundle:
         """Fuse, hide, cut, resolve, verify, bundle."""
         limit = max(1, self.query.hints.limit)
-        scored = fusion.fuse(candidates, self.intent.weights, k=self.planner.config.rrf_k)
+        scored = fusion.fuse(candidates, self._weights(), k=self.planner.config.rrf_k)
 
         if not self.query.filters.include_superseded:
             scored = [
