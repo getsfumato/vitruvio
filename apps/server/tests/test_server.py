@@ -1661,16 +1661,20 @@ async def test_a_compressed_document_cannot_outgrow_the_limit(monkeypatch: pytes
         tracemalloc.stop()
 
 
+# Without the time that gzip records: every test process has to build the same cases.
+GZIPPED = gzip.compress(b"small", mtime=0)
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("encoding", "body", "outcome"),
     [
-        ("gzip", gzip.compress(b"small"), b"small"),
-        ("gzip, identity", gzip.compress(b"small"), b"small"),
+        ("gzip", GZIPPED, b"small"),
+        ("gzip, identity", GZIPPED, b"small"),
         ("deflate", zlib.compress(b"small"), b"small"),
         ("aws-chunked", b"small", b"small"),
-        ("gzip", gzip.compress(b"small") + b"\0" * 10, "after the end"),
-        ("gzip", gzip.compress(b"small")[:-9], "ended early"),
+        ("gzip", GZIPPED + b"\0" * 10, "after the end"),
+        ("gzip", GZIPPED[:-9], "ended early"),
         ("gzip", b"small", "download failed"),
     ],
 )
