@@ -9,6 +9,7 @@ import socket
 import threading
 import time
 import tracemalloc
+import zlib
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from itertools import pairwise
@@ -1659,9 +1660,35 @@ async def test_a_compressed_document_cannot_outgrow_the_limit(monkeypatch: pytes
     finally:
         tracemalloc.stop()
 
-    answer["body"] = gzip.compress(b"small")
-    if encoding == "gzip":
-        assert await read_document("https://files.example.org/a", 5) == b"small"
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("encoding", "body", "outcome"),
+    [
+        ("gzip", gzip.compress(b"small"), b"small"),
+        ("gzip, identity", gzip.compress(b"small"), b"small"),
+        ("deflate", zlib.compress(b"small"), b"small"),
+        ("aws-chunked", b"small", b"small"),
+        ("gzip", gzip.compress(b"small") + b"\0" * 10, "after the end"),
+        ("gzip", gzip.compress(b"small")[:-9], "ended early"),
+        ("gzip", b"small", "download failed"),
+    ],
+)
+async def test_a_compressed_document_is_whole_or_refused(
+    monkeypatch: pytest.MonkeyPatch, encoding: str, body: bytes, outcome: bytes | str
+) -> None:
+    from vitruvio.server.documents import read_document
+
+    async def send(_transport: Any, _request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-encoding": encoding}, content=_chunks(body))
+
+    _resolver(monkeypatch, ["93.184.215.14"])
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    if isinstance(outcome, bytes):
+        assert await read_document("https://files.example.org/a", 5) == outcome
+    else:
+        with pytest.raises(VitruvioError, match=outcome):
+            await read_document("https://files.example.org/a", 5)
 
 
 @pytest.mark.asyncio

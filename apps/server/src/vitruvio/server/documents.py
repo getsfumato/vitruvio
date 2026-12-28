@@ -8,7 +8,6 @@ import logging
 import os
 import socket
 import zlib
-from collections.abc import Callable
 from urllib.parse import urlsplit
 
 import httpx
@@ -30,6 +29,9 @@ ENV_ALLOWED_HOSTS = "VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS"
 
 EMBEDDED_IPV4 = tuple(ipaddress.IPv6Network(prefix) for prefix in ("64:ff9b::/96", "::/96", "::ffff:0:0:0/96"))
 """IPv6 forms whose last four bytes are the IPv4 address a gateway delivers to: NAT64, compatible and translated."""
+
+UNCOMPRESSED = frozenset({"", "identity", "none", "aws-chunked", "utf-8"})
+"""Content encodings that hosts send with a body that is not compressed."""
 
 NO_SUCH_NAME = frozenset({socket.EAI_NONAME, getattr(socket, "EAI_NODATA", socket.EAI_NONAME)})
 
@@ -88,18 +90,35 @@ async def _public_addresses(host: str, port: int) -> list[str]:
     return addresses
 
 
-def _inflater(encoding: str) -> Callable[[bytes, int], bytes] | None:
+class _Inflater:
     """
-    How to undo a content encoding without producing more than a given size.
+    Undoes a content encoding without producing more than a given size.
 
     The request asks for none, but a host that stores its files compressed sends them that way regardless. The HTTP
     client would decompress each chunk whole, and a chunk of a few hundred bytes can expand to hundreds of megabytes.
     """
-    if encoding.strip().lower() in {"", "identity"}:
-        return None
-    if encoding.strip().lower() not in {"gzip", "x-gzip"}:
-        raise EvidenceRefusedError("document host sent an unsupported content encoding")
-    return zlib.decompressobj(zlib.MAX_WBITS | 16).decompress
+
+    def __init__(self, encoding: str) -> None:
+        """Accept one layer of gzip or deflate, and labels that name no compression at all."""
+        layers = [name for part in encoding.lower().split(",") if (name := part.strip()) not in UNCOMPRESSED]
+        if len(layers) > 1 or not {"gzip", "x-gzip", "deflate"}.issuperset(layers):
+            raise EvidenceRefusedError("document host sent an unsupported content encoding")
+        self._stream = zlib.decompressobj(zlib.MAX_WBITS | 32) if layers else None
+
+    def feed(self, chunk: bytes, room: int) -> bytes:
+        """The next bytes of the document, at most ``room`` of them."""
+        if self._stream is None:
+            return chunk
+        data = self._stream.decompress(chunk, room)
+        if self._stream.unused_data:
+            # Held in memory by zlib, and never counted as part of the document.
+            raise EvidenceRefusedError("document host sent data after the end of the compressed document")
+        return data
+
+    def finish(self) -> None:
+        """Refuse a compressed document that stopped before its end, rather than store part of it."""
+        if self._stream is not None and not self._stream.eof:
+            raise SourceError("the compressed document ended early")
 
 
 async def _read_https(uri: str, max_bytes: int) -> bytes:
@@ -135,12 +154,13 @@ async def _read_https(uri: str, max_bytes: int) -> bytes:
                 if int(response.headers.get("content-length", "0")) > max_bytes:
                     raise EvidenceRefusedError(f"document exceeds the {max_bytes} byte limit")
                 body = bytearray()
-                inflate = _inflater(response.headers.get("content-encoding", ""))
+                inflater = _Inflater(response.headers.get("content-encoding", ""))
                 async for chunk in response.aiter_raw():
                     # One byte past the limit is enough to know, and all that a compressed chunk may expand to.
-                    body.extend(inflate(chunk, max_bytes + 1 - len(body)) if inflate else chunk)
+                    body.extend(inflater.feed(chunk, max_bytes + 1 - len(body)))
                     if len(body) > max_bytes:
                         raise EvidenceRefusedError(f"document exceeds the {max_bytes} byte limit")
+                inflater.finish()
                 return bytes(body)
             finally:
                 await response.aclose()
