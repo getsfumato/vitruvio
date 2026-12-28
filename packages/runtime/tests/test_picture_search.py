@@ -36,6 +36,7 @@ class SeeingEmbedder(FakeEmbedder):
     PROVIDER = "seeing"
     relevance_floor = 0.9
     calls = 0
+    memory_free = True
 
     def __init__(self, spec: EmbedderSpec) -> None:
         self.broken = spec.model == "broken"
@@ -49,12 +50,16 @@ class SeeingEmbedder(FakeEmbedder):
 
     def embed_text(self, texts: Sequence[str], *, role: TextRole = TextRole.PASSAGE) -> list[Vector]:
         type(self).calls += 1
+        if not self.memory_free:
+            raise RuntimeError("out of memory")
         return super().embed_text(texts, role=role)
 
     def embed_images(self, images: Sequence[ImageInput]) -> list[Vector]:
         type(self).calls += 1
         if self.broken:
             raise EmbedderUnavailableError("the weights do not load")
+        if not self.memory_free:
+            raise RuntimeError("out of memory")
         if any(image.data == DAMAGED for image in images):
             raise ValueError("not a readable picture")
         return [self._vector(hashlib.sha256(image.data).hexdigest()) for image in images]
@@ -246,7 +251,45 @@ def test_the_picture_model_runs_only_when_it_is_needed(config: ResolvedConfig) -
     again = _service(config, SEEING)
     SeeingEmbedder.calls = 0
     _add(again, b"Fourier wrote about heat.", "text/plain")
-    again.search("heat", mode="lexical")
+    again.search("heat", mode="lexical", diagnostics=True)
+    again.search("heat", memory_types=["semantic"])
     assert SeeingEmbedder.calls == 0, "a damaged picture is tried once, and words need no picture model"
     again.search("a box of eggs")
     assert SeeingEmbedder.calls > 0
+
+
+def test_an_error_that_passes_costs_nothing(config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    service = _service(config, SEEING)
+    service.init()
+    note = _add(service, b"Fourier wrote about heat.", "text/plain")
+    eggs = _add(service, EGG_CARTON, "image/png")
+
+    monkeypatch.setattr(SeeingEmbedder, "memory_free", False)
+    cat = _add(service, CAT, "image/png")
+    wider = _service(config, EmbedderSpec(provider="seeing", model="pictures", dims=64))
+    wider.index_build()
+    assert note in _found(_service(config, SEEING), "Fourier heat"), "text is searched without the pictures"
+
+    monkeypatch.setattr(SeeingEmbedder, "memory_free", True)
+    later = _service(config, SEEING)
+    assert eggs in _found(later, "a box of eggs")
+    later.index_build()
+    assert cat in _found(later, "a cat"), "a picture is unreadable only when it is the picture that fails"
+
+
+def test_another_text_model_keeps_the_pictures_where_theirs_cannot_run(config: ResolvedConfig) -> None:
+    service = _service(config, SEEING)
+    service.init()
+    eggs = _add(service, EGG_CARTON, "image/png")
+    _add(service, b"Fourier wrote about heat.", "text/plain")
+    service.index_build(force=True)
+
+    spec = EmbedderSpec(provider="fake", model="deterministic", dims=48)
+    for vision, force in ((None, True), (SEEING, False)):
+        embedding = {"text": spec, **({"vision": vision} if vision else {})}
+        project = config.project.model_copy(update={"embedding": embedding})
+        other = BrainService(config.model_copy(update={"project": project}))
+        if force:
+            other.index_build(force=True)
+        assert "|seeing/pictures" in _model_tag(other.config)
+    assert eggs in _found(other, "a box of eggs")

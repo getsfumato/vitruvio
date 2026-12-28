@@ -834,6 +834,7 @@ class VectorIndex(VitruvioIndex):
         adopted = self._adopted(stored) if stored else self._tag()
         if adopted is None:
             current = self._tag().render()
+            self.images.set_aside(body.get("images"))
             raise IndexModelMismatchError(
                 f"the vector index for {self.memory_type.value} cannot be used: {explain_mismatch(stored, current)}"
             )

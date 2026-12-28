@@ -11,6 +11,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Collection, Sequence
+from contextlib import suppress
 from dataclasses import replace
 from typing import TYPE_CHECKING, Any
 
@@ -117,7 +118,7 @@ class ImageSpace:
                     self._producer = getattr(self.embedder, "precision", None)
                     self._floor = float(getattr(self.embedder, "relevance_floor", 0.0))
                     self._valid = True
-                except EmbedderUnavailableError as error:
+                except Exception as error:
                     logger.warning("pictures were not embedded: %s", error)
                     self.rows = {}
         if not self.rows and before is not None:
@@ -127,6 +128,13 @@ class ImageSpace:
         return (self.rows, self.tag) != (rows_before, tag_before) or bool(
             self.rows and self.unreadable != failed_before
         )
+
+    def set_aside(self, held: dict[str, Any] | None) -> None:
+        """Remember the pictures of a layer whose text is refused, for a build that cannot make them again."""
+        other = ImageSpace(self.embedder, dtype=self.dtype)
+        with suppress(KeyError, TypeError, ValueError):
+            other.load(held)
+        self._before = dict(other.__dict__) if other.rows else None
 
     def _restore(self, before: dict[str, Any], pictures: dict[str, str]) -> None:
         """Go back to the vectors held before, for the pictures still there, when no model could replace them."""
@@ -164,7 +172,9 @@ class ImageSpace:
             if len(images) == 1:
                 ((name, image),) = images.items()
                 logger.warning("the picture of %s could not be embedded: %s", name, error)
-                self.unreadable |= {str(image.digest)}
+                if isinstance(error, ValueError):
+                    # The picture is at fault. Anything else may pass, such as a device without free memory.
+                    self.unreadable |= {str(image.digest)}
                 return {}
         return {name: vector for one in images for name, vector in self._embed({one: images[one]}).items()}
 
@@ -178,7 +188,9 @@ class ImageSpace:
         if self._valid is None and self.rows:
             try:
                 produced = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.QUERY)
-            except EmbedderUnavailableError:
+            except Exception as error:
+                # Not remembered: the next search asks again.
+                logger.warning("the picture model could not run: %s", error)
                 return False
             exact = getattr(self.embedder, "precision", None) == self._producer == "f32"
             self._valid = same_direction(produced, self._references, exact=exact) is not False
@@ -211,8 +223,9 @@ class ImageSpace:
 
         if self._matrix is None:
             names = sorted(self.rows)
-            vectors = np.stack([unpack(self.rows[name][1], self._stored_in) for name in names]).astype(np.float32)
-            self._matrix = names, vectors / np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
+            vectors = np.stack([unpack(self.rows[name][1], self._stored_in) for name in names])
+            lengths = np.maximum(np.linalg.norm(vectors, axis=1, keepdims=True), 1e-12)
+            self._matrix = names, np.asarray(vectors / lengths, dtype=np.float32)
         names, matrix = self._matrix
         probe = np.asarray(self.embedder.embed_text([text], role=TextRole.QUERY)[0], dtype=np.float32)
         scored = [

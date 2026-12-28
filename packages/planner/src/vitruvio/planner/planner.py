@@ -296,7 +296,7 @@ class CostBasedPlanner:
         """Plan, optionally execute, and explain. The one path all three public methods share."""
         started = time.perf_counter()
         scopes = self._scopes(query, modules)
-        pictures = query.hints.mode not in WITHOUT_PICTURES
+        pictures = query.hints.mode not in WITHOUT_PICTURES and MemoryType.CANONICAL.value in scopes
         capabilities = self._without_hashed_words(query, modules, self.capabilities(modules, pictures=pictures))
         predicates = self._predicates(query, scopes, capabilities)
         intent = self._classify(query, modules, scopes, capabilities)

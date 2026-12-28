@@ -37,7 +37,9 @@ def query_diagnostics(  # noqa: PLR0915
     modules = brain.modules()
     consulted = explanation.indices_consulted
     planner = getattr(brain, "planner", None)
-    capabilities = planner.capabilities(modules) if planner is not None and hasattr(planner, "capabilities") else None
+    # Only the graphs are asked for, and asking about pictures loads their model.
+    probe = getattr(planner, "capabilities", None)
+    capabilities = probe(modules, pictures=False) if probe else None
     by_id = {match["block_id"]: match for match in matches}
     result_ids = list(by_id)
 
