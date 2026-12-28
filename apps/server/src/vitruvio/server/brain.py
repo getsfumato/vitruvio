@@ -297,16 +297,28 @@ def declared_models(service: BrainService) -> list[str]:
     )
 
 
+def _any_precision(tag: str) -> str:
+    from dataclasses import replace
+
+    from vitruvio.embeddings import ModelTag
+
+    parsed = ModelTag.parse(tag)
+    return replace(parsed, dtype="").render() if parsed else tag
+
+
 def select_query_model(installed: InstalledBrain, root: Path, brain: BrainRef, config: BrainConfig) -> None:
     """Only operator-registered exact tags can select an encoder for a caller."""
     if config.embedding:
         return
-    declared = declared_models(installed.service)
+    # The precision a layer was stored in does not change which model encodes a query for it, and a brain written across
+    # an upgrade holds two.
+    declared = {_any_precision(tag) for tag in declared_models(installed.service)}
     if len(declared) != 1:
         return
     mapping = json.loads(os.environ.get("VITRUVIO_SERVER_EMBEDDING_PROFILES", "{}"))
-    if declared[0] in mapping:
-        selected = config.model_copy(update={"embedding": mapping[declared[0]]})
+    profile = next((mapping[tag] for tag in mapping if _any_precision(tag) in declared), None)
+    if profile is not None:
+        selected = config.model_copy(update={"embedding": profile})
         replacement = make_service(root, brain, selected)
         installed.service.session.close()
         installed.service = replacement

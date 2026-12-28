@@ -25,8 +25,7 @@ installed, so chunk boundaries -- and therefore cache keys and vector identity -
 
 from __future__ import annotations
 
-import struct
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from pathlib import Path
 from typing import Any, ClassVar
 
@@ -47,6 +46,7 @@ from vitruvio.embeddings import (
 )
 from vitruvio.indices import format as envelope
 from vitruvio.indices.base import VitruvioIndex
+from vitruvio.indices.precision import PRECISIONS, as_vector, pack, unpack, width
 from vitruvio.indices.projection import Projection, project
 from vitruvio.indices.queries import Capability, VectorQuery
 from vitruvio.stats import VectorStats
@@ -135,10 +135,44 @@ def chunk(text: str, *, max_chars: int = MAX_CHARS, overlap: int = OVERLAP) -> l
     return chunks
 
 
-def _vectors_agree(actual: Sequence[Vector], expected: Sequence[Vector]) -> bool:
-    """Allow float32 transport rounding, but never accept a different width or a partial provider response."""
+Rows = dict[int, tuple[str, str, int, tuple[int, int] | None, bytes]]
+"""Key to block, space, chunk number, character span and embedding cache key."""
+
+
+def _rows_and_vectors(body: dict[str, Any], tag: ModelTag) -> tuple[Rows, dict[int, bytes]]:
+    """
+    Read the key table and the packed vectors out of either body format.
+
+    Args:
+        body (dict[str, Any]): The decoded body.
+        tag (ModelTag): The tag it was written under, for the precision and the width.
+
+    Returns:
+        tuple[Rows, dict[int, bytes]]: Both, by key. The second format does not carry cache keys.
+
+    Raises:
+        DistributionError: If the vectors do not have the size the tag promises.
+    """
+    rows: Rows = {}
+    if isinstance(body.get("rows"), dict):
+        for key, (block_id, space, position, span, key_hex) in body["rows"].items():
+            rows[int(key)] = (block_id, space, int(position), tuple(span) if span else None, bytes.fromhex(key_hex))
+        return rows, {int(key): bytes.fromhex(packed) for key, packed in body.get("vectors", {}).items()}
+
+    keys, blocks, packed = body.get("keys", []), body.get("blocks", []), body.get("vectors", b"")
+    size = width(tag.dimensions, tag.dtype)
+    if len(packed) != size * len(keys) or len(body.get("rows", [])) != len(keys):
+        raise DistributionError("the vector index does not hold one vector of the declared width for each row")
+    for key, (block, space, position, span) in zip(keys, body["rows"], strict=True):
+        rows[key] = (blocks[block], space, position, tuple(span) if span else None, b"")
+    return rows, {key: packed[index * size : (index + 1) * size] for index, key in enumerate(keys)}
+
+
+def _vectors_agree(actual: Sequence[Vector], expected: Sequence[Vector], dtype: str = "f32") -> bool:
+    """Allow rounding in transport and in storage, but never a different width or a partial provider response."""
+    tolerance = {"f32": 1e-4, "f16": 1e-3, "i8": 1e-2}[dtype]
     return len(actual) == len(expected) and all(
-        len(left) == len(right) and all(abs(a - b) <= 1e-4 for a, b in zip(left, right, strict=True))
+        len(left) == len(right) and all(abs(a - b) <= tolerance for a, b in zip(left, right, strict=True))
         for left, right in zip(actual, expected, strict=True)
     )
 
@@ -158,7 +192,8 @@ class VectorIndex(VitruvioIndex):
 
     KIND: ClassVar[IndexKind] = IndexKind.VECTOR
     REBUILDABLE: ClassVar[bool] = False
-    BODY_VERSION: ClassVar[int] = 1
+    BODY_VERSION: ClassVar[int] = 2
+    READABLE_VERSIONS: ClassVar[frozenset[int]] = frozenset({1, 2})
     ENGINE: ClassVar[str] = "usearch"
 
     def __init__(
@@ -171,7 +206,7 @@ class VectorIndex(VitruvioIndex):
         connectivity: int = 16,
         expansion_add: int = 128,
         expansion_search: int = 64,
-        dtype: str = "f32",
+        dtype: str = "f16",
         autoload: bool = True,
     ) -> None:
         """
@@ -186,7 +221,8 @@ class VectorIndex(VitruvioIndex):
             connectivity (int): HNSW graph degree.
             expansion_add (int): Build-time effort.
             expansion_search (int): Query-time effort. Recorded in the header so a reader knows what it received.
-            dtype (str): Storage precision.
+            dtype (str): Precision to build in. An index that is loaded keeps the precision it was stored in until the
+                next build, so a brain written before this choice existed goes on working and keeps its digest.
             autoload (bool): Read an existing sidecar.
         """
         self.embedder = embedder
@@ -194,6 +230,9 @@ class VectorIndex(VitruvioIndex):
         self.connectivity = connectivity
         self.expansion_add = expansion_add
         self.expansion_search = expansion_search
+        if dtype not in PRECISIONS:
+            raise ValueError(f"unknown vector precision {dtype!r}; choose one of {', '.join(PRECISIONS)}")
+        self.build_dtype = dtype
         self.dtype = dtype
         super().__init__(memory_type, home, autoload=autoload)
 
@@ -219,6 +258,9 @@ class VectorIndex(VitruvioIndex):
     def _tag(self) -> ModelTag:
         """The embedder's tag, with this index's dtype, projection and chunker folded in.
 
+        ``dtype`` is the precision of the vectors held, which is what the tag has to say. It does not decide
+        compatibility: see :meth:`_adopted`.
+
         All three belong in the tag: a different dtype quantises differently, and a different projection or chunker
         embeds different *strings*, so any of them changes where a vector lands. They are composed here rather than
         claimed by the embedder because they are decisions of the thing calling the embedder -- an embedder does not
@@ -234,6 +276,27 @@ class VectorIndex(VitruvioIndex):
             projection=PROJECTION_ID.replace("/", "-"),
             chunker=CHUNKER_ID.replace("/", "-"),
         )
+
+    def _adopted(self, stored: str) -> ModelTag | None:
+        """
+        This index's tag in the precision of a stored one, or ``None`` when more than the precision differs.
+
+        Precision is how a vector was written down, not which space it is in: a probe in full precision scores against
+        either. Everything else in the tag moves the vector, so everything else still has to match exactly.
+        """
+        from dataclasses import replace
+
+        parsed = ModelTag.parse(stored)
+        if parsed is None or parsed.dtype not in PRECISIONS:
+            return None
+        adopted = replace(self._tag(), dtype=parsed.dtype)
+        return adopted if adopted.render() == stored else None
+
+    def _cache_key(self, text: str) -> bytes:
+        """Where a passage's vector is cached. The cache holds what the model returned, whatever is stored from it."""
+        from dataclasses import replace
+
+        return cache_key(replace(self._tag(), dtype="f32").render(), SPACE_TEXT, TextRole.PASSAGE.value, text)
 
     @property
     def queryable(self) -> bool:
@@ -286,7 +349,9 @@ class VectorIndex(VitruvioIndex):
 
     # --- Build ----------------------------------------------------------------
 
-    def restore_legacy(self, data: bytes, blocks: Sequence[Block], content: ContentReader) -> bool:
+    def restore_legacy(  # noqa: PLR0911 -- one return for each reason to refuse
+        self, data: bytes, blocks: Sequence[Block], content: ContentReader
+    ) -> bool:
         """Import a renamed runtime tag only after three stored passage vectors agree within 1e-4.
 
         Metadata alone cannot prove two providers serve the same weights. Comparing original passage vectors
@@ -300,18 +365,19 @@ class VectorIndex(VitruvioIndex):
         except envelope.IndexFormatError:
             return False
         old = ModelTag.parse(header.model_tag or "")
-        new = self._tag()
+        if old is None or old.dtype not in PRECISIONS:
+            return False
+        new = replace(self._tag(), dtype=old.dtype)
         if (
-            old is None
-            or old.model != f"{new.provider}/{new.model}"
+            old.model != f"{new.provider}/{new.model}"
             or replace(old, provider=new.provider, model=new.model) != new
             or body.get("model_tag") != header.model_tag
             or header.memory_type != self.memory_type.value
             or header.kind != self.KIND.value
-            or header.body_version != self.BODY_VERSION
+            or header.body_version not in self.READABLE_VERSIONS
         ):
             return False
-        samples = self._legacy_samples(body, blocks, content)
+        samples = self._legacy_samples(_rows_and_vectors(body, new), new.dtype, blocks, content)
         if not samples or not self.embedder.available:
             return False
         try:
@@ -319,7 +385,8 @@ class VectorIndex(VitruvioIndex):
             anchors = self.embedder.embed_text(REFERENCE_TEXTS, role=TextRole.PASSAGE)
         except EmbedderUnavailableError:
             return False
-        if not _vectors_agree(computed, [vector for _, vector in samples]):
+        stored = [as_vector(pack(vector, new.dtype), new.dtype) for vector in computed]
+        if not _vectors_agree(stored, [vector for _, vector in samples], new.dtype):
             return False
         self._load_body({**body, "model_tag": new.render()})
         self._table = type(self._table)(body.get("identities", []))
@@ -333,21 +400,20 @@ class VectorIndex(VitruvioIndex):
 
     @staticmethod
     def _legacy_samples(
-        body: dict[str, Any], blocks: Sequence[Block], content: ContentReader
+        stored: tuple[Rows, dict[int, bytes]], dtype: str, blocks: Sequence[Block], content: ContentReader
     ) -> list[tuple[str, Vector]]:
         """Recover original chunk texts rather than comparing probes that the old model never embedded."""
+        rows, vectors = stored
         by_id = {str(block.block_id): block for block in blocks}
-        vectors = body.get("vectors", {})
         samples: list[tuple[str, Vector]] = []
-        for key, row in sorted(body.get("rows", {}).items()):
+        for key, row in sorted(rows.items()):
             block = by_id.get(row[0])
             if block is None or key not in vectors:
                 continue
             pieces = chunk(project(block, content).embed_text or "")
             text = next((text for position, text, _ in pieces if position == row[2]), None)
             if text is not None:
-                packed = bytes.fromhex(vectors[key])
-                samples.append((text, struct.unpack(f"<{len(packed) // 4}f", packed)))
+                samples.append((text, as_vector(vectors[key], dtype)))
             if len(samples) == 3:
                 break
         return samples
@@ -356,9 +422,11 @@ class VectorIndex(VitruvioIndex):
         """Discard every vector and the key table."""
         # key -> (block_id, space, chunk_index, span, cache_key). Keys come from a monotone counter and are never
         # recycled: a recycled key would let a new vector inherit an old one's neighbour references.
-        self._rows: dict[int, tuple[str, str, int, tuple[int, int] | None, bytes]] = {}
+        self._rows: Rows = {}
         self._next_key = 0
-        self._vectors: dict[int, tuple[float, ...]] = {}
+        # Packed, in `self.dtype`. As tuples of floats, a 1024-dimension vector took 32 KB; packed in f16 it takes 2.
+        self._vectors: dict[int, bytes] = {}
+        self.dtype = self.build_dtype
         self._engines: dict[str, Any] = {}
         self._removed = 0
         self._references = []
@@ -375,11 +443,9 @@ class VectorIndex(VitruvioIndex):
         if not pieces:
             return
 
-        tag = self._tag().render()
         wanted: list[tuple[int, str, tuple[int, int], bytes]] = []
         for position, text, span in pieces:
-            key = cache_key(tag, SPACE_TEXT, TextRole.PASSAGE.value, text)
-            wanted.append((position, text, span, key))
+            wanted.append((position, text, span, self._cache_key(text)))
 
         cached = self.cache.get_many([key for _, _, _, key in wanted])
         missing = [(text, key) for _, text, _, key in wanted if key not in cached]
@@ -400,17 +466,14 @@ class VectorIndex(VitruvioIndex):
             if vector is None:
                 continue
             self._rows[self._next_key] = (projection.block_id, SPACE_TEXT, position, span, key)
-            self._vectors[self._next_key] = tuple(vector)
+            self._vectors[self._next_key] = pack(vector, self.dtype)
             self._next_key += 1
 
     def _on_build_end(self, delta: Any) -> None:
         """Construct the HNSW graph once, from every vector collected."""
         if self._rows and self.embedder.available:
             try:
-                keys = [
-                    cache_key(self._tag().render(), SPACE_TEXT, TextRole.PASSAGE.value, text)
-                    for text in REFERENCE_TEXTS
-                ]
+                keys = [self._cache_key(text) for text in REFERENCE_TEXTS]
                 cached = self.cache.get_many(keys)
                 missing = [(text, key) for text, key in zip(REFERENCE_TEXTS, keys, strict=True) if key not in cached]
                 if missing:
@@ -442,9 +505,9 @@ class VectorIndex(VitruvioIndex):
 
         import numpy as np
 
-        dimensions = len(next(iter(self._vectors.values())))
+        matrix = np.asarray([unpack(self._vectors[key], self.dtype) for key in keys], dtype=np.float32)
         engine = Usearch(
-            ndim=dimensions,
+            ndim=matrix.shape[1],
             metric="cos",
             dtype=self.dtype,
             connectivity=self.connectivity,
@@ -453,10 +516,7 @@ class VectorIndex(VitruvioIndex):
         )
         # numpy only at this edge. The Embedder Protocol speaks plain tuples so that a provider is not forced to depend
         # on numpy, and usearch wants arrays -- so the conversion happens here, once, and nowhere else.
-        engine.add(
-            np.asarray(keys, dtype=np.uint64),
-            np.asarray([self._vectors[key] for key in keys], dtype=np.float32),
-        )
+        engine.add(np.asarray(keys, dtype=np.uint64), matrix)
         self._engines[space] = engine
 
     # --- Reporting ------------------------------------------------------------
@@ -491,7 +551,7 @@ class VectorIndex(VitruvioIndex):
             spaces[space] = VectorStats(
                 vectors=len(keys),
                 blocks=len({self._rows[key][0] for key in keys}),
-                dimensions=len(self._vectors[keys[0]]),
+                dimensions=len(unpack(self._vectors[keys[0]], self.dtype)),
                 metric="cos",
                 model_tag=self._tag().render(),
                 removed_fraction=self._removed / max(1, len(keys) + self._removed),
@@ -512,7 +572,7 @@ class VectorIndex(VitruvioIndex):
             # nothing. Reported as 1.0 explicitly rather than left empty, which the planner reads pessimistically.
             return ((self.expansion_search, 1.0),)
 
-        sample = [self._vectors[key] for key in list(keys)[:: max(1, len(keys) // 32)]][:32]
+        sample = [as_vector(self._vectors[key], self.dtype) for key in list(keys)[:: max(1, len(keys) // 32)]][:32]
         curve: list[tuple[int, float]] = []
         for effort in (32, 64, 128):
             hits = 0
@@ -539,7 +599,13 @@ class VectorIndex(VitruvioIndex):
 
     def header(self) -> envelope.Header:
         """The base header, with the chunker recorded where a reader looks for it."""
-        return super().header().model_copy(update={"chunker_id": CHUNKER_ID})
+        return (
+            super()
+            .header()
+            .model_copy(
+                update={"chunker_id": CHUNKER_ID, "body_version": 1 if self.dtype == "f32" else self.BODY_VERSION}
+            )
+        )
 
     # --- Persistence and travel ----------------------------------------------
 
@@ -553,19 +619,33 @@ class VectorIndex(VitruvioIndex):
         Rebuilding the graph on load costs a little time; publishability is worth more than load speed for the one
         artifact that has to travel.
         """
+        common = {"next_key": self._next_key, "removed": self._removed, "model_tag": self._tag().render()}
+        if self.dtype == "f32":
+            # Full precision keeps the first body format. Older releases read it, and a layer that was only loaded
+            # writes back the bytes it came from. They refuse any other precision by its tag, before the body.
+            return {
+                "rows": {
+                    str(key): [row[0], row[1], row[2], list(row[3]) if row[3] else None, row[4].hex()]
+                    for key, row in sorted(self._rows.items())
+                },
+                "vectors": {str(key): packed.hex() for key, packed in sorted(self._vectors.items())},
+                **common,
+                "references": [pack(vector, "f32").hex() for vector in self._references],
+            }
+        keys = sorted(self._rows)
+        blocks = sorted({row[0] for row in self._rows.values()})
+        position = {block_id: index for index, block_id in enumerate(blocks)}
         return {
-            "rows": {
-                str(key): [row[0], row[1], row[2], list(row[3]) if row[3] else None, row[4].hex()]
-                for key, row in sorted(self._rows.items())
-            },
-            "vectors": {
-                str(key): struct.pack(f"<{len(vector)}f", *vector).hex()
-                for key, vector in sorted(self._vectors.items())
-            },
-            "next_key": self._next_key,
-            "removed": self._removed,
-            "model_tag": self._tag().render(),
-            "references": [struct.pack(f"<{len(vector)}f", *vector).hex() for vector in self._references],
+            "blocks": blocks,
+            "keys": keys,
+            "rows": [
+                [position[row[0]], row[1], row[2], list(row[3]) if row[3] else None]
+                for row in (self._rows[key] for key in keys)
+            ],
+            "vectors": b"".join(self._vectors[key] for key in keys),
+            **common,
+            # In full precision whatever the vectors use: they decide whether a runtime is trusted, and there are two.
+            "references": [pack(vector, "f32") for vector in self._references],
         }
 
     def _expected_model_tag(self) -> str | None:
@@ -583,30 +663,20 @@ class VectorIndex(VitruvioIndex):
         """
         self._reset()
         stored = str(body.get("model_tag", ""))
-        current = self._tag().render()
-        if stored and stored != current:
+        adopted = self._adopted(stored) if stored else self._tag()
+        if adopted is None:
+            current = self._tag().render()
             raise IndexModelMismatchError(
                 f"the vector index for {self.memory_type.value} cannot be used: {explain_mismatch(stored, current)}"
             )
-
-        for key, row in body.get("rows", {}).items():
-            block_id, space, position, span, key_hex = row
-            self._rows[int(key)] = (
-                block_id,
-                space,
-                int(position),
-                tuple(span) if span else None,
-                bytes.fromhex(key_hex),
-            )
-        for key, packed in body.get("vectors", {}).items():
-            raw = bytes.fromhex(packed)
-            self._vectors[int(key)] = struct.unpack(f"<{len(raw) // 4}f", raw)
+        self._rows, self._vectors = _rows_and_vectors(body, adopted)
+        self.dtype = adopted.dtype
         self._next_key = int(body.get("next_key", len(self._rows)))
         self._removed = int(body.get("removed", 0))
         self._references = [
-            struct.unpack(f"<{len(raw) // 4}f", raw)
+            as_vector(bytes.fromhex(value) if isinstance(value, str) else value, "f32")
             for value in body.get("references", [])
-            if (raw := bytes.fromhex(value))
+            if value
         ]
         self._reference_pending = self.embedder.tag.is_semantic
         self._build_engine(SPACE_TEXT)
@@ -650,12 +720,37 @@ class VectorIndex(VitruvioIndex):
             from vitruvio.indices.format import IndexFormatError
 
             raise IndexFormatError(f"expected a vector index, got {header.kind}")
+        if header.body_version not in self.READABLE_VERSIONS:
+            # Of a kind the SDK expects from a layer, so the brain still opens, without this index.
+            raise DistributionError(
+                f"the vector index for {self.memory_type.value} uses layer format {header.body_version}, which this "
+                f"release cannot read; upgrade vitruvio"
+            )
         self._load_body(body)
         self._table = type(self._table)(sorted({row[0] for row in self._rows.values()}))
         self._bound_root = header.merkle_root
         self._built_at = header.built_at
 
     # --- Query ----------------------------------------------------------------
+
+    def _scorer(self, probe: Vector) -> Callable[[int], float]:
+        """
+        Score stored vectors against one probe, a vector at a time.
+
+        One at a time rather than as a matrix product: equal vectors must score equal to the last bit, because ties are
+        broken by identity, and a matrix product may round two equal rows differently depending on where they fall.
+        """
+        import numpy as np
+
+        wide = np.asarray(probe, dtype=np.float64)
+
+        def score(key: int) -> float:
+            vector = unpack(self._vectors[key], self.dtype)
+            if vector.shape != wide.shape:
+                raise ValueError(f"probe has {wide.shape[0]} dimensions and the stored vectors {vector.shape[0]}")
+            return float(np.dot(wide, vector))
+
+        return score
 
     def _exact_search(self, space: str, probe: Vector, limit: int) -> list[int]:
         """
@@ -666,15 +761,11 @@ class VectorIndex(VitruvioIndex):
         stored vectors always come from the same model. :attr:`queryable` asserts the half of that the tag check
         cannot: that the model in question normalizes at all.
 
-        ``strict=True`` on the zip for the same reason. The widths cannot differ once the tag matches, so a mismatch
-        is a broken invariant rather than a short vector to pad over -- and truncating one silently would rank by a
-        prefix of the embedding and still call it cosine.
+        The scorer refuses a probe of another width for the same reason. The widths cannot differ once the tag matches,
+        so a mismatch is a broken invariant, and scoring a prefix of the embedding would still call itself cosine.
         """
-        scored = [
-            (key, sum(a * b for a, b in zip(probe, vector, strict=True)))
-            for key, vector in self._vectors.items()
-            if self._rows[key][1] == space
-        ]
+        score = self._scorer(probe)
+        scored = [(key, score(key)) for key in self._vectors if self._rows[key][1] == space]
         scored.sort(key=lambda pair: (-pair[1], pair[0]))
         return [key for key, _ in scored[:limit]]
 
@@ -721,6 +812,8 @@ class VectorIndex(VitruvioIndex):
         allowed = set(query.allow) if query.allow is not None else None
         best: dict[str, tuple[float, int, tuple[int, int] | None]] = {}
 
+        similarity = self._scorer(probe)
+
         def collect(keys: Sequence[int]) -> None:
             """Fold candidate chunks into their owning block, after applying the block mask."""
             for key in keys:
@@ -730,8 +823,7 @@ class VectorIndex(VitruvioIndex):
                 block_id, _, position, span, _ = row
                 if allowed is not None and (self._table.ordinal(block_id) not in allowed):
                     continue
-                vector = self._vectors[key]
-                score = max(0.0, sum(a * b for a, b in zip(probe, vector, strict=True)))
+                score = max(0.0, similarity(key))
                 held = best.get(block_id)
                 if held is None or score > held[0]:
                     best[block_id] = (score, position, span)
@@ -790,7 +882,7 @@ class VectorIndex(VitruvioIndex):
         import numpy as np
 
         probe = np.asarray(self.embedder.embed_text([text], role=TextRole.QUERY)[0], dtype=np.float64)
-        matrix = np.asarray([self._vectors[key] for key in keys], dtype=np.float64)
+        matrix = np.asarray([unpack(self._vectors[key], self.dtype) for key in keys])
         if matrix.shape[1] != probe.shape[0]:
             raise ValueError(f"probe has {probe.shape[0]} dimensions and the stored vectors {matrix.shape[1]}")
         scores = np.maximum(matrix @ probe, 0.0)
@@ -836,6 +928,7 @@ class VectorIndex(VitruvioIndex):
         probe = tuple(self.embedder.embed_text([text], role=TextRole.QUERY)[0])
         wanted = list(dict.fromkeys(str(identity) for identity in identities))[: max(0, limit)]
         wanted_set = set(wanted)
+        similarity = self._scorer(probe)
         best_by_identity: dict[str, tuple[float, int, tuple[float, ...]]] = {}
         # One pass over the vector table, not one pass per result. Diagnostics must stay bounded on the million-vector
         # spaces where a terminal view is most useful.
@@ -843,11 +936,10 @@ class VectorIndex(VitruvioIndex):
             identity = row[0]
             if identity not in wanted_set or row[1] != SPACE_TEXT:
                 continue
-            vector = self._vectors[key]
-            score = sum(a * b for a, b in zip(probe, vector, strict=False))
+            score = similarity(key)
             held = best_by_identity.get(identity)
             if held is None or score > held[0]:
-                best_by_identity[identity] = (score, row[2], vector)
+                best_by_identity[identity] = (score, row[2], as_vector(self._vectors[key], self.dtype))
         representatives = [
             (identity, best_by_identity[identity][2], best_by_identity[identity][1])
             for identity in wanted

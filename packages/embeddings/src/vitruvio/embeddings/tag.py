@@ -177,6 +177,9 @@ def explain_mismatch(held: str, configured: str) -> str:
         return f"the index holds {held!r} and the configured embedder produces {configured!r}"
 
     differing = mine.differences(theirs)
+    if len(differing) > 1:
+        # Precision alone never separates two spaces, so naming it beside a field that does would mislead.
+        differing.pop("dtype", None)
     if not differing:
         return "the tags differ textually but every field matches, which should be impossible"
     rendered = "; ".join(

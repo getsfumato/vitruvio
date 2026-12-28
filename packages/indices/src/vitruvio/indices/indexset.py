@@ -126,7 +126,7 @@ class IndexSet:
 
                     cache = EmbeddingCache.for_model(cache_home, embedder.tag.render())
                 vector_home = (vector_homes or {}).get(spec.embedder or "text", home)
-                built.add(VectorIndex(spec.memory_type, vector_home, embedder=embedder, cache=cache))
+                built.add(VectorIndex(spec.memory_type, vector_home, embedder=embedder, cache=cache, dtype=spec.dtype))
                 continue
 
             assert engine is not None

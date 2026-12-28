@@ -89,18 +89,39 @@ rank rather than by score.
 ## The model tag, and why a mismatch is not a degradation
 
 ```
-intfloat/multilingual-e5-base@a1b2c3d4#d768,f32,l2,model,model,cut24000,vitruvio-projection-4,vitruvio-chunker-1
+intfloat/multilingual-e5-base@a1b2c3d4#d768,f16,l2,model,model,cut24000,vitruvio-projection-4,vitruvio-chunker-1
 ```
 
 Everything that changes *where a vector lands in the space* is in there: provider, model, revision, dimensions, dtype,
 normalization, pooling, prompts, preprocessing, projection, chunker. A different chunker embeds different strings, so a
-consumer must reject it as firmly as a different model.
+consumer must reject it as firmly as a different model. The one exception is the dtype, described below.
 
 A mismatched tag means the index is **never consulted**. Not degraded — *wrong*: the two spaces have no relationship,
 so the cosines would be noise that silently poisons fusion, which is worse than having no index at all. `explain` names
 which field differs, `index verify` reports the sidecar as `model_mismatch` rather than as empty, and `inspect doctor`
 reads the tag from the sidecar header — so it says so even on a machine that cannot construct the embedder the index
 was built with.
+
+### How vectors are stored
+
+Vectors are stored in half precision, `f16`. Measured on 4 000 vectors of 1024 dimensions:
+
+| `dtype` | layer, per vector | after gzip | recall@10, exact search |
+|---|---|---|---|
+| `f32` | 8.4 KB | 4.5 KB | 1.000 |
+| `f16`, the default | 2.2 KB | 2.0 KB | 1.000 |
+| `i8` | 1.2 KB | 1.0 KB | 0.998 |
+
+The dtype says how a vector was written down, not which space it is in, so it is the one field of the tag that may
+differ. An index built in `f32` by an earlier release loads as it is, keeps its digest, and becomes `f16` the next time
+its module changes or `index build --force` runs. That conversion reads the embedding cache, so it calls no model for
+a passage the cache holds. To choose another precision, set `dtype` on the vector index in `indices`.
+
+**Releases up to 0.40.1 cannot read `f16` vectors.** They open the brain and search it without them, and report the dtype
+as a model mismatch. Upgrade consumers before publishing, or set `dtype = "f32"` until they have.
+
+To store fewer dimensions, for a model trained to allow it, set `dims` on the embedding model. That changes the space,
+so it is a different tag and needs a rebuild.
 
 ### Shared model, local runtime
 
