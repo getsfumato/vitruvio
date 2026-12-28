@@ -54,9 +54,10 @@ the interrupted job after two idle minutes. `--init` reaps the processes a job m
 
 `compose.yaml` reads these from the environment: `VITRUVIO_QUERY_MEMORY` (2g), `VITRUVIO_INGEST_MEMORY` (512m),
 `VITRUVIO_WORKER_MEMORY` (2g) and `VITRUVIO_REDIS_MAXMEMORY` (256mb). A query needs memory for every brain it keeps
-open, so raise its limit together with the query cache. At three quarters of its limit, Redis takes no new
-jobs: the answer is a retryable `503 QUEUE_UNAVAILABLE`. The rest is what the workers need to finish the queued ones, and
-none of those is ever forgotten.
+open, so raise its limit together with the query cache. No queued job
+is ever forgotten. At three quarters of the limit of Redis, `ingest` answers a retryable `503 QUEUE_UNAVAILABLE`, so that the
+workers have room to finish the queued jobs. Above half of it, the workers shorten the oldest finished reports: each item
+keeps its outcome and its error, but `data` gives way to `"data_dropped": true`. The job's status and its output stay.
 
 Every release publishes the image under its version and `latest`, for `linux/amd64` and `linux/arm64`. The
 `vitruvio-server` distribution inside carries the same version as the CLI release it was cut with; `install.sh`

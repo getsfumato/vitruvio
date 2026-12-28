@@ -164,9 +164,10 @@ docker run --rm              ghcr.io/getsfumato/vitruvio-server --help
 
 Compose limits the memory of each service. Change the limits with `VITRUVIO_QUERY_MEMORY` (2g),
 `VITRUVIO_INGEST_MEMORY` (512m), `VITRUVIO_WORKER_MEMORY` (2g) and `VITRUVIO_REDIS_MAXMEMORY` (256mb). A query needs
-memory for every brain it keeps open, so raise its limit together with the query cache. At three quarters of its limit,
-Redis takes no new jobs: the answer is a retryable `503 QUEUE_UNAVAILABLE`. The rest is what the workers need to finish the
-queued ones, and none of those is ever forgotten.
+memory for every brain it keeps open, so raise its limit together with the query cache. No queued job is ever
+forgotten. At three quarters of the limit of Redis, `ingest` answers a retryable `503 QUEUE_UNAVAILABLE`, so that the workers
+have room to finish the queued jobs. Above half of it, they
+[shorten the oldest finished reports](/server/ingest-api).
 
 Anything that is not a role goes through the command's argument parser, so to run something else inside the image
 pass `--entrypoint`:

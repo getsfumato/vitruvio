@@ -46,6 +46,11 @@ LEASE_TTL_MS = 120_000
 HEARTBEAT_SECONDS = 10
 FULL_WAIT_SECONDS = 5
 STOP_SECONDS = 3
+FINISHED = "vitruvio:ingest:finished"
+"""The jobs that ended, by time, so that the oldest reports are the first to be shortened."""
+REPORT_SHARE = 0.5
+"""Above this share of its memory, Redis keeps only the summary of old jobs. Below the share ``ingest`` stops at, so that
+reports alone never refuse a job."""
 DEAD_CONSUMER_MS = 60 * 60 * 1000
 """How long a consumer that holds nothing may be silent before its name is removed from the group."""
 EXIT_IDLE = 3
@@ -87,6 +92,17 @@ def _failure(error: Exception) -> dict[str, Any]:
         "hint": error.hint,
         "retryable": error.retryable,
     }
+
+
+def _summary(field: str, value: str) -> str:
+    """A stored report without what each item produced. Its outcome, its errors and the published output stay."""
+    if field not in {"result", "prepared"} and not field.startswith("item:"):
+        return value
+    report = json.loads(value)
+    for item in report.get("items", [report]):
+        if item.pop("data", None) is not None:
+            item["data_dropped"] = True
+    return json.dumps(report)
 
 
 def _attempt_count(value: str) -> int:
@@ -192,14 +208,63 @@ class Worker:
             raise OwnershipLostError("this attempt no longer owns the job")
 
     def _finish(self, key: str, lease: Lease, **fields: str) -> None:
-        """Record a terminal state and, in the same transaction, discard the request it no longer needs."""
+        """
+        Record a terminal state and, in the same transaction, discard what the job no longer needs.
+
+        A result already holds the report of every item, so the copies kept while the job ran go too. A failed job has no
+        result, and what it prepared may still have to be recovered, so it keeps them.
+        """
         fields["updated_at"] = _now()
+        spent = ["request", "registry_bearer", "output_bearer"]
+        if "result" in fields:
+            items = json.loads(fields["result"]).get("items", [])
+            spent += ["prepared", "prepared_digest", *(f"item:{item['index']}" for item in items)]
+        now = time.time()
         if not lease.guarded(
             lambda pipe: pipe.hset(key, mapping=cast(Any, fields)),
-            lambda pipe: pipe.hdel(key, "request", "registry_bearer", "output_bearer"),
+            lambda pipe: pipe.hdel(key, *spent),
             lambda pipe: pipe.expire(key, RESULT_TTL),
+            lambda pipe: pipe.zadd(FINISHED, {key: now}),
+            lambda pipe: pipe.zremrangebyscore(FINISHED, 0, now - RESULT_TTL),
         ):
             raise OwnershipLostError("this attempt no longer owns the job")
+
+    def make_room(self) -> None:
+        """Shorten the oldest finished reports while Redis is over :data:`REPORT_SHARE` of its memory."""
+        while True:
+            try:
+                memory = cast(Any, self.client.info("memory"))
+            except ResponseError:
+                return  # Not every managed Redis allows it.
+            limit = int(memory.get("maxmemory", 0))
+            if not limit or int(memory["used_memory"]) <= limit * REPORT_SHARE:
+                return
+            oldest = cast(Any, self.client.zpopmin(FINISHED))
+            if not oldest:
+                return
+            self._shorten(oldest[0][0])
+
+    def _try_to_make_room(self) -> None:
+        try:
+            self.make_room()
+        except OutOfMemoryError:
+            logger.warning("Redis is full, so finished reports could not be shortened")
+
+    def _shorten(self, key: str) -> None:
+        with self.client.pipeline(transaction=True) as pipe:
+            try:
+                pipe.watch(key)
+                values = cast(dict[str, str], pipe.hgetall(key))
+                # A failed job may have been submitted again since.
+                if values.get("status") not in TERMINAL:
+                    return
+                shorter = {name: text for name, value in values.items() if (text := _summary(name, value)) != value}
+                if shorter:
+                    pipe.multi()
+                    pipe.hset(key, mapping=cast(Any, shorter))
+                    pipe.execute()
+            except WatchError:
+                return
 
     @staticmethod
     def _verify_output(request: IngestionRequest, target: BrainRef, expected: str, work: Path) -> InstalledBrain:
@@ -331,6 +396,8 @@ class Worker:
                 "job %s: attempt %s lost its lease; its state belongs to the current owner", job_id, lease.token
             )
             return False
+        except OutOfMemoryError:
+            raise  # Nothing is wrong with the job. It runs again once there is room.
         except Exception as error:
             return self._fail(key, lease, request, error, values)
 
@@ -470,6 +537,7 @@ class Worker:
             if time.monotonic() - swept >= DEAD_CONSUMER_MS / 1000:
                 self.sweep()
                 swept = time.monotonic()
+            self._try_to_make_room()
             cursor, deliveries = self._claim_abandoned(cursor)
             if not deliveries:
                 batches = cast(Any, self.client.xreadgroup(GROUP, self.name, {STREAM: ">"}, count=1, block=5000))
@@ -501,10 +569,17 @@ class Worker:
             :data:`EXIT_IDLE` when there was none.
         """
         self.sweep()
+        self._try_to_make_room()
         while delivery := self._next_delivery():
             message_id, fields = delivery
             status = self.client.hget(f"{JOB_PREFIX}{fields['job_id']}", "status")
-            if not self._deliver(message_id, fields):
+            try:
+                finished = self._deliver(message_id, fields)
+            except OutOfMemoryError:
+                logger.warning("Redis is full: job %s waits for another attempt", fields["job_id"])
+                finished = False
+            self._try_to_make_room()
+            if not finished:
                 return EXIT_PENDING
             if status is not None and status not in TERMINAL:
                 self._retire(self.name)
