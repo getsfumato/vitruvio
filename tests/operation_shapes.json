@@ -5979,6 +5979,9 @@
       "checks[].data.stale",
       "checks[].data.stale[]",
       "checks[].data.tag",
+      "checks[].data.text.document_prefix",
+      "checks[].data.text.prompt",
+      "checks[].data.text.query_prefix",
       "checks[].data.tombstoned",
       "checks[].data.tombstoned.semantic",
       "checks[].data.unattributed",
@@ -6134,6 +6137,9 @@
       "checks[].data.text.dims": [
         "int"
       ],
+      "checks[].data.text.document_prefix": [
+        "null"
+      ],
       "checks[].data.text.model": [
         "str"
       ],
@@ -6143,8 +6149,14 @@
       "checks[].data.text.options": [
         "object"
       ],
+      "checks[].data.text.prompt": [
+        "null"
+      ],
       "checks[].data.text.provider": [
         "str"
+      ],
+      "checks[].data.text.query_prefix": [
+        "null"
       ],
       "checks[].data.text.revision": [
         "null"
@@ -6338,7 +6350,11 @@
     }
   },
   "embedders": {
-    "optional": [],
+    "optional": [
+      "text.document_prefix",
+      "text.prompt",
+      "text.query_prefix"
+    ],
     "paths": {
       ".": [
         "object"
@@ -6380,6 +6396,9 @@
       "text.dims": [
         "int"
       ],
+      "text.document_prefix": [
+        "null"
+      ],
       "text.model": [
         "str"
       ],
@@ -6390,8 +6409,14 @@
       "text.options": [
         "object"
       ],
+      "text.prompt": [
+        "null"
+      ],
       "text.provider": [
         "str"
+      ],
+      "text.query_prefix": [
+        "null"
       ],
       "text.revision": [
         "null",

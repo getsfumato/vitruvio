@@ -36,6 +36,7 @@ from vitruvio.embeddings.base import (
     Vector,
     _normalize,
 )
+from vitruvio.embeddings.prompts import prompt_of
 from vitruvio.embeddings.tag import UNPINNED, ModelTag
 from vitruvio.kernel import EmbedderSpec
 
@@ -159,6 +160,7 @@ class OpenAICompatibleEmbedder:
                 f"Run `vitruvio config embedder test` to find it, then set dims in [embedding.text]"
             )
         self._dimensions = width
+        self.prompt = prompt_of(spec)
 
     # --- Identity -------------------------------------------------------------
 
@@ -180,7 +182,7 @@ class OpenAICompatibleEmbedder:
             dtype="f32",
             normalization="l2",
             pooling="none",
-            prompts="none",
+            prompts=self.prompt.name if self.prompt else "none",
             preprocess=f"cut{MAX_CHARACTERS}",
             projection="none",
             chunker="none",
@@ -243,6 +245,10 @@ class OpenAICompatibleEmbedder:
         """
         return dict(self.spec.options)
 
+    def endpoint(self) -> str:
+        """The URL a batch is posted to."""
+        return f"{self.base_url}/embeddings"
+
     def interpret(self, status: int, body: str) -> str:
         """
         Turn a refusal into a sentence that names the fix.
@@ -267,12 +273,12 @@ class OpenAICompatibleEmbedder:
         """
         Embed strings, positionally aligned with the input.
 
-        The base transport does not send the role; adapters with an asymmetric API can include it in their request
-        body and tag. Prefixing a query by hand would change its vector without recording that policy.
+        The role changes the request only when the configuration names a prompt, or for a provider whose adapter always
+        sends it. Either way the tag records it.
 
         Args:
             texts (Sequence[str]): Strings to embed.
-            role (TextRole): Ignored, deliberately.
+            role (TextRole): Whether these are questions or passages.
 
         Returns:
             list[Vector]: Unit vectors, in the order the inputs were given.
@@ -286,6 +292,8 @@ class OpenAICompatibleEmbedder:
         vectors: list[Vector] = []
         for start in range(0, len(texts), self.batch):
             window = [text[:MAX_CHARACTERS] for text in texts[start : start + self.batch]]
+            if self.prompt is not None:
+                window = self.prompt.apply(window, role)
             vectors.extend(self._embed_batch(window, role=role))
         return vectors
 
@@ -366,6 +374,7 @@ class OpenAICompatibleEmbedder:
             "input": list(texts),
             "encoding_format": "float",
             **self.extra_body(),
+            **(self.prompt.fields.get(role, {}) if self.prompt else {}),
         }
 
     def _check(self, raw: list[Any]) -> Vector:
@@ -426,7 +435,7 @@ class OpenAICompatibleEmbedder:
         except ImportError as error:  # pragma: no cover - depends on the installed extras
             raise RemoteEmbedderError(f"{self.PROVIDER} needs an HTTP client; install vitruvio[api]") from error
 
-        url = f"{self.base_url}/embeddings"
+        url = self.endpoint()
         last = ""
         for attempt in range(1, MAX_ATTEMPTS + 1):
             try:
@@ -505,12 +514,50 @@ class OpenAIEmbedder(OpenAICompatibleEmbedder):
 
 
 class CohereEmbedder(OpenAICompatibleEmbedder):
-    """Cohere's OpenAI compatibility endpoint."""
+    """
+    Cohere, through its OpenAI compatibility endpoint, or its own when the role has to be sent.
+
+    The compatibility endpoint does not accept ``input_type``. Asking for the role with the ``cohere-input-type`` prompt
+    therefore uses the native endpoint, whose request and answer have another shape.
+    """
 
     PROVIDER = "cohere"
     DEFAULT_BASE_URL = "https://api.cohere.ai/compatibility/v1"
     REQUIRES_KEY = True
     KEY_PROVIDER = "cohere"
+
+    NATIVE_PATH = "/v2/embed"
+
+    @property
+    def _native(self) -> bool:
+        return self.prompt is not None and bool(self.prompt.fields)
+
+    def endpoint(self) -> str:
+        """The native endpoint of the same host when the role is sent."""
+        if not self._native:
+            return super().endpoint()
+        return self.base_url.removesuffix("/v1").removesuffix("/compatibility") + self.NATIVE_PATH
+
+    def request_body(self, texts: Sequence[str], *, role: TextRole = TextRole.PASSAGE) -> dict[str, Any]:
+        body = super().request_body(texts, role=role)
+        if self._native:
+            del body["encoding_format"]
+            body["texts"] = body.pop("input")
+            body["embedding_types"] = ["float"]
+            if self.spec.dims is not None:
+                body["output_dimension"] = self.spec.dims
+        return body
+
+    def _post(self, payload: dict[str, Any]) -> Any:
+        """The native answer is one list in request order, so it is given the shape the shared checks read."""
+        body = super()._post(payload)
+        if not self._native:
+            return body
+        embeddings = body.get("embeddings") if isinstance(body, dict) else None
+        rows = embeddings.get("float") if isinstance(embeddings, dict) else None
+        if not isinstance(rows, list):
+            raise RemoteEmbedderError("cohere returned a JSON response without float embeddings")
+        return {"data": [{"index": position, "embedding": row} for position, row in enumerate(rows)]}
 
 
 class VoyageEmbedder(OpenAICompatibleEmbedder):
@@ -525,13 +572,14 @@ class VoyageEmbedder(OpenAICompatibleEmbedder):
     def tag(self) -> ModelTag:
         from dataclasses import replace
 
-        return replace(super().tag, prompts="voyage-input-type")
+        return super().tag if self.prompt else replace(super().tag, prompts="voyage-input-type")
 
     def request_body(self, texts: Sequence[str], *, role: TextRole = TextRole.PASSAGE) -> dict[str, Any]:
         body = super().request_body(texts, role=role)
         body.pop("encoding_format", None)
         body["output_dimension"] = self.dimensions
-        body["input_type"] = "query" if role is TextRole.QUERY else "document"
+        if self.prompt is None:
+            body["input_type"] = "query" if role is TextRole.QUERY else "document"
         return body
 
 

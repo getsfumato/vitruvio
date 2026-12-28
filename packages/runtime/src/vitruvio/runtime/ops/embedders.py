@@ -143,6 +143,9 @@ class EmbedderOps:
                 update={
                     "revision": revision if revision is not None else shared.revision,
                     "dims": dims if dims is not None else shared.dims,
+                    "prompt": shared.prompt,
+                    "query_prefix": shared.query_prefix,
+                    "document_prefix": shared.document_prefix,
                 }
             )
         try:
