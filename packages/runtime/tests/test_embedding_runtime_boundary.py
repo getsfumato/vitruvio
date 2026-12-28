@@ -746,3 +746,13 @@ def test_every_view_checks_stored_passages_as_a_search_does(
     for listed in (opened.index_verify()["capabilities"], opened.index_list()["indices"]):
         (state,) = {row["state"] for row in listed if row["kind"] == "vector" and row["memory_type"] == "canonical"}
         assert state == "model_mismatch"
+
+
+def test_verify_accepts_a_module_with_no_text_to_embed(config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    service = BrainService(configured)
+    service.init()
+    service.register(Evidence.from_bytes(b"\x89PNG\r\n\x1a\n", origin="test://dot.png", media_type="image/png"))
+
+    assert BrainService(configured).index_verify(sample=5)["samples"] == []

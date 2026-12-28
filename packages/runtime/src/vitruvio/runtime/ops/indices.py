@@ -232,6 +232,7 @@ class IndexOps:
         """How far this machine's runtime lands from the vectors each index holds."""
         from vitruvio.embeddings import EmbedderUnavailableError
         from vitruvio.indices import VectorIndex
+        from vitruvio.indices.projection import project
         from vitruvio.indices.vector import ACROSS_PRECISIONS_MEAN
 
         # The view a query uses, because the runtime chosen on this machine is the one whose vectors are in question.
@@ -241,6 +242,11 @@ class IndexOps:
             module = brain.module(kind)
             for index in brain.indices.get(kind, ()):
                 if not isinstance(index, VectorIndex) or not module.block_ids:
+                    continue
+                if not index.population and not any(
+                    project(block, module.store).embed_text for block in readable(module)[0]
+                ):
+                    # A module of pictures, for example, has no text to embed.
                     continue
                 row: dict[str, Any] = {
                     "memory_type": kind.value,
