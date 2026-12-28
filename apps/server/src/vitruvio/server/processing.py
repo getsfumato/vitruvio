@@ -81,7 +81,7 @@ async def process_job(
 
     with tempfile.TemporaryDirectory(prefix="vitruvio-ingest-") as work:
         service = make_service(Path(work), request.brain, request.config, assisted_by=request.assisted_by)
-        remote = await asyncio.to_thread(resolve_remote, service, request.brain)
+        remote = await asyncio.to_thread(resolve_remote, request.brain)
         installed = await asyncio.to_thread(install, service, request.brain, remote.digest)
         governed = bool(installed.authenticity.get("trust_root"))
         if governed and not request.sign_with:

@@ -978,3 +978,78 @@ def test_upload_plan_and_confirmed_progress() -> None:
     response.status_code = 403
     transport.do_request("private-url", "PATCH")
     assert lines == ["Push plan: 2 blobs, 4106 bytes before deduplication", "Blob progress: 4096 bytes acknowledged"]
+
+
+@pytest.fixture
+def silent_registry() -> Iterator[str]:
+    """A host that completes the TCP handshake and never says a word, which no connect timeout can notice."""
+    import socket
+
+    with socket.create_server(("127.0.0.1", 0), backlog=16) as listener:
+        yield f"127.0.0.1:{listener.getsockname()[1]}/team/brain"
+
+
+@pytest.mark.parametrize("delegated", [True, False])
+def test_a_silent_registry_fails_within_the_read_timeout(
+    silent_registry: str, delegated: bool, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import time
+
+    from vitruvio.kernel import Secret
+    from vitruvio.runtime.ops.remote import resolve_artifact
+    from vitruvio.runtime.registry import delegated_bearer
+
+    monkeypatch.setenv("VITRUVIO_REGISTRY_TIMEOUT", "0.3")
+    scope = delegated_bearer.set((silent_registry, Secret("token", "test")) if delegated else None)
+    started = time.monotonic()
+    try:
+        with pytest.raises(VitruvioError) as caught:
+            resolve_artifact(silent_registry, "v1", insecure=True)
+    finally:
+        delegated_bearer.reset(scope)
+    assert time.monotonic() - started < 3
+    assert caught.value.code == "REGISTRY_FAILED"
+    assert caught.value.retryable
+
+
+def test_a_quick_registry_failure_is_retried_and_a_persistent_one_is_reported(monkeypatch: pytest.MonkeyPatch) -> None:
+    from io import BytesIO
+
+    from requests import ConnectionError, Response
+
+    from vitruvio.runtime.registry import build_client
+
+    monkeypatch.setattr("time.sleep", lambda delay: None)
+    ref = "localhost:5050/a/b"
+    outcomes: list[Any] = []
+    seen: list[tuple[str, Any]] = []
+
+    def answer(_session: Any, method: str, url: str, **kwargs: Any) -> Response:
+        seen.append((method, kwargs["timeout"]))
+        outcome = outcomes.pop(0)
+        if isinstance(outcome, Exception):
+            raise outcome
+        response = Response()
+        response.status_code = outcome
+        response.raw = BytesIO()
+        return response
+
+    monkeypatch.setattr("requests.Session.request", answer)
+    client, _ = build_client(ref, credential_for(ref, anonymous=True), insecure=True)
+    outcomes[:] = [ConnectionError("reset"), 500, 200]
+    assert client.registry.do_request("http://localhost:5050/v2/").status_code == 200
+    outcomes[:] = [500, 500, 500, 200]
+    assert client.registry.do_request("http://localhost:5050/v2/", "PUT").status_code == 500
+    assert outcomes == [200], "three tries, and the last answer is the caller's to read"
+    assert seen[0] == ("GET", (10.0, 30.0))
+    assert seen[-1] == ("PUT", (10.0, 300.0)), "a registry may commit a whole blob before it answers"
+
+
+@pytest.mark.parametrize("value", ["0", "-1", "nan", "inf", "soon"])
+def test_a_timeout_that_would_mean_forever_is_refused(value: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.kernel import ConfigError
+    from vitruvio.runtime.registry import read_timeout
+
+    monkeypatch.setenv("VITRUVIO_REGISTRY_TIMEOUT", value)
+    with pytest.raises(ConfigError, match="positive number of seconds"):
+        read_timeout()

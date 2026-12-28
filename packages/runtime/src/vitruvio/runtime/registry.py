@@ -31,6 +31,7 @@ from __future__ import annotations
 
 import base64
 import json
+import math
 import os
 import subprocess
 from collections.abc import Callable
@@ -40,7 +41,15 @@ from importlib import import_module
 from pathlib import Path
 from typing import Any
 
-from vitruvio.kernel import TOKEN_URL, CredentialError, Secret, credentials_file, registry_credentials, state_home
+from vitruvio.kernel import (
+    TOKEN_URL,
+    ConfigError,
+    CredentialError,
+    Secret,
+    credentials_file,
+    registry_credentials,
+    state_home,
+)
 
 HUB_INDEX_HOSTS = frozenset({"docker.io", "index.docker.io"})
 """How people write Docker Hub, and what the registry API is not."""
@@ -54,6 +63,24 @@ HELPER_TIMEOUT = 5.0
 The number that matters. ORAS runs the same helper with no timeout at all, which is how a push comes to hang with no
 output; when vitruvio invokes it, it invokes it bounded.
 """
+
+CONNECT_TIMEOUT = 10.0
+"""Seconds to open a connection to a registry."""
+
+READ_TIMEOUT = 30.0
+"""Seconds a registry may stay silent while answering a read.
+
+Between bytes, not in total: a large blob takes as long as it takes, provided it keeps arriving.
+"""
+
+WRITE_TIMEOUT = 300.0
+"""The same bound for an upload. Longer because a registry may commit a whole blob before it answers the final PUT."""
+
+ENV_REGISTRY_TIMEOUT = "VITRUVIO_REGISTRY_TIMEOUT"
+"""Overrides :data:`READ_TIMEOUT`, in seconds. An upload gets the larger of this and :data:`WRITE_TIMEOUT`."""
+
+REQUEST_ATTEMPTS = 3
+"""Tries per request, the first included."""
 
 PREFLIGHT_TAG = "vitruvio-preflight"
 """Tag used by ``registry check``. Named so an operator seeing it in a repository knows what left it there."""
@@ -73,6 +100,7 @@ def bearer_client(reference: str, *, insecure: bool) -> Any:
         raise CredentialError("registry credential is scoped to a different repository")
     registry = oras.provider.Registry(hostname=host_of(reference), insecure=insecure, auth_backend="token")
     client = OrasRegistryClient(insecure=insecure, registry=registry)
+    _bound_requests(registry)
     quiet_oras()
     isolate_docker_config(client)
     registry.auth.set_token_auth(delegated[1].reveal())
@@ -515,6 +543,82 @@ def isolate_docker_config(client: Any) -> str | None:
     return None
 
 
+def read_timeout() -> float:
+    """
+    How long a registry may stay silent on a read, from :data:`ENV_REGISTRY_TIMEOUT` or the default.
+
+    Returns:
+        float: Seconds.
+
+    Raises:
+        ConfigError: If the variable is not a positive, finite number. Requests reads some of those as "forever",
+            which is what the bound exists to prevent.
+    """
+    raw = os.environ.get(ENV_REGISTRY_TIMEOUT, "").strip()
+    if not raw:
+        return READ_TIMEOUT
+    try:
+        value = float(raw)
+    except ValueError:
+        value = 0.0
+    if not (math.isfinite(value) and value > 0):
+        raise ConfigError(f"{ENV_REGISTRY_TIMEOUT} must be a positive number of seconds, not {raw!r}")
+    return value
+
+
+def _bound_requests(registry: Any) -> None:
+    """
+    Give every request a timeout, and replace ORAS's retry policy with a bounded one.
+
+    ORAS sends no timeout, so a registry that accepts a connection and then says nothing holds the calling thread
+    forever. It also retries any failure five times, sleeping 131 seconds in total, so a timeout alone would only
+    turn "forever" into minutes. A retry is worth making for a failure that came quickly; once a request has used up
+    the silence it was allowed, asking again mostly doubles the wait.
+
+    Args:
+        registry (Any): The ORAS registry, modified in place.
+    """
+    import time
+
+    from oras.auth import AuthenticationException
+    from requests.exceptions import RequestException, SSLError
+
+    read = read_timeout()
+    send = registry.session.request
+    # ORAS wraps `do_request` in its retry decorator with functools.wraps, which keeps the original reachable.
+    once = getattr(type(registry).do_request, "__wrapped__", None)
+
+    def request(method: str, url: str, **kwargs: Any) -> Any:
+        silence = read if method.upper() in {"GET", "HEAD"} else max(read, WRITE_TIMEOUT)
+        if kwargs.get("timeout") is None:
+            kwargs["timeout"] = (CONNECT_TIMEOUT, silence)
+        return send(method, url, **kwargs)
+
+    registry.session.request = request
+    if once is None:  # pragma: no cover - an ORAS that stopped decorating it has no retry to replace
+        return
+
+    def do_request(url: str, method: str = "GET", *args: Any, **kwargs: Any) -> Any:
+        started = time.monotonic()
+        for attempt in range(1, REQUEST_ATTEMPTS + 1):
+            last = attempt == REQUEST_ATTEMPTS
+            try:
+                response = once(registry, url, method, *args, **kwargs)
+            except (AuthenticationException, SSLError):
+                raise
+            except RequestException:
+                if last or time.monotonic() - started >= read:
+                    raise
+            else:
+                if response.status_code != 500 or last or time.monotonic() - started >= read:
+                    return response
+                response.close()
+            time.sleep(0.5 * 2 ** (attempt - 1))
+        raise AssertionError("unreachable")  # pragma: no cover
+
+    registry.do_request = do_request
+
+
 class _TokenTransport:
     """Retry only the token exchange, never the challenged upload."""
 
@@ -639,6 +743,7 @@ def build_client(reference: str, credential: Credential, *, insecure: bool = Fal
 
     quiet_oras()
     client = OrasRegistryClient(insecure=insecure)
+    _bound_requests(client.registry)
     _configure_transfers(client)
     if report := transfer_reporter.get():
         _observe_upload(client, report)

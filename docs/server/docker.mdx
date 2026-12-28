@@ -177,6 +177,7 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_S3_ENDPOINT` | AWS | an S3-compatible endpoint for `s3://` documents |
 | `VITRUVIO_SERVER_LOCAL_REGISTRY` | unset | a filesystem registry of OCI layouts, for development and tests; exempt from the allowlist |
 | `VITRUVIO_SERVER_INSECURE` | false | `true` allows a plain-HTTP registry |
+| `VITRUVIO_REGISTRY_TIMEOUT` | `30` | seconds a registry may stay silent on a read before the request fails with a retryable `REGISTRY_FAILED`; the CLI reads it too. Uploads get the larger of this and 300. It bounds silence, not the length of a transfer |
 
 Do not set the CLI's selection variables — `VITRUVIO_ACTOR_ID`, `VITRUVIO_BRAIN`, `VITRUVIO_CONFIG`,
 `VITRUVIO_PROJECT` — in the server's environment. The request supplies the brain and the actor; an override is

@@ -16,6 +16,7 @@ from typing import Any, TypeVar
 from vitruvio.kernel import ResolvedConfig, VitruvioError
 from vitruvio.runtime.mapping import translated
 from vitruvio.runtime.session import BrainSession
+from vitruvio.runtime.wire import manifest as manifest_wire
 
 ResultT = TypeVar("ResultT")
 
@@ -39,6 +40,105 @@ def require_vector_index_ignore(method: Any) -> None:
         "the installed pyboltzmann does not support ignoring vector indices during a pull",
         hint="upgrade pyboltzmann to a release whose Brain.pull exposes `ignore_vector_indices`, then retry",
     )
+
+
+def run_request(operation: Coroutine[Any, Any, ResultT]) -> ResultT:
+    """Drive one registry coroutine from synchronous code, whether or not the caller already owns an event loop."""
+    import asyncio
+
+    try:
+        asyncio.get_running_loop()
+    except RuntimeError:
+        return asyncio.run(operation)
+
+    with ThreadPoolExecutor(max_workers=1, thread_name_prefix="vitruvio-registry") as executor:
+        return executor.submit(lambda: asyncio.run(operation)).result()
+
+
+async def _translated(operation: Awaitable[ResultT]) -> ResultT:
+    with translated():
+        return await operation
+
+
+def open_client(
+    reference: str,
+    *,
+    username: str | None = None,
+    token: str | None = None,
+    anonymous: bool = False,
+    allow_docker: bool = False,
+    insecure: bool = False,
+    local: Path | None = None,
+) -> tuple[Any, str, list[str]]:
+    """A registry client, the effective reference, and warnings. Needs no brain; see :meth:`RemoteOps._client`."""
+    from vitruvio.runtime.registry import (
+        bearer_client,
+        build_client,
+        credential_for,
+        delegated_bearer,
+        normalize_reference,
+    )
+
+    if local is not None:
+        from vitruvio.runtime.distribution import local_registry
+
+        # A local layout has no host, so the reference is used verbatim as a repository name under `local`.
+        return local_registry(local), reference, []
+
+    _, effective = normalize_reference(reference)
+    if delegated_bearer.get() is not None:
+        return bearer_client(reference, insecure=insecure), effective, []
+    credential = credential_for(
+        reference, username=username, token=token, anonymous=anonymous, allow_docker=allow_docker
+    )
+    client, warnings = build_client(reference, credential, insecure=insecure)
+    return client, effective, warnings
+
+
+@dataclass(frozen=True, slots=True)
+class RemoteArtifact:
+    """
+    One resolution of a tag, and the client that made it.
+
+    It holds an authenticated client, so it belongs to the request that created it and must not be cached: a later
+    caller would be answered under somebody else's authorization.
+
+    Attributes:
+        digest (str): The manifest the tag named when it was resolved.
+    """
+
+    digest: str
+    _client: Any
+    _reference: str
+    _manifest_digest: Any
+
+    def signatures(self) -> list[str]:
+        """
+        The referrers attached to this manifest right now, by digest, sorted.
+
+        Signatures are published as OCI referrers, so they can arrive after the manifest without changing its digest.
+        Blocking.
+        """
+        found = run_request(_translated(self._client.referrers(self._reference, self._manifest_digest)))
+        return sorted(str(item.digest) for item in found)
+
+
+def resolve_artifact(reference: str, tag: str, *, insecure: bool = False, local: Path | None = None) -> RemoteArtifact:
+    """
+    Resolve a tag without opening, or even naming, a local brain. Blocking.
+
+    Args:
+        reference (str): The repository, without a tag.
+        tag (str): The tag to resolve.
+        insecure (bool): Allow plain HTTP.
+        local (Path | None): A filesystem registry of OCI layouts to use instead of the network.
+
+    Returns:
+        RemoteArtifact: What the tag names now.
+    """
+    client, effective, _ = open_client(reference, insecure=insecure, local=local)
+    resolved = run_request(_translated(client.resolve(effective, tag)))
+    return RemoteArtifact(str(manifest_wire(resolved)["digest"]), client, effective, resolved.digest)
 
 
 class RemoteOps:
@@ -149,15 +249,7 @@ class RemoteOps:
         is invoked while its caller already owns a loop, the coroutine runs in an isolated worker thread instead of
         attempting a nested loop. Async protocol adapters should call the public ``*_async`` methods directly.
         """
-        import asyncio
-
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return asyncio.run(operation)
-
-        with ThreadPoolExecutor(max_workers=1, thread_name_prefix="vitruvio-registry") as executor:
-            return executor.submit(lambda: asyncio.run(operation)).result()
+        return run_request(operation)
 
     def _client(
         self,
@@ -178,30 +270,12 @@ class RemoteOps:
         end to end with no network, no credentials and no rate limits -- which is the right thing to prove before
         pointing anything at Docker Hub.
         """
-        from vitruvio.runtime.registry import (
-            bearer_client,
-            build_client,
-            credential_for,
-            delegated_bearer,
-            normalize_reference,
-        )
-
-        if local is not None:
-            from vitruvio.runtime.distribution import local_registry
-
-            # A local layout has no host, so the reference is used verbatim as a repository name under `local`.
-            return local_registry(local), reference, []
-
-        _, effective = normalize_reference(reference)
-        if delegated_bearer.get() is not None:
-            use_http = self.config.project.registry.insecure if insecure is None else insecure
-            return bearer_client(reference, insecure=use_http), effective, []
-        credential = credential_for(
-            reference, username=username, token=token, anonymous=anonymous, allow_docker=allow_docker
-        )
-        client, warnings = build_client(
+        return open_client(
             reference,
-            credential,
+            username=username,
+            token=token,
+            anonymous=anonymous,
+            allow_docker=allow_docker,
             insecure=self.config.project.registry.insecure if insecure is None else insecure,
+            local=local,
         )
-        return client, effective, warnings

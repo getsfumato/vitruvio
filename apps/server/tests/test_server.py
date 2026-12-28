@@ -20,6 +20,7 @@ import pytest
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.kernel import ConfigError, SourceError, UsageError, VitruvioError, resolve
 from vitruvio.runtime import BrainService
+from vitruvio.runtime.ops.remote import RemoteArtifact
 from vitruvio.server import brain, ingest, processing, query, worker
 from vitruvio.server.models import BrainConfig, BrainRef, IngestionRequest, SearchRequest
 
@@ -273,7 +274,7 @@ def test_install_refuses_an_artifact_other_than_the_resolved_manifest(
     registry, reference, source = published
     ref = BrainRef(repository=reference, tag="v1")
     config = BrainConfig()
-    resolved = brain.resolve_remote(brain.make_service(tmp_path / "probe", ref, config), ref)
+    resolved = brain.resolve_remote(ref)
 
     updater = BrainService(resolve(brain=tmp_path / "updater", actor_id="updater@example.org", require_layout=False))
     updater.init(write_config=False)
@@ -926,7 +927,7 @@ async def test_manifest_precondition_at_job_start(
 ) -> None:
     registry, reference, source = published
     request = _document_request(reference)
-    digest = brain.resolve_remote(source, request.brain).digest
+    digest = brain.resolve_remote(request.brain).digest
     request.brain.expected_manifest_digest = digest
     server = fakeredis.FakeServer()
     queue = fakeredis.FakeRedis(server=server, decode_responses=True)
@@ -941,8 +942,7 @@ async def test_manifest_precondition_at_job_start(
         source.register(Evidence.from_bytes(b"Moved", origin="test:moved", media_type="text/plain"))
         await source.push_async(reference, tag="v1", local=registry)
         assert (
-            brain.resolve_remote(source, request.brain.model_copy(update={"expected_manifest_digest": None})).digest
-            != digest
+            brain.resolve_remote(request.brain.model_copy(update={"expected_manifest_digest": None})).digest != digest
         )
         consumer = worker.Worker(queue)
         batches: Any = queue.xreadgroup(worker.GROUP, consumer.name, {ingest.STREAM: ">"})
@@ -991,7 +991,7 @@ async def test_cache_reauthorizes_before_reusing_install(
     monkeypatch.setattr(query, "bind_repository", lambda *_: None)
     observed = []
 
-    def authorize(request: SearchRequest) -> brain.RemoteManifest:
+    def authorize(request: SearchRequest) -> RemoteArtifact:
         token = credential.get()
         assert token is not None
         observed.append(token.reveal())
@@ -1102,13 +1102,13 @@ async def test_governed_revalidation_releases_entry(
     started = threading.Event()
     finish = threading.Event()
 
-    def interrupted(_remote: brain.RemoteManifest) -> list[str]:
+    def interrupted(_remote: RemoteArtifact) -> list[str]:
         started.set()
         if cancel:
             assert finish.wait(10)
         raise TimeoutError
 
-    monkeypatch.setattr(brain.RemoteManifest, "signatures", interrupted)
+    monkeypatch.setattr(RemoteArtifact, "signatures", interrupted)
     task = asyncio.create_task(cache.acquire(request))
     try:
         assert await asyncio.to_thread(started.wait, 10)
@@ -1323,3 +1323,23 @@ def test_worker_terminal_guards(bearer: str, attempts: str, code: str) -> None:
     assert "registry_bearer" not in values
     assert "request" not in values
     assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 0
+
+
+@pytest.mark.asyncio
+async def test_a_silent_registry_does_not_starve_later_requests(monkeypatch: pytest.MonkeyPatch) -> None:
+    """More stalled resolutions than registry threads: each must give its thread back, so the next caller is heard."""
+    import socket
+
+    monkeypatch.setenv("VITRUVIO_REGISTRY_TIMEOUT", "0.3")
+    monkeypatch.setenv("VITRUVIO_SERVER_INSECURE", "1")
+    with socket.create_server(("127.0.0.1", 0), backlog=64) as listener:
+        host = f"127.0.0.1:{listener.getsockname()[1]}"
+        monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", host)
+        payload = {"brain": {"repository": f"{host}/team/brain", "tag": "v1"}, "text": "x"}
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=query.app), base_url="http://test") as client:
+            responses = await asyncio.wait_for(
+                asyncio.gather(*[client.post("/v1/search", json=payload) for _ in range(20)]), timeout=15
+            )
+    assert {response.status_code for response in responses} == {502}
+    assert all(response.json()["error"]["retryable"] for response in responses)
+    assert await asyncio.wait_for(query._registry_call(lambda: "free"), timeout=1) == "free"

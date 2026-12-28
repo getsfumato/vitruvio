@@ -191,7 +191,7 @@ class Worker:
         with tempfile.TemporaryDirectory(prefix="vitruvio-recover-") as work:
             probe = make_service(Path(work), target, request.config, assisted_by=request.assisted_by)
             try:
-                remote = await asyncio.to_thread(resolve_remote, probe, target)
+                remote = await asyncio.to_thread(resolve_remote, target)
             except VitruvioError as error:
                 if error.code == "REFERENCE_NOT_FOUND":
                     return None

@@ -18,10 +18,10 @@ from anyio import CancelScope
 from fastapi import FastAPI
 
 from vitruvio.kernel import ExitCode, VitruvioError
+from vitruvio.runtime.ops.remote import RemoteArtifact
 from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential, validate_auth
 from vitruvio.server.brain import (
     InstalledBrain,
-    RemoteManifest,
     install,
     make_service,
     portable_config,
@@ -115,11 +115,8 @@ class QueryCache:
         self._lock = asyncio.Lock()
 
     @staticmethod
-    def _resolve(request: BrainRequest) -> RemoteManifest:
-        # Resolving the manifest on every call detects a moved tag without treating the tag as immutable.
-        with tempfile.TemporaryDirectory(prefix="vitruvio-resolve-") as work:
-            probe = make_service(Path(work), request.brain, request.config)
-            return resolve_remote(probe, request.brain)
+    def _resolve(request: BrainRequest) -> RemoteArtifact:
+        return resolve_remote(request.brain)
 
     @staticmethod
     def _key(request: BrainRequest, digest: str) -> str:
@@ -135,6 +132,7 @@ class QueryCache:
 
     async def acquire(self, request: BrainRequest) -> CacheEntry:
         bind_repository(request.brain.repository, credential.get())
+        # On every call: it detects a moved tag, and it is what authorizes this caller to read cached bytes.
         remote = await _registry_call(lambda: self._resolve(request))
         key = self._key(request, remote.digest)
         retry_shared_failure = credential.get() is not None
@@ -183,7 +181,7 @@ class QueryCache:
                 raise
             await self.release(entry)
 
-    async def _install(self, entry: CacheEntry, request: BrainRequest, remote: RemoteManifest) -> None:
+    async def _install(self, entry: CacheEntry, request: BrainRequest, remote: RemoteArtifact) -> None:
         def populate() -> tuple[list[str], InstalledBrain]:
             # List before pull so a new signature always forces a subsequent refresh.
             signatures = remote.signatures()
