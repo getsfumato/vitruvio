@@ -1830,20 +1830,109 @@ async def test_a_retried_submission_returns_the_job_it_already_created(
     await client.aclose()
 
 
+EXPIRED_TOKEN = "a.eyJleHAiOjB9.b"
+
+
+async def _submit_again(client: Any, request: IngestionRequest, token: str) -> tuple[str, str]:
+    job_id, status = await ingest._enqueue(client, request, request.model_dump_json(), Secret(token, "test"), "key")
+    return f"{ingest.JOB_PREFIX}{job_id}", status
+
+
 @pytest.mark.asyncio
-async def test_a_retry_renews_the_delegation_only_while_the_job_waits() -> None:
+async def test_a_retry_renews_the_delegation_until_the_job_finishes() -> None:
     client = fakeredis.aioredis.FakeRedis(decode_responses=True)
     request = _document_request("example/brain")
 
-    async def submit(token: str) -> str:
-        job_id, _ = await ingest._enqueue(client, request, request.model_dump_json(), Secret(token, "test"), "key")
-        return f"{ingest.JOB_PREFIX}{job_id}"
-
-    key = await submit("first")
-    assert await submit("second") == key
+    key, _ = await _submit_again(client, request, "first")
+    assert await _submit_again(client, request, "second") == (key, "queued")
     assert await client.hget(key, "registry_bearer") == "second"
-    await client.hset(key, "status", "completed")
-    await client.hdel(key, "registry_bearer")
-    await submit("third")
-    assert await client.hget(key, "registry_bearer") is None, "a finished job holds no secret"
+    await client.hset(key, "status", "running")
+    assert await _submit_again(client, request, "third") == (key, "running")
+    assert await client.hget(key, "registry_bearer") == "third"
+    for error in ("{}", json.dumps({"code": "INTERNAL"})):
+        await client.hset(key, mapping={"status": "failed", "error": error})
+        await client.hdel(key, "registry_bearer")
+        assert await _submit_again(client, request, "fourth") == (key, "failed")
+        assert await client.hget(key, "registry_bearer") is None, "a finished job holds no secret"
+    assert await client.xlen(ingest.STREAM) == 1
     await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_finishes_during_a_retry_is_not_given_a_token(monkeypatch: pytest.MonkeyPatch) -> None:
+    from fakeredis.aioredis import FakeRedis
+
+    client = FakeRedis(decode_responses=True)
+    request = _document_request("example/brain")
+    key, _ = await _submit_again(client, request, "first")
+    pipeline = client.pipeline
+
+    def finishing(**options: Any) -> Any:
+        pipe = pipeline(**options)
+        read = pipe.hmget
+
+        async def finish_after_reading(*args: Any) -> Any:
+            values = await read(*args)
+            if await client.hget(key, "status") == "queued":
+                await client.hset(key, "status", "completed")
+                await client.hdel(key, "registry_bearer")
+            return values
+
+        monkeypatch.setattr(pipe, "hmget", finish_after_reading)
+        return pipe
+
+    monkeypatch.setattr(client, "pipeline", finishing)
+
+    assert await _submit_again(client, request, "second") == (key, "completed")
+    assert await client.hget(key, "registry_bearer") is None
+    await client.aclose()
+
+
+def test_a_job_whose_delegation_expired_runs_again_once_resubmitted(monkeypatch: pytest.MonkeyPatch) -> None:
+    server = fakeredis.FakeServer()
+    client = fakeredis.FakeRedis(server=server, decode_responses=True)
+    request = _document_request("example.org/team/brain")
+
+    def submit(token: str) -> tuple[str, str]:
+        async def once() -> tuple[str, str]:
+            async with fakeredis.aioredis.FakeRedis(server=server, decode_responses=True) as connection:
+                return await _submit_again(connection, request, token)
+
+        return asyncio.run(once())
+
+    async def process(*_: Any) -> dict[str, Any]:
+        return {"status": "completed"}
+
+    monkeypatch.setattr(worker, "process_job", process)
+    monkeypatch.setattr("vitruvio.server.auth.bind_repository", lambda *_: None)
+    key, _ = submit(EXPIRED_TOKEN)
+    consumer = worker.Worker(client)
+    assert consumer.run_once() == 0
+    assert json.loads(client.hget(key, "error") or "")["code"] == "CREDENTIAL_EXPIRED"
+    client.hset(key, "attempts", consumer.max_attempts)
+
+    assert submit("fresh") == (key, "queued")
+    assert client.hget(key, "error") is None
+    assert consumer.run_once() == 0
+    assert client.hget(key, "status") == "completed"
+    assert client.xlen(ingest.STREAM) == 0
+
+
+def test_an_attempt_whose_token_ran_out_leaves_the_job_to_the_renewed_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    key, message, fields = _queue(client, _document_request("example.org/team/brain"), "renewed")
+    client.hset(key, "registry_bearer", "short")
+    # The token is good when the attempt starts and spent when the registry refuses it.
+    spent: list[str] = []
+    monkeypatch.setattr("vitruvio.server.worker._expired", lambda raw: raw in spent)
+
+    async def refused(*_: Any) -> dict[str, Any]:
+        spent.append("short")
+        client.hset(key, "registry_bearer", "fresh")
+        raise VitruvioError("the registry refused the token")
+
+    monkeypatch.setattr(worker, "process_job", refused)
+    monkeypatch.setattr("vitruvio.server.auth.bind_repository", lambda *_: None)
+
+    assert worker.Worker(client)._deliver(message, fields) is False
+    assert client.hget(key, "status") == "running"

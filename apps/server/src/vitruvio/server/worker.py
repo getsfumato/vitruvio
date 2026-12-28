@@ -252,7 +252,7 @@ class Worker:
 
         scope = delegated_bearer.set(None)
         try:
-            raw = values.pop("registry_bearer", None)
+            raw = values.get("registry_bearer")
             if raw and _expired(raw):
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
             if attempts >= self.max_attempts:
@@ -287,14 +287,17 @@ class Worker:
             )
             return False
         except Exception as error:
-            return self._fail(key, lease, request, error)
+            return self._fail(key, lease, request, error, values.get("registry_bearer"))
 
-    def _fail(self, key: str, lease: Lease, request: IngestionRequest, error: Exception) -> bool:  # noqa: PLR0911
+    def _fail(  # noqa: PLR0911
+        self, key: str, lease: Lease, request: IngestionRequest, error: Exception, used: str | None
+    ) -> bool:
         """
         Finalize a failed attempt -- unless its push may have landed, in which case the registry decides.
 
         Returns False, leaving the job ``running`` with its request and prepared record intact, when the registry
-        cannot answer: the delivery stays pending and the check runs again on the next claim.
+        cannot answer: the delivery stays pending and the check runs again on the next claim. The same happens when the
+        token this attempt ``used`` ran out and a repeated submission has left a fresh one.
         """
         latest = cast(dict[str, str], self.client.hgetall(key))
 
@@ -305,8 +308,8 @@ class Worker:
                 return self._stop(key, lease, "RETRIES_EXHAUSTED")
             return False
 
-        if _expired(latest.get("registry_bearer", "")):
-            return self._stop(key, lease, "CREDENTIAL_EXPIRED")
+        if _expired(latest.get("registry_bearer", "")) or _expired(used or ""):
+            return retry()
         if "prepared" in latest:
             try:
                 recovered = asyncio.run(self._recover(latest, request))

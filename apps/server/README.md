@@ -154,9 +154,10 @@ Both listening roles expose `/health/live` and `/health/ready`; ingest readiness
 after seven days.
 
 Send an `Idempotency-Key` header to make a submission safe to repeat after a timeout. The same key with the same body
-returns the job it already created, with its current status, and renews the delegated registry token while the job
-is still queued. The same key with a different body is refused with `409 IDEMPOTENCY_KEY_REUSED`. Keys are 1 to 255
-printable characters, last seven days, and are shared by every caller of the service, so use a UUID.
+returns the job it already created, with its current status, and renews the delegated registry token of a job that has
+not finished. A job that failed with `CREDENTIAL_EXPIRED` is queued again under its own id. To repeat a job that failed
+for another reason, use a new key. The same key with a different body is refused with `409 IDEMPOTENCY_KEY_REUSED`.
+Keys are 1 to 255 printable characters, last seven days, and are shared by every caller of the service, so use a UUID.
 
 ### How a job survives its worker
 

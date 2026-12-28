@@ -28,6 +28,8 @@ STREAM = "vitruvio:ingest:jobs"
 JOB_PREFIX = "vitruvio:ingest:job:"
 IDEMPOTENCY_PREFIX = "vitruvio:ingest:idem:"
 RESULT_TTL = 7 * 24 * 60 * 60
+EXPIRED = "CREDENTIAL_EXPIRED"
+"""The failure of a job whose delegated token ran out, which a repeated submission with a fresh one undoes."""
 
 
 class IdempotencyKeyReusedError(VitruvioError):
@@ -127,12 +129,24 @@ async def _enqueue(
                             raise IdempotencyKeyReusedError("this Idempotency-Key was used for a different request")
                         key = f"{JOB_PREFIX}{job_id}"
                         await pipe.watch(key)
-                        status = await pipe.hget(key, "status")
-                        if status == "queued" and bearer:
-                            # The first token is short-lived and may expire before a worker gets here.
+                        status, error = await pipe.hmget(key, "status", "error")
+                        if status in {"queued", "running"} and bearer:
+                            # The first token is short-lived and may expire before a worker, or its next attempt, needs it.
                             pipe.multi()
                             pipe.hset(key, mapping=bearer)
                             await pipe.execute()
+                        elif status == "failed" and bearer and json.loads(error or "{}").get("code") == EXPIRED:
+                            # Nothing was wrong with the job, and a new one would repeat what this one may have published.
+                            now = datetime.now(UTC).isoformat()
+                            fresh = {"status": "queued", "updated_at": now, "request": payload, **bearer}
+                            pipe.multi()
+                            pipe.hdel(key, "error", "attempts")
+                            pipe.hset(key, mapping=fresh)
+                            pipe.expire(key, RESULT_TTL)
+                            pipe.expire(claim, RESULT_TTL)
+                            pipe.xadd(STREAM, {"job_id": job_id})
+                            await pipe.execute()
+                            status = "queued"
                         if status is not None:
                             return job_id, status
                 job_id = uuid.uuid4().hex
