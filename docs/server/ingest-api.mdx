@@ -5,8 +5,8 @@ description: "Submit a job naming a brain and up to 100 items, poll it, and pull
 
 Ingestion is a job. `POST /v1/ingestions` validates it and queues it in Redis. A worker claims it, pulls the brain
 into scratch space, runs every item through the same propose → validate → commit loop the CLI runs, and — when the
-brain changed — publishes the result as a new tag, `ingest-<job_id>`, on the same repository. The input tag is never
-moved. `GET /v1/ingestions/{job_id}` says where the job is.
+brain changed — publishes the result as a new tag, `ingest-<job_id>`, on the same repository or on the one named in
+[`output`](#where-a-delegated-job-publishes). The input tag is never moved. `GET /v1/ingestions/{job_id}` says where the job is.
 
 ```bash
 curl -s localhost:8081/v1/ingestions -H 'content-type: application/json' -d '{
@@ -50,6 +50,7 @@ Keys are 1 to 255 printable characters, last seven days, and are shared by every
 | field | is |
 |---|---|
 | `brain` | repository and tag, as on every request |
+| `output` | `{"repository": …}`, where to publish. Defaults to the source repository; required for a [delegated job](#where-a-delegated-job-publishes) |
 | `config` | the portable configuration. **`config.actor` is required**: every write names an actor |
 | `assisted_by` | required, possibly empty: which of the collaborators declared in `config.assisted_by` helped with this job, by id |
 | `sign_with` | fingerprints the worker signs the result with. Required for a governed brain, refused for an ungoverned one |
@@ -130,6 +131,26 @@ container:
 | `0` | a job reached a terminal state; read its result from the ingest API |
 | `3` | there was nothing to claim. A job that another worker holds, or left less than two minutes ago, does not count |
 | `4` | the job is unfinished, for example because the registry is unreachable. It stays queued, and a later worker claims it once it has been idle for two minutes |
+
+## Where a delegated job publishes
+
+A delegated job never writes to its source. It names a second repository and brings a second token for it:
+
+```http
+X-Registry-Authorization: Bearer <pull on the source>
+X-Registry-Output-Authorization: Bearer <pull and push on output.repository>
+```
+
+```json
+{"brain": {"repository": "registry.example/alice/book", "tag": "v1"}, "output": {"repository": "registry.example/drafts/alice"}}
+```
+
+The worker reads the source with the first token, and publishes `ingest-<job_id>` to `output.repository` with the
+second. A delegated submission that names no output, sends no output token, or names its own source is refused with
+`403 DESTINATION_REFUSED` before anything is queued. Both tokens leave Redis when the job ends. The output token has to
+outlast the job, waiting time included: a job whose token expired ends as `CREDENTIAL_EXPIRED`.
+
+Upgrade every worker before sending `output`: an older one rejects the job.
 
 ## Documents from S3
 

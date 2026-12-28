@@ -26,6 +26,7 @@ from vitruvio.kernel import ConfigError, Secret, SourceError, UsageError, Vitruv
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.ops.remote import RemoteArtifact
 from vitruvio.server import brain, ingest, processing, query, worker
+from vitruvio.server.auth import credential, output_credential
 from vitruvio.server.models import BrainConfig, BrainRef, BrainRequest, IngestionRequest, SearchRequest
 
 ed25519 = pytest.importorskip("cryptography.hazmat.primitives.asymmetric.ed25519")
@@ -1834,7 +1835,9 @@ EXPIRED_TOKEN = "a.eyJleHAiOjB9.b"
 
 
 async def _submit_again(client: Any, request: IngestionRequest, token: str) -> tuple[str, str]:
-    job_id, status = await ingest._enqueue(client, request, request.model_dump_json(), Secret(token, "test"), "key")
+    credential.set(Secret(token, "test"))
+    output_credential.set(Secret(f"{token}-output", "test"))
+    job_id, status = await ingest._enqueue(client, request, request.model_dump_json(), "key")
     return f"{ingest.JOB_PREFIX}{job_id}", status
 
 
@@ -1848,7 +1851,7 @@ async def test_a_retry_renews_the_delegation_until_the_job_finishes() -> None:
     assert await client.hget(key, "registry_bearer") == "second"
     await client.hset(key, "status", "running")
     assert await _submit_again(client, request, "third") == (key, "running")
-    assert await client.hget(key, "registry_bearer") == "third"
+    assert await client.hmget(key, "registry_bearer", "output_bearer") == ["third", "third-output"]
     for error in ("{}", json.dumps({"code": "INTERNAL"})):
         await client.hset(key, mapping={"status": "failed", "error": error})
         await client.hdel(key, "registry_bearer")

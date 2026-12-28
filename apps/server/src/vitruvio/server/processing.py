@@ -11,7 +11,8 @@ from typing import Any
 
 from vitruvio.kernel import ConfigError, VitruvioError
 from vitruvio.runtime import BrainService, evidence_from_bytes
-from vitruvio.server.brain import install, local_registry, make_service, resolve_remote
+from vitruvio.server.auth import publishing
+from vitruvio.server.brain import install, local_registry, make_service, require_approved_registry, resolve_remote
 from vitruvio.server.documents import max_document_bytes, read_document
 from vitruvio.server.models import CandidateItem, DocumentItem, IngestionRequest
 
@@ -78,6 +79,8 @@ async def process_job(
 ) -> dict[str, Any]:
     if request.config.actor is None:
         raise ConfigError("ingestion requires a declared actor in config.actor")
+    if request.output:
+        require_approved_registry(request.output_repository, field="output.repository")
 
     with tempfile.TemporaryDirectory(prefix="vitruvio-ingest-") as work:
         service = make_service(Path(work), request.brain, request.config, assisted_by=request.assisted_by)
@@ -129,16 +132,13 @@ async def process_job(
         # Persist this exact artifact identity before pushing. A reclaimed job can recognize a push that
         # succeeded immediately before its worker died, without proposing a second time. The callback is also the
         # gate: it is refused when this attempt no longer owns the job, and then nothing is published.
-        result["output"] = {"repository": request.brain.repository, "tag": output_tag, "digest": packed["digest"]}
+        repository = request.output_repository
+        result["output"] = {"repository": repository, "tag": output_tag, "digest": packed["digest"]}
         prepared(result, packed["digest"])
-        published = await asyncio.to_thread(
-            service.push,
-            request.brain.repository,
-            tag=output_tag,
-            local=local_registry(),
-        )
+        with publishing(repository):
+            published = await asyncio.to_thread(service.push, repository, tag=output_tag, local=local_registry())
         result["output"] = {
-            "repository": request.brain.repository,
+            "repository": repository,
             "tag": output_tag,
             "digest": published["digest"],
             "publish": published,
