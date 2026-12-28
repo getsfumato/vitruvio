@@ -21,7 +21,7 @@ wherever their scores agree.
 
 from __future__ import annotations
 
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass, field
 from decimal import ROUND_HALF_EVEN, Decimal
 
@@ -35,6 +35,11 @@ together, small enough that rank 100 contributes almost nothing."""
 
 EXACT_FLOOR = 1.0
 """What an exact hit is offset by, so it outranks every fused candidate regardless of their scores."""
+
+
+TIE_BREAK = 1e-4
+"""The weight of a match that should not vote. Too small to move what another generator found, whatever the ranks, and
+enough to keep the order of what nothing else found."""
 
 
 @dataclass
@@ -53,6 +58,7 @@ class Candidate:
         origins (tuple[str, ...]): Which operators contributed. Used to decide whether an unresolvable block may be
             returned -- reached by identity or association, yes; by a content generator, no, because that can only
             mean a stale index.
+        ties (set[str]): Those of its generators whose match only breaks ties.
     """
 
     block_id: str
@@ -61,6 +67,7 @@ class Candidate:
     depth: int = 0
     exact: bool = False
     origins: tuple[str, ...] = ()
+    ties: set[str] = field(default_factory=set)
 
     def contribute(self, generator: str, rank: int, score: float, *, depth: int = 0) -> None:
         """
@@ -108,7 +115,7 @@ def fuse(
     for candidate in candidates.values():
         total = 0.0
         for generator, rank in candidate.ranks.items():
-            weight = weights.get(generator, 0.5)
+            weight = TIE_BREAK if generator in candidate.ties else weights.get(generator, 0.5)
             total += weight / (k + rank)
         if candidate.depth:
             total *= decay**candidate.depth
@@ -172,6 +179,7 @@ def accumulate(
     *,
     depth: int = 0,
     exact: bool = False,
+    named: Collection[str] | None = None,
 ) -> None:
     """
     Fold one generator's output into the accumulator.
@@ -182,11 +190,15 @@ def accumulate(
         hits (Iterable[tuple[str, float]]): Block identity and score, best first.
         depth (int): Graph hops, for an expansion.
         exact (bool): Whether these are identity matches.
+        named (Collection[str] | None): The blocks whose match votes; the others only break ties. ``None`` when all
+            of them vote.
     """
     for rank, (block_id, score) in enumerate(hits, start=1):
         # Depth is passed to `contribute`, not to the constructor: the constructor value would be overwritten by the
         # first contribution anyway, and having two places to set it is a trap.
         candidate = candidates.setdefault(block_id, Candidate(block_id=block_id))
         candidate.contribute(generator, rank, score, depth=depth)
+        if named is not None and block_id not in named:
+            candidate.ties.add(generator)
         if exact:
             candidate.exact = True

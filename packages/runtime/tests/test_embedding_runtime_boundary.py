@@ -409,12 +409,15 @@ FRENCH = "Le phare fut allumé en 1850 par un vieux marin"
         ("when was the lighthouse of the harbour lit", "the query is in 'en' and the brain in 'es'"),
         ("what is the repair for the broken pump", "the query is in 'en' and the brain in 'es'"),
         (FRENCH, None),
+        ("Qui est le client de la facture", None),
+        ("Quais foram as causas do incêndio", None),
+        ("quante persone vivono in Italia", None),
         ("cuando se encendió el faro del puerto", None),
         ("cómo se arregla el ascensor averiado del ayuntamiento", None),
         ("Faro Querandí", None),
         ("The Beatles", None),
         ("The Old Man and the Sea", None),
-        ("what is the repair for the broken pump E4032", None),
+        ("quién escribió The Old Man and the Sea", None),
         ("warum gibt es keinen Strom", None),
     ],
 )
@@ -436,15 +439,9 @@ def test_words_are_ignored_only_where_the_brain_does_not_use_them(
 
     explanation = service.explain(text)
     reasons = [item["detail"] for item in explanation["degradations"] if item["kind"] == "words_ignored"]
-    weights = explanation["intent"]["weights"]
 
-    if ignored is None:
-        assert reasons == []
-        assert weights["TermScan"] > 0.1
-    else:
-        assert len(reasons) == 1
-        assert ignored in reasons[0]
-        assert 0 < weights["TermScan"] < 0.001
+    assert len(reasons) == (ignored is not None)
+    assert not ignored or ignored in reasons[0]
     # What the caller of a search sees.
     found = service.search(text)
     assert [item["detail"] for item in found["plan"]["degradations"] if item["kind"] == "words_ignored"] == reasons
@@ -515,10 +512,56 @@ def test_relations_are_not_followed_from_a_word_match_that_does_not_vote() -> No
     from vitruvio.planner.execute import seeds_for
 
     candidates: dict[str, fusion.Candidate] = {}
-    fusion.accumulate(candidates, "TermScan", [("word", 1.0), ("both", 0.5)])
-    muted = frozenset({"TermScan"})
-    assert seeds_for(candidates.values(), muted) == ("word", "both"), "nothing else was found"
+    fusion.accumulate(candidates, "TermScan", [("word", 1.0), ("both", 0.5)], named=())
+    assert seeds_for(candidates.values()) == ("word", "both"), "nothing else was found"
 
     fusion.accumulate(candidates, "BruteVector", [("both", 0.9), ("meaning", 0.8)])
-    assert seeds_for(candidates.values(), muted) == ("both", "meaning")
-    assert seeds_for(candidates.values(), frozenset()) == ("word", "both", "meaning")
+    assert seeds_for(candidates.values()) == ("both", "meaning")
+
+    fusion.accumulate(candidates, "TermScan", [("named", 1.0)], named={"named"})
+    assert seeds_for(candidates.values()) == ("both", "meaning", "named")
+
+
+SPANISH_BRAIN = [f"El barco número {n} de la flota se hundió en el puerto con su carga." for n in range(40)]
+ENGLISH_BRAIN = [f"The ship with number {n} sank in the harbour and was lost with its cargo." for n in range(40)]
+PORTUGUESE_BRAIN = [f"O navio número {n} da frota afundou no porto com a sua carga e as velas." for n in range(40)]
+
+
+@pytest.mark.parametrize(
+    ("brain", "answer", "question"),
+    [
+        (SPANISH_BRAIN, "Para BK-27 hay que pedir la pieza al taller.", "what is the replacement for BK-27"),
+        (SPANISH_BRAIN, "El 4012 indica que falta agua en la caldera.", "what is the meaning of 4012 on the display"),
+        (SPANISH_BRAIN, "El E4032 indica que falta agua en la caldera.", "what is the repair for the broken E4032"),
+        (SPANISH_BRAIN, "La novela The Old Man and the Sea es de 1952.", "quién escribió The Old Man and the Sea"),
+        (SPANISH_BRAIN, "El faro Querandí se encendió con su lente.", "when was the Querandí lighthouse lit"),
+        (ENGLISH_BRAIN, "Francisco de la Vega can be reached at the desk.", "cuál es el teléfono de Francisco Vega"),
+        (ENGLISH_BRAIN, "Francisco de la Vega can be reached at the desk.", "Francisco de la Vega phone"),
+        (PORTUGUESE_BRAIN, "As causas do incêndio foram elétricas.", "Quais foram as causas do incêndio"),
+    ],
+)
+def test_a_code_a_title_or_a_name_is_found_from_any_language(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch, brain: list[str], answer: str, question: str
+) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    service = BrainService(_configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32)))
+    service.init()
+    source = _register(service, "Uno")
+    task = service.define_task(source, allowed=["semantic"])
+    service.commit_candidates(
+        {
+            "candidates": [
+                {
+                    "memory_type": "semantic",
+                    "payload": {"kind": "fact", "label": f"{number}", "statement": text},
+                    "evidence": [source],
+                    "locator": "lines:1-1",
+                }
+                for number, text in enumerate([*brain, answer])
+            ]
+        },
+        task,
+    )
+    # This embedder orders blocks at random. Every block has to be ranked for the word match to decide.
+    found = service.search(question, memory_types=["semantic"], limit=len(brain) + 1)["matches"]
+    assert answer in str(found[0]["content"])

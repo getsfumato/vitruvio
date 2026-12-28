@@ -59,13 +59,19 @@ Fusion ranks a passage higher when two indices agree on it. That fails for a que
 words it shares with the brain are names and accidents, and one of those is enough to outrank the passage the vectors
 found. Half the weight does not help, because fusion rewards any second opinion.
 
-Word matches then only break ties. That happens when all of these hold:
+Word matches then only break ties. That happens when both of these hold:
 
-- The function words of the question belong to one language and the brain's to another. English and Spanish are told
-  apart, and two such words are needed. Any other language counts as unknown, and nothing changes for it.
-- More than 30% of the other words occur in no block. A title quoted from the brain, or a question in the second
-  language of a mixed brain, usually stays under that.
-- The question holds no code that the brain has, such as `E4032`.
+- The question is in English and the brain in Spanish, or the other way round. Each is told by its function words, and
+  a text in a third language, a title or a name has too few of them to be told.
+- More than 30% of the other words of the question occur in no block. A question in the second language of a mixed brain
+  usually stays under that.
+
+A word match still counts when it names a block instead of sharing a word with it, because names and codes are the same
+in every language, and only words find them. These name a block:
+
+- a code, such as `E4032` or `KX-20`;
+- a word that no other block has;
+- two words in a row that at most three blocks have, such as a full name or part of a title.
 
 It also needs a semantic embedder, and a vector index in every module being searched. `plan.degradations` carries
 `words_ignored` with the reason. If the vectors cannot answer, for example because the model is offline, the order the

@@ -41,10 +41,10 @@ from vitruvio.planner.ir import Metrics, Op, Plan
 from vitruvio.planner.planner import Capabilities, CostBasedPlanner
 
 
-def seeds_for(candidates: Collection[fusion.Candidate], muted: Collection[str]) -> tuple[str, ...]:
+def seeds_for(candidates: Collection[fusion.Candidate]) -> tuple[str, ...]:
     """The direct hits to follow relations from. One that only breaks ties is left out, unless there is nothing else."""
     direct = [candidate for candidate in candidates if candidate.depth == 0]
-    voting = [candidate for candidate in direct if not set(candidate.origins) <= set(muted)]
+    voting = [candidate for candidate in direct if not candidate.ties.issuperset(candidate.origins)]
     return tuple(candidate.block_id for candidate in voting or direct)
 
 
@@ -143,6 +143,7 @@ class Executor:
                     hits,
                     depth=1 if node.op is Op.GRAPH_EXPAND else 0,
                     exact=node.op is Op.EXACT_LOOKUP,
+                    named=self._named(module) if node.op in {Op.TERM_SCAN, Op.SEQ_SCAN} else None,
                 )
             exhausted = exhausted and node_exhausted
             if self.analyze:
@@ -376,6 +377,15 @@ class Executor:
         hits.sort(key=lambda pair: (-pair[1], pair[0]))
         return hits
 
+    def _named(self, module: Module) -> set[str] | None:
+        """The blocks whose word match still votes when shared words say little, or ``None`` when they all do."""
+        from vitruvio.indices import InvertedIndex
+
+        index = self._index(module, IndexKind.INVERTED)
+        if self.intent.muted_because is None or not isinstance(index, InvertedIndex):
+            return None
+        return index.identified(self.query.text)
+
     def _lexical(self, module: Module, limit: int) -> tuple[list[tuple[str, float]], bool]:
         """BM25 over the inverted index, with the bitmap mask applied before scoring."""
         from vitruvio.indices import InvertedIndex, TermQuery, query_groups, query_terms
@@ -469,7 +479,7 @@ class Executor:
 
         # Seeded from the *fused* hits rather than from one index's, so expansion follows consensus rather than whichever
         # generator happened to run first. That is the no-single-authority invariant expressed structurally.
-        seeds = seeds_for(candidates.values(), self.intent.muted)
+        seeds = seeds_for(candidates.values())
         if not seeds:
             return [], True
 

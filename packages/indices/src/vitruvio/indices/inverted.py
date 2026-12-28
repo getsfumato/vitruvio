@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Iterable
+from itertools import pairwise
 from typing import Any, ClassVar
 
 from boltzmann.indices.base import IndexKind
@@ -33,13 +34,19 @@ from vitruvio.indices.base import VitruvioIndex
 from vitruvio.indices.projection import Projection
 from vitruvio.indices.queries import Combine, Results, TermQuery
 from vitruvio.indices.text import (
+    ENGLISH_STOPWORDS,
+    OWN_WORDS,
     RAW_PREFIX,
+    SPANISH_STOPWORDS,
     TELLING_WORDS,
     analyze,
     analyzer_id,
+    is_identifier,
     is_stem,
     phrase_terms,
+    query_groups,
     query_terms,
+    tokenize,
 )
 from vitruvio.stats import TermStats
 
@@ -48,6 +55,10 @@ K1 = 1.2
 
 B = 0.75
 """BM25 length normalisation. The standard value."""
+
+FEW_BLOCKS = 3
+"""Two words in a row in no more blocks than this name them. A single word has to be in only one: measured at two,
+accidents take back most of what ignoring them gains."""
 
 WEIGHT_SCALE = 1000
 """Field weights are folded into an integer term frequency at this scale.
@@ -371,12 +382,44 @@ class InvertedIndex(VitruvioIndex):
         """Whether any of these analysed terms occurs in the module."""
         return any(term in self._postings for term in terms)
 
-    def telling_words(self) -> dict[str, int]:
-        """How many blocks use each function word that tells one language from another, added up by language."""
-        return {
-            language: sum(len(self._postings.get(f"{RAW_PREFIX}{word}", ())) for word in words)
-            for language, words in TELLING_WORDS.items()
-        }
+    def language_evidence(self) -> dict[str, tuple[int, int]]:
+        """The same evidence as :func:`~vitruvio.indices.text.language_evidence`, counted in blocks that use a word."""
+
+        def used(words: Iterable[str]) -> int:
+            return sum(self.document_frequency(f"{RAW_PREFIX}{word}") for word in words)
+
+        return {language: (used(words), used(OWN_WORDS[language])) for language, words in TELLING_WORDS.items()}
+
+    def identified(self, text: str) -> set[str]:
+        """
+        The blocks that a query names rather than merely shares a word with.
+
+        A name, a title or a code is the same in every language, and only words find it. A code counts wherever it is.
+        A name shows in how few blocks hold it: one for a single word, :data:`FEW_BLOCKS` for two in a row.
+
+        Args:
+            text (str): The query.
+
+        Returns:
+            set[str]: Block identities.
+        """
+        named: set[int] = set()
+        for group in query_groups(text):
+            holders = set().union(*(self._postings.get(term, ()) for term in group))
+            if len(holders) <= 1 or is_identifier(group[-1].removeprefix(RAW_PREFIX)):
+                named |= holders
+        tokens = tokenize(text)
+        common = ENGLISH_STOPWORDS | SPANISH_STOPWORDS
+        for pair in pairwise(tokens):
+            if common.intersection(pair):
+                continue
+            first, second = (f"{RAW_PREFIX}{token}" for token in pair)
+            both = self._postings.get(first, {}).keys() & self._postings.get(second, {}).keys()
+            holders = {ordinal for ordinal in both if self._phrase_matches(ordinal, (first, second))}
+            # ``KX-20`` is two tokens, and neither looks like a code.
+            if len(holders) <= FEW_BLOCKS or (is_identifier("".join(pair)) and not all(map(str.isdigit, pair))):
+                named |= holders
+        return {identity for ordinal in named if (identity := self._table.identity(ordinal)) is not None}
 
     def vocabulary(self) -> tuple[str, ...]:
         """Every stemmed term held, for the planner's out-of-vocabulary check."""

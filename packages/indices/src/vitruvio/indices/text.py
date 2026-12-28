@@ -212,6 +212,58 @@ STOPWORDS_BY_LANGUAGE = {"en": ENGLISH_STOPWORDS, "es": SPANISH_STOPWORDS}
 TELLING_WORDS = {"en": ENGLISH_STOPWORDS - SPANISH_STOPWORDS, "es": SPANISH_STOPWORDS - ENGLISH_STOPWORDS}
 """The function words that tell one language from the other. ``a``, ``me`` and ``no`` belong to both."""
 
+OWN_WORDS = {
+    "en": TELLING_WORDS["en"]
+    - {"am", "an", "as", "at", "do", "for", "her", "i", "in", "on", "or", "so", "us", "was", "will"},
+    "es": TELLING_WORDS["es"]
+    - {
+        "al",
+        "como",
+        "con",
+        "de",
+        "del",
+        "desde",
+        "durante",
+        "e",
+        "ella",
+        "en",
+        "entre",
+        "era",
+        "es",
+        "esta",
+        "estar",
+        "estas",
+        "este",
+        "ha",
+        "la",
+        "le",
+        "les",
+        "lo",
+        "mi",
+        "mis",
+        "ni",
+        "nos",
+        "o",
+        "para",
+        "por",
+        "porque",
+        "que",
+        "se",
+        "ser",
+        "sera",
+        "si",
+        "sobre",
+        "son",
+        "su",
+        "te",
+        "tu",
+        "u",
+        "un",
+        "una",
+    },
+}
+"""Those that German, French, Italian and Portuguese do not have. Without one of these, the language is not told."""
+
 
 @lru_cache(maxsize=1)
 def _snowball_version() -> str:
@@ -292,22 +344,44 @@ def guess_language(tokens: Sequence[str]) -> str:
     return LANGUAGES[0]
 
 
-def told_language(counts: Mapping[str, int]) -> str | None:
+def language_evidence(tokens: Iterable[str]) -> dict[str, tuple[int, int]]:
     """
-    The language that function-word counts point to, or ``None`` when they do not.
+    How many function words of each language these tokens hold, and how many of those are its own.
+
+    Accents are left out, because the lists have none and a question is where most of them are: ``quién``, ``cuál``.
+    """
+    plain = [
+        "".join(c for c in unicodedata.normalize("NFD", token) if not unicodedata.combining(c)) for token in tokens
+    ]
+    return {
+        language: (sum(token in words for token in plain), sum(token in OWN_WORDS[language] for token in plain))
+        for language, words in TELLING_WORDS.items()
+    }
+
+
+def told_language(evidence: Mapping[str, tuple[int, int]]) -> str | None:
+    """
+    The language that function words point to, or ``None`` when they do not.
 
     Unlike :func:`guess_language`, which always answers because a stemmer has to be chosen, this one may decline. A
-    label, a name or a formula has no function words, and neither language should be assumed for it. One alone says
-    little: ``in`` is also Italian, and ``es`` is also German.
+    label, a name or a formula has no function words, and neither language should be assumed for it. Nor for a text in
+    a third language: ``de``, ``que`` and ``para`` are as Portuguese as they are Spanish.
 
     Args:
-        counts (Mapping[str, int]): Occurrences of :data:`TELLING_WORDS`, by language.
+        evidence (Mapping[str, tuple[int, int]]): What :func:`language_evidence` returns.
 
     Returns:
-        str | None: The language with at least two of them, and four fifths of the total.
+        str | None: The language with at least two of them, four fifths of the total, and a tenth that is its own.
     """
-    total = sum(counts.values())
-    return next((language for language, count in counts.items() if count >= max(2, 0.8 * total)), None)
+    total = sum(count for count, _ in evidence.values())
+    return next(
+        (
+            language
+            for language, (count, own) in evidence.items()
+            if count >= max(2, 0.8 * total) and own >= max(1, 0.1 * count)
+        ),
+        None,
+    )
 
 
 def is_identifier(token: str) -> bool:

@@ -18,7 +18,7 @@ from __future__ import annotations
 
 import re
 from collections.abc import Mapping
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, field
 from enum import StrEnum
 
 from boltzmann.query.request import Query, RetrievalMode
@@ -56,10 +56,6 @@ UNSEEN_THRESHOLD = 0.3
 Measured over three public sets of questions. A lower one also silences titles and terms that the brain does hold, and a
 higher one leaves accidents in: at 0.6 half of the gain is lost.
 """
-
-TIE_BREAK = 1e-4
-"""The weight of a word match that should not vote. Too small to move anything the vectors found, whatever the ranks,
-and enough to keep the order of what only words found."""
 
 
 class IntentKind(StrEnum):
@@ -126,8 +122,8 @@ class Intent:
         recall_floor (float): The minimum expected recall an admissible plan must reach.
         features (tuple[str, ...]): Which rules fired, so a classification can be explained rather than trusted.
         out_of_vocabulary (float): Fraction of query terms no index has seen.
-        muted (frozenset[str]): Generators that only break ties, because words cannot answer this query here.
-        muted_because (str | None): Why, for the caller.
+        muted_because (str | None): Why shared words say little about this query here, or ``None`` when they count as
+            usual. A match then only breaks ties, unless it names the block.
     """
 
     kind: IntentKind
@@ -136,24 +132,7 @@ class Intent:
     recall_floor: float = 0.9
     features: tuple[str, ...] = ()
     out_of_vocabulary: float = 0.0
-    muted: frozenset[str] = frozenset()
     muted_because: str | None = None
-
-    def without_words(self, reason: str) -> Intent:
-        """
-        This intent for a query whose words the brain does not use, such as one in another language.
-
-        The few words that do match are names and accidents. Fusing them with equal standing pushes the passages
-        found by meaning down, and half the weight does not help: rank fusion rewards any second opinion.
-        """
-        muted = frozenset({"TermScan", "SeqScan"})
-        return replace(
-            self,
-            weights={**self.weights, **dict.fromkeys(muted, TIE_BREAK)},
-            features=(*self.features, reason),
-            muted=muted,
-            muted_because=reason,
-        )
 
     @property
     def is_exact(self) -> bool:

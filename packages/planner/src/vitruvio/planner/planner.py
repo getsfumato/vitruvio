@@ -25,7 +25,7 @@ from __future__ import annotations
 import hashlib
 import threading
 import time
-from collections.abc import Iterable, Mapping, Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, replace
 from functools import partial
 from typing import Any
@@ -486,7 +486,7 @@ class CostBasedPlanner:
             scan = SCAN_AUTHORITY * intent.authority["TermScan"]
             intent = replace(intent, authority={**intent.authority, "SeqScan": scan})
             if meaning and (reason := self._words_cannot_answer(query, modules, scopes, capabilities)):
-                return intent.without_words(reason)
+                return replace(intent, muted_because=reason)
         return intent
 
     @staticmethod
@@ -525,7 +525,7 @@ class CostBasedPlanner:
     ) -> str | None:
         """Why word matches would only mislead here, or ``None`` when they should count as usual."""
         from vitruvio.indices import InvertedIndex, query_groups, tokenize
-        from vitruvio.indices.text import TELLING_WORDS, is_identifier, told_language
+        from vitruvio.indices.text import TELLING_WORDS, language_evidence, told_language
 
         indices: list[InvertedIndex] = []
         for memory_type, module in modules.items():
@@ -538,27 +538,25 @@ class CostBasedPlanner:
             index = module.indices.get(IndexKind.INVERTED.value)
             if isinstance(index, InvertedIndex):
                 indices.append(index)
-        tokens = tokenize(query.text)
-        asked = told_language({language: sum(t in words for t in tokens) for language, words in TELLING_WORDS.items()})
-        counts = [index.telling_words() for index in indices]
-        held = told_language({language: sum(count[language] for count in counts) for language in TELLING_WORDS})
+        asked = told_language(language_evidence(tokenize(query.text)))
+        evidence = [index.language_evidence() for index in indices]
+        held = told_language(
+            {
+                language: (sum(item[language][0] for item in evidence), sum(item[language][1] for item in evidence))
+                for language in TELLING_WORDS
+            }
+        )
         if asked is None or held is None or asked == held:
             return None
 
-        def seen(group: Iterable[str]) -> bool:
-            return any(index.holds(group) for index in indices)
-
-        if any(is_identifier(token) and any(map(seen, query_groups(token))) for token in tokens):
-            # A code is the same in every language, and only words find it.
-            return None
         groups = query_groups(query.text)
-        unseen = sum(not seen(group) for group in groups)
+        unseen = sum(not any(index.holds(group) for index in indices) for group in groups)
         if unseen <= UNSEEN_THRESHOLD * len(groups):
             # A title or a term quoted from the brain, or a brain that holds both languages.
             return None
         return (
             f"the query is in {asked!r} and the brain in {held!r}, and {unseen} of its {len(groups)} words are in no "
-            "block, so matching words only break ties"
+            "block, so matching words only break ties unless they name a block"
         )
 
     @staticmethod
