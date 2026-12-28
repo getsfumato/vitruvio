@@ -22,7 +22,7 @@ import httpx
 import pytest
 
 from vitruvio.ingest.evidence import Evidence
-from vitruvio.kernel import ConfigError, SourceError, UsageError, VitruvioError, resolve
+from vitruvio.kernel import ConfigError, Secret, SourceError, UsageError, VitruvioError, resolve
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.ops.remote import RemoteArtifact
 from vitruvio.server import brain, ingest, processing, query, worker
@@ -1789,3 +1789,61 @@ def test_once_runs_one_job_and_says_when_there_was_none(
     assert once() == worker.EXIT_PENDING
     assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1, "its delivery survives the process"
     assert len(client.xinfo_consumers(ingest.STREAM, worker.GROUP)) == 1, "finished one-shot workers leave no trace"
+
+
+def _submission(reference: str = "example/brain", **changes: Any) -> dict[str, Any]:
+    return {**_document_request(reference).model_dump(mode="json", exclude_defaults=True), **changes}
+
+
+@pytest.mark.asyncio
+async def test_a_retried_submission_returns_the_job_it_already_created(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(ingest.app.state, "redis", client, raising=False)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ingest.app), base_url="http://test") as api:
+
+        async def submit(key: str | None, **changes: Any) -> httpx.Response:
+            headers = {"Idempotency-Key": key} if key is not None else {}
+            return await api.post("/v1/ingestions", json=_submission(**changes), headers=headers)
+
+        together = await asyncio.gather(*[submit("one") for _ in range(8)])
+        assert {response.status_code for response in together} == {202}
+        (job_id,) = {response.json()["data"]["job_id"] for response in together}
+        assert await client.xlen(ingest.STREAM) == 1
+        assert 0 < await client.ttl((await client.keys(f"{ingest.IDEMPOTENCY_PREFIX}*"))[0]) <= ingest.RESULT_TTL
+
+        await client.hset(f"{ingest.JOB_PREFIX}{job_id}", "status", "completed")
+        assert (await submit("one")).json()["data"] == {
+            "job_id": job_id,
+            "status": "completed",
+            "status_url": f"/v1/ingestions/{job_id}",
+        }
+        reused = await submit("one", items=_submission()["items"] * 2)
+        assert reused.status_code == 409
+        assert reused.json()["error"]["code"] == "IDEMPOTENCY_KEY_REUSED"
+
+        others = [await submit("two"), await submit(None), await submit(None)]
+        assert len({job_id, *[response.json()["data"]["job_id"] for response in others]}) == 4
+        assert (await submit("")).status_code == 400
+        assert (await submit("x" * 256)).status_code == 400
+    await client.aclose()
+
+
+@pytest.mark.asyncio
+async def test_a_retry_renews_the_delegation_only_while_the_job_waits() -> None:
+    client = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    request = _document_request("example/brain")
+
+    async def submit(token: str) -> str:
+        job_id, _ = await ingest._enqueue(client, request, request.model_dump_json(), Secret(token, "test"), "key")
+        return f"{ingest.JOB_PREFIX}{job_id}"
+
+    key = await submit("first")
+    assert await submit("second") == key
+    assert await client.hget(key, "registry_bearer") == "second"
+    await client.hset(key, "status", "completed")
+    await client.hdel(key, "registry_bearer")
+    await submit("third")
+    assert await client.hget(key, "registry_bearer") is None, "a finished job holds no secret"
+    await client.aclose()
