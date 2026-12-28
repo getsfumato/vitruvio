@@ -256,6 +256,7 @@ async def test_a_push_that_never_landed_needs_the_source_token_again(
     attempts.append(2)
     if expires.startswith("before"):
         spent.append("reader")
+        monkeypatch.setattr(worker, "process_job", lambda *_: pytest.fail("the source cannot be read"))
     state = _work(client)
     assert (state["status"], json.loads(state["error"])["code"]) == ("failed", "CREDENTIAL_EXPIRED")
 
