@@ -293,3 +293,31 @@ def test_another_text_model_keeps_the_pictures_where_theirs_cannot_run(config: R
             other.index_build(force=True)
         assert "|seeing/pictures" in _model_tag(other.config)
     assert eggs in _found(other, "a box of eggs")
+
+
+def test_a_model_that_keeps_failing_is_not_tried_for_every_picture(monkeypatch: pytest.MonkeyPatch) -> None:
+    from types import SimpleNamespace
+
+    from boltzmann.blocks.canonical import CanonicalBlock
+
+    data = {f"sha256:{n}": b"\x89PNG %d" % n for n in range(40)}
+    blocks = [CanonicalBlock.model_construct(blob=blob, media_type="image/png", origin=blob) for blob in data]
+    content = SimpleNamespace(get_bytes=lambda blob: data[str(blob)])
+    space = ImageSpace(SeeingEmbedder(SEEING), dtype="f16")
+    space.update(blocks, content)
+    assert len(space.rows) == 40
+
+    real = SeeingEmbedder.embed_images
+
+    def after_the_first_batch(self: SeeingEmbedder, images: Sequence[ImageInput]) -> list[Vector]:
+        if SeeingEmbedder.calls:
+            SeeingEmbedder.calls += 1
+            raise RuntimeError("out of memory")
+        return real(self, images)
+
+    monkeypatch.setattr(SeeingEmbedder, "embed_images", after_the_first_batch)
+    SeeingEmbedder.calls = 0
+    space.update([], content)
+    space.update(blocks, content)
+    assert SeeingEmbedder.calls < 8
+    assert len(space.rows) == 40, "a rebuild that stops halfway keeps the rest"

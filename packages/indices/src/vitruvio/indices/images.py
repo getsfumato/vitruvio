@@ -34,6 +34,9 @@ MEDIA_TYPES = frozenset({"image/png", "image/jpeg", "image/webp", "image/gif", "
 
 BATCH = 16
 
+GIVE_UP_AFTER = 3
+"""Failures in a row, not the fault of a picture, that end a build. Each may have loaded the model again."""
+
 
 class ImageSpace:
     """
@@ -56,6 +59,7 @@ class ImageSpace:
         self.dtype = dtype
         self.unreadable: frozenset[str] = frozenset()
         self._before: dict[str, Any] | None = None
+        self._failures = 0
         self._discard()
 
     def _discard(self) -> None:
@@ -107,7 +111,11 @@ class ImageSpace:
         missing = [name for name, digest in pictures.items() if name not in kept and digest not in self.unreadable]
         if missing and self.embedder is not None and self.available:
             wanted = {str(block.block_id): block for block in blocks if isinstance(block, CanonicalBlock)}
+            self._failures = 0
             for start in range(0, len(missing), BATCH):
+                if self._failures >= GIVE_UP_AFTER:
+                    logger.warning("%d pictures were left for a later build", len(missing) - start)
+                    break
                 window = missing[start : start + BATCH]
                 images = {name: self._read(wanted[name], content) for name in window}
                 for identity, vector in self._embed({k: v for k, v in images.items() if v is not None}).items():
@@ -123,6 +131,11 @@ class ImageSpace:
                     self.rows = {}
         if not self.rows and before is not None:
             self._restore(before, pictures)
+        elif before is not None and before["tag"] == self.tag:
+            # The same space, so what a rebuild could not make again is still good.
+            for name, row in before["rows"].items():
+                if pictures.get(name) == row[0] and row[0] not in self.unreadable:
+                    self.rows.setdefault(name, row)
         self._before = None if self.rows else before
         self._matrix = None
         return (self.rows, self.tag) != (rows_before, tag_before) or bool(
@@ -161,12 +174,13 @@ class ImageSpace:
     def _embed(self, images: dict[str, ImageInput]) -> dict[str, Vector]:
         """Embed a batch, and one at a time when it fails, so that a damaged picture costs only its own vector."""
         assert self.embedder is not None
-        if not images:
+        if not images or self._failures >= GIVE_UP_AFTER:
             return {}
         try:
-            return dict(zip(images, self.embedder.embed_images(list(images.values())), strict=True))
+            vectors = dict(zip(images, self.embedder.embed_images(list(images.values())), strict=True))
         except EmbedderUnavailableError as error:
             logger.warning("pictures were not embedded: %s", error)
+            self._failures = GIVE_UP_AFTER
             return {}
         except Exception as error:
             if len(images) == 1:
@@ -175,7 +189,12 @@ class ImageSpace:
                 if isinstance(error, ValueError):
                     # The picture is at fault. Anything else may pass, such as a device without free memory.
                     self.unreadable |= {str(image.digest)}
+                else:
+                    self._failures += 1
                 return {}
+        else:
+            self._failures = 0
+            return vectors
         return {name: vector for one in images for name, vector in self._embed({one: images[one]}).items()}
 
     # --- Query ----------------------------------------------------------------
