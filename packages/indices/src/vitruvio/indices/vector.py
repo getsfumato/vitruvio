@@ -154,13 +154,16 @@ def _rows_and_vectors(body: dict[str, Any], tag: ModelTag) -> tuple[Rows, dict[i
         DistributionError: If the vectors do not have the size the tag promises.
     """
     rows: Rows = {}
+    size = width(tag.dimensions, tag.dtype)
     if isinstance(body.get("rows"), dict):
         for key, (block_id, space, position, span, key_hex) in body["rows"].items():
             rows[int(key)] = (block_id, space, int(position), tuple(span) if span else None, bytes.fromhex(key_hex))
-        return rows, {int(key): bytes.fromhex(packed) for key, packed in body.get("vectors", {}).items()}
+        vectors = {int(key): bytes.fromhex(packed) for key, packed in body.get("vectors", {}).items()}
+        if any(len(vectors.get(key, b"")) != size for key in rows):
+            raise DistributionError("the vector index does not hold one vector of the declared width for each row")
+        return rows, vectors
 
     keys, blocks, packed = body.get("keys", []), body.get("blocks", []), body.get("vectors", b"")
-    size = width(tag.dimensions, tag.dtype)
     if len(packed) != size * len(keys) or len(body.get("rows", [])) != len(keys):
         raise DistributionError("the vector index does not hold one vector of the declared width for each row")
     for key, (block, space, position, span) in zip(keys, body["rows"], strict=True):

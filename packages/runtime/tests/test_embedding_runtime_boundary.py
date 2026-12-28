@@ -262,6 +262,8 @@ def test_modules_in_two_precisions_are_one_model(config: ResolvedConfig) -> None
 def test_reading_the_history_opens_no_module(config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch) -> None:
     from boltzmann.brain import Brain
 
+    from vitruvio.runtime.indexset import adopt_published_precision
+
     service = BrainService(_in_precision(config, "f16"))
     service.init()
     _register(service, "Fourier")
@@ -272,9 +274,11 @@ def test_reading_the_history_opens_no_module(config: ResolvedConfig, monkeypatch
         opened.append(kind)
         return module(self, kind)
 
+    # The SDK itself reads every module of a brain opened for writing, so only this step is counted there.
+    writable = BrainService(service.config).brain(Capability.WRITE)
     monkeypatch.setattr(Brain, "module", counted)
     BrainService(service.config).brain(Capability.INSPECT)
-    BrainService(service.config).brain(Capability.WRITE)
+    adopt_published_precision(writable)
     assert opened == [], "a whole composition is read only to replace vectors in another precision"
 
 
@@ -292,7 +296,9 @@ def test_vectors_that_cannot_be_read_leave_the_rest_searchable(
         if header.kind != "vector":
             return header, body
         if damage == "short":
-            return header, body | {"vectors": body["vectors"][:-1]}
+            vectors = body["vectors"]
+            # Full precision keeps the first format, one entry per vector. The others are one run of bytes.
+            return header, body | {"vectors": {} if isinstance(vectors, dict) else vectors[:-1]}
         return header.model_copy(update={"body_version": 3}), body
 
     monkeypatch.setattr(envelope, "decode", damaged)
