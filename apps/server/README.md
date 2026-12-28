@@ -208,6 +208,26 @@ Redis is a secret-bearing service. Restrict access, protect transport and
 disable command logging. A queued job retains its token until terminal state
 or expiry. Never issue a real-repository write token to a draft worker.
 
+### Where a delegated job publishes
+
+A delegated job never writes to its source. It names a second repository and brings a second token for it:
+
+```http
+X-Registry-Authorization: Bearer <pull on the source>
+X-Registry-Output-Authorization: Bearer <pull and push on output.repository>
+```
+
+```json
+{"brain": {"repository": "registry.example/alice/book", "tag": "v1"}, "output": {"repository": "registry.example/drafts/alice"}}
+```
+
+The worker reads the source with the first token, and publishes `ingest-<job_id>` to `output.repository` with the
+second. A delegated submission that names no output, sends no output token, or names its own source is refused with
+`403 DESTINATION_REFUSED` before anything is queued. Both tokens leave Redis when the job ends. The output token has to
+outlast the job, waiting time included: a job whose token expired ends as `CREDENTIAL_EXPIRED`.
+
+Upgrade every worker before sending `output`: an older one rejects the job.
+
 ### Query model selection
 
 Set `VITRUVIO_SERVER_EMBEDDING_PROFILES` to a JSON object mapping exact model

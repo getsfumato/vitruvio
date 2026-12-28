@@ -203,6 +203,7 @@ operator wrote rather than to the request:
 
 Hosted APIs require `VITRUVIO_SERVER_AUTH_TOKEN` and a matching `Authorization: Bearer ...` outside health probes.
 Supply `X-Registry-Authorization: Bearer ...` for each registry operation. Workers require this delegation on queued jobs too.
+A delegated ingestion also needs `output.repository` and `X-Registry-Output-Authorization: Bearer ...`, the token that publishes there.
 Drain legacy jobs before upgrading. Keep Redis and both APIs private. For isolated development only,
 set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on all roles to allow ambient credentials.
 The query and ingest APIs also accept `--insecure-local`. The worker requires the environment variable.

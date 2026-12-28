@@ -78,7 +78,19 @@ class CandidateItem(StrictModel):
     candidates: dict[str, Any]
 
 
+class OutputRef(StrictModel):
+    """Where a job publishes. The tag is the server's: ``ingest-<job_id>``, always a new one."""
+
+    repository: str = Field(min_length=1)
+
+
 class IngestionRequest(BrainRequest):
+    output: OutputRef | None = None
     assisted_by: list[str]
     sign_with: list[str] = Field(default_factory=list)
     items: list[DocumentItem | CandidateItem] = Field(min_length=1, max_length=100)
+
+    @property
+    def output_repository(self) -> str:
+        """Where the result is published: the source repository unless the request names another."""
+        return self.output.repository if self.output else self.brain.repository
