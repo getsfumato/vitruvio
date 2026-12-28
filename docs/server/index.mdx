@@ -32,8 +32,8 @@ Every request names a brain the way `dist pull` does — an OCI repository and a
 
 The query role keeps a small, disposable cache of installed layouts, keyed by the manifest digest the tag resolved
 to, so a moved tag is noticed and a stale entry is never served under the new name. The worker installs into
-scratch space, runs the job there, and publishes the result as `ingest-<job_id>` on the same repository. The input
-tag is never moved.
+scratch space, runs the job there, and publishes the result as `ingest-<job_id>`, on the same repository or on
+the one the job names in `output`. The input tag is never moved.
 
 That is what makes it stateless. There is nothing to back up except Redis, which holds the ingest queue and seven
 days of job results, and an instance that dies mid-job loses nothing another one cannot pick up.

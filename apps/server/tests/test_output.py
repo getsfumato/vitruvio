@@ -236,6 +236,56 @@ async def test_recovery_uses_the_output_token_even_after_the_source_one_expired(
     assert _work(client)["status"] == "completed"
 
 
+@pytest.mark.parametrize("expires", ["before the second attempt", "during the second attempt"])
+async def test_a_push_that_never_landed_needs_the_source_token_again(
+    expires: str, registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The output is prepared and not published, so the job has to read its source once more."""
+    _, client = await _submit(registry, monkeypatch, output="drafts/alice", token="drafter")
+    spent: list[str] = []
+    monkeypatch.setattr(worker, "_expired", lambda raw: raw in spent)
+
+    def refused(*_args: Any, **_options: Any) -> Any:
+        if len(attempts) == 2:
+            spent.append("reader")
+        raise SourceError("the registry is unreachable")
+
+    attempts = [1]
+    monkeypatch.setattr(BrainService, "push", refused)
+    assert _work(client)["status"] == "running"
+    attempts.append(2)
+    if expires.startswith("before"):
+        spent.append("reader")
+    state = _work(client)
+    assert (state["status"], json.loads(state["error"])["code"]) == ("failed", "CREDENTIAL_EXPIRED")
+
+
+async def test_a_worker_does_not_publish_to_a_registry_it_was_not_told_to_trust(
+    registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    other = f"localhost:{registry.server_address[1]}"
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", f"{registry.host},{other}")
+    body = _body(registry, "drafts/alice") | {"output": {"repository": f"{other}/drafts/alice"}}
+    monkeypatch.setitem(globals(), "_body", lambda *_: body)
+    response, client = await _submit(registry, monkeypatch, output="drafts/alice", token="drafter")
+    assert response.status_code == 202
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", registry.host)
+    assert json.loads(_work(client)["error"])["code"] == "DESTINATION_REFUSED"
+    assert registry.writes == []
+
+
+@pytest.mark.parametrize(
+    "output", ["alice/./book", "drafts/x/../../alice/book", "drafts/%2e%2e/alice/book", "drafts//alice", "drafts/a:v1"]
+)
+async def test_a_malformed_output_repository_is_refused_by_name(
+    output: str, registry: Registry, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    response, client = await _submit(registry, monkeypatch, output=output, token="drafter")
+    assert response.status_code == 400
+    assert response.json()["error"]["message"].startswith("output.repository: ")
+    assert client.keys("*") == []
+
+
 def test_an_expired_output_token_stops_the_job_before_its_work() -> None:
     expired = "a.eyJleHAiOjB9.b"
     assert worker._delegation_expired({"registry_bearer": "opaque", "output_bearer": expired})

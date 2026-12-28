@@ -12,7 +12,7 @@ from typing import Any
 from vitruvio.kernel import ConfigError, VitruvioError
 from vitruvio.runtime import BrainService, evidence_from_bytes
 from vitruvio.server.auth import publishing
-from vitruvio.server.brain import install, local_registry, make_service, resolve_remote
+from vitruvio.server.brain import install, local_registry, make_service, require_approved_registry, resolve_remote
 from vitruvio.server.documents import max_document_bytes, read_document
 from vitruvio.server.models import CandidateItem, DocumentItem, IngestionRequest
 
@@ -79,6 +79,8 @@ async def process_job(
 ) -> dict[str, Any]:
     if request.config.actor is None:
         raise ConfigError("ingestion requires a declared actor in config.actor")
+    if request.output:
+        require_approved_registry(request.output_repository, field="output.repository")
 
     with tempfile.TemporaryDirectory(prefix="vitruvio-ingest-") as work:
         service = make_service(Path(work), request.brain, request.config, assisted_by=request.assisted_by)

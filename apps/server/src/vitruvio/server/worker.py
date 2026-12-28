@@ -104,8 +104,8 @@ def _delegation_expired(values: dict[str, str]) -> bool:
     """
     Whether a token this attempt still needs has expired.
 
-    Once an artifact is prepared, only the destination decides what happens to the job, so an expired source token
-    must not fail a job whose output is already published.
+    Once an artifact is prepared, it may already be published, and only the destination can tell. So an expired source
+    token does not stop the job until the destination has answered that the output is not there.
     """
     source, output = values.get("registry_bearer", ""), values.get("output_bearer", "")
     if output and "prepared" in values:
@@ -301,6 +301,8 @@ class Worker:
         try:
             self._write(key, lease, status="running", attempt=lease.token, worker=self.name)
             recovered = self._recovered(values, request) if "prepared" in values else None
+            if recovered is None and _expired(values.get("registry_bearer", "")):
+                return self._stop(key, lease, "CREDENTIAL_EXPIRED")
             result = recovered or asyncio.run(process_job(request, job_id, prepared, progress))
             self._finish(key, lease, status=result["status"], result=json.dumps(result))
             return True
@@ -348,6 +350,8 @@ class Worker:
                 if recovered is not None:
                     self._finish(key, lease, status=recovered["status"], result=json.dumps(recovered))
                     return True
+                if _expired(latest.get("registry_bearer", "")):
+                    return self._stop(key, lease, "CREDENTIAL_EXPIRED")
         if isinstance(error, VitruvioError) and error.retryable:
             return retry()
         try:

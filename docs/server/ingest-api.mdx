@@ -5,8 +5,8 @@ description: "Submit a job naming a brain and up to 100 items, poll it, and pull
 
 Ingestion is a job. `POST /v1/ingestions` validates it and queues it in Redis. A worker claims it, pulls the brain
 into scratch space, runs every item through the same propose → validate → commit loop the CLI runs, and — when the
-brain changed — publishes the result as a new tag, `ingest-<job_id>`, on the same repository. The input tag is never
-moved. `GET /v1/ingestions/{job_id}` says where the job is.
+brain changed — publishes the result as a new tag, `ingest-<job_id>`, on the same repository or on the one named in
+[`output`](#where-a-delegated-job-publishes). The input tag is never moved. `GET /v1/ingestions/{job_id}` says where the job is.
 
 ```bash
 curl -s localhost:8081/v1/ingestions -H 'content-type: application/json' -d '{

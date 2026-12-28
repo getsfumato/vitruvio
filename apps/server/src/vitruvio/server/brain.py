@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -20,7 +21,7 @@ import tomli_w
 from vitruvio.kernel import ConfigError, ExitCode, ProjectConfig, UsageError, VitruvioError, load_project, resolve
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.ops.remote import RemoteArtifact, resolve_artifact
-from vitruvio.runtime.registry import host_of, signatures_required
+from vitruvio.runtime.registry import host_of, normalize_reference, signatures_required
 from vitruvio.server.models import BrainConfig, BrainRef
 
 ENV_ALLOWED_REGISTRIES = "VITRUVIO_SERVER_ALLOWED_REGISTRIES"
@@ -103,7 +104,13 @@ def _endpoint(url: str) -> str:
     return f"{parts.scheme.lower()}://{parts.netloc.lower()}{parts.path.rstrip('/')}"
 
 
-def require_approved_registry(repository: str) -> None:
+REPOSITORY_PATH = re.compile(
+    r"[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*(?:/[a-z0-9]+(?:(?:[._]|__|-+)[a-z0-9]+)*)*", re.I | re.A
+)
+"""A repository name by the OCI grammar, in any case. An HTTP client would resolve ``.`` and ``..`` to another one."""
+
+
+def require_approved_registry(repository: str, *, field: str = "brain.repository") -> None:
     """
     Refuse a repository whose host the deployment has not approved.
 
@@ -112,6 +119,7 @@ def require_approved_registry(repository: str) -> None:
 
     Args:
         repository (str): The requested repository.
+        field (str): Where the request named it, for the error.
 
     Raises:
         UsageError: If the repository is not a well-formed reference.
@@ -122,7 +130,9 @@ def require_approved_registry(repository: str) -> None:
     try:
         host = host_of(repository)
     except VitruvioError as error:
-        raise UsageError(f"brain.repository: {error.message}", hint=error.hint) from error
+        raise UsageError(f"{field}: {error.message}", hint=error.hint) from error
+    if not REPOSITORY_PATH.fullmatch(normalize_reference(repository)[1].partition("/")[2]):
+        raise UsageError(f"{field}: {repository!r} is not a valid repository name")
     # Each listed host goes through the same normalization as the request's, so `docker.io` in the list matches
     # the API host the client actually authenticates against.
     allowed = {host_of(f"{item.lower()}/probe/probe") for item in _listed(ENV_ALLOWED_REGISTRIES)}

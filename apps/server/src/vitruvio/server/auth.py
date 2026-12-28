@@ -112,7 +112,7 @@ def require_output(source: str, output: str | None) -> None:
     from vitruvio.server.brain import DestinationRefusedError, require_approved_registry
 
     if output is not None:
-        require_approved_registry(output)
+        require_approved_registry(output, field="output.repository")
     if credential.get() is None:
         if output_credential.get() is not None:
             raise UsageError(f"{OUTPUT_HEADER} needs {HEADER} as well")
