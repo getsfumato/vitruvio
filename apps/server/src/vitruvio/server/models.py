@@ -2,9 +2,9 @@
 
 from __future__ import annotations
 
-from typing import Any, Literal
+from typing import Any, Literal, Self
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 
 class StrictModel(BaseModel):
@@ -86,9 +86,17 @@ class OutputRef(StrictModel):
 
 class IngestionRequest(BrainRequest):
     output: OutputRef | None = None
+    publish: Literal["signed", "draft"] = "signed"
+    """``draft`` publishes a governed brain unsigned, for a person to review and sign on their own machine."""
     assisted_by: list[str]
     sign_with: list[str] = Field(default_factory=list)
     items: list[DocumentItem | CandidateItem] = Field(min_length=1, max_length=100)
+
+    @model_validator(mode="after")
+    def _a_draft_is_never_signed(self) -> Self:
+        if self.publish == "draft" and self.sign_with:
+            raise ValueError("a draft is never signed, so sign_with cannot be combined with publish='draft'")
+        return self
 
     @property
     def output_repository(self) -> str:
