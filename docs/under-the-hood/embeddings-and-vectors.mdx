@@ -102,6 +102,22 @@ which field differs, `index verify` reports the sidecar as `model_mismatch` rath
 reads the tag from the sidecar header — so it says so even on a machine that cannot construct the embedder the index
 was built with.
 
+### The same model on other hardware
+
+One model gives slightly different vectors in another precision or on another device. Vitruvio checks the runtime
+against reference vectors stored in the index. If they are not identical within rounding, it accepts the runtime when
+the reference vectors and a sample of stored passages point in nearly the same direction. A brain built on a GPU can
+then be queried on a CPU, and a different model behind the same name is still refused.
+
+To see how close this machine comes, embed stored passages again:
+
+```console
+vitruvio index verify --sample 50
+```
+
+It prints the lowest, 10th percentile, median and mean cosine for each vector index, and fails when the mean is under
+0.998.
+
 ### How vectors are stored
 
 Vectors are stored in half precision, `f16`. Measured on 4 000 vectors of 1024 dimensions:

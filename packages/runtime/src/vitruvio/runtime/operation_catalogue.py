@@ -282,7 +282,7 @@ OPERATION_CATALOGUE: tuple[OperationDomain, ...] = (
             Operation("index_list", capability=_INSPECT),
             Operation("index_build", capability=_WRITE, mutates=True, heavy=True),
             Operation("index_stats", capability=_INSPECT),
-            Operation("index_verify", capability=_INSPECT),
+            Operation("index_verify", capability=_RETRIEVE),
             Operation("index_gc", mutates=True),
         ),
     ),

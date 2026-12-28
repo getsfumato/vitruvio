@@ -12,10 +12,10 @@ from typing import Any
 
 from boltzmann.brain import Brain
 
-from vitruvio.kernel import ResolvedConfig
+from vitruvio.kernel import ResolvedConfig, UsageError, VitruvioError
 from vitruvio.runtime.assembly import Capability
 from vitruvio.runtime.coerce import memory_type as coerce_memory_type
-from vitruvio.runtime.indexset import indices_home
+from vitruvio.runtime.indexset import indices_home, readable
 from vitruvio.runtime.mapping import translated
 from vitruvio.runtime.session import BrainSession
 
@@ -189,13 +189,23 @@ class IndexOps:
             ]
         }
 
-    def index_verify(self) -> dict[str, Any]:
+    def index_verify(self, *, sample: int = 0) -> dict[str, Any]:
         """
         Check each index against the composition it claims to describe.
 
+        Args:
+            sample (int): Embed up to this many stored passages of each vector index again, with the runtime this
+                machine queries with, and report how far they land from the stored vectors.
+
         Returns:
-            dict[str, Any]: A capability per index, and how many are stale, empty, or built with another embedder.
+            dict[str, Any]: A capability per index, how many are stale, empty, or built with another embedder, and a
+            row per sampled index.
+
+        Raises:
+            UsageError: If the sample is negative.
         """
+        if sample < 0:
+            raise UsageError("the sample must not be negative")
         indices = self._index_set()
         brain = self.session.brain(Capability.INSPECT)
         with translated():
@@ -213,7 +223,44 @@ class IndexOps:
             "stale": sum(1 for row in rows if row["state"] == "stale"),
             "empty": sum(1 for row in rows if row["state"] == "empty"),
             "mismatched": sum(1 for row in rows if row["state"] == "model_mismatch"),
+            "samples": self._sampled(sample) if sample else [],
         }
+
+    def _sampled(self, limit: int) -> list[dict[str, Any]]:
+        """How far this machine's runtime lands from the vectors each index holds."""
+        from vitruvio.embeddings import EmbedderUnavailableError
+        from vitruvio.indices import VectorIndex
+        from vitruvio.indices.vector import ACROSS_PRECISIONS_MEAN
+
+        # The view a query uses, because the runtime chosen on this machine is the one whose vectors are in question.
+        brain = self.session.brain(Capability.RETRIEVE)
+        rows: list[dict[str, Any]] = []
+        for kind, registered in sorted(brain.indices.items(), key=lambda pair: pair[0].value):
+            for index in registered:
+                if not isinstance(index, VectorIndex) or not index.population:
+                    continue
+                try:
+                    scores = sorted(index.compare(*readable(brain.module(kind)), limit=limit))
+                except EmbedderUnavailableError as error:
+                    raise VitruvioError(f"the embedding runtime could not answer: {error}") from error
+                if not scores:
+                    continue
+                mean = sum(scores) / len(scores)
+                rows.append(
+                    {
+                        "memory_type": kind.value,
+                        "model_tag": index.model_tag,
+                        "built_in": index.producer_precision,
+                        "queried_in": index.runtime_precision,
+                        "passages": len(scores),
+                        "min": scores[0],
+                        "p10": scores[len(scores) // 10],
+                        "median": scores[len(scores) // 2],
+                        "mean": mean,
+                        "agrees": mean >= ACROSS_PRECISIONS_MEAN,
+                    }
+                )
+        return rows
 
     def index_gc(self, *, apply: bool = False) -> dict[str, Any]:
         """

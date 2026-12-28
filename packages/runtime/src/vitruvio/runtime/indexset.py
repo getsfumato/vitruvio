@@ -17,6 +17,7 @@ so neither is the right place to put it, and having one call the other would be 
 from __future__ import annotations
 
 import logging
+from functools import partial
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -27,7 +28,9 @@ from boltzmann.indices.base import Index
 from vitruvio.kernel import ResolvedConfig
 
 if TYPE_CHECKING:
+    from boltzmann.blocks.base import Block
     from boltzmann.brain import Brain
+    from boltzmann.indices.base import ContentReader
     from boltzmann.module.module import Module
 
     from vitruvio.indices import IndexSet
@@ -173,6 +176,7 @@ def prepare_query_indices(brain: Brain, config: ResolvedConfig) -> None:
         for vector in brain.indices.get(memory_type, ()):
             if not isinstance(vector, VectorIndex):
                 continue
+            vector.sample_from(partial(readable, module))
             # Stale as well as empty: the SDK restores the layer the snapshot pins on open, and a layer dumped on the
             # commit path before `build` learned to forget a superseded binding names the previous root. The planner
             # then excludes a current vector index as stale, on the consumer and on the brain that committed it alike.
@@ -192,8 +196,7 @@ def prepare_query_indices(brain: Brain, config: ResolvedConfig) -> None:
                 or (reference.embedding_model is not None and reference.embedding_model != vector.expected_model_tag)
             )
             if fallback and (not vector.population or vector.bound_root != str(module.root)):
-                blocks = [module.get(identity) for identity in module.block_ids if module.store.is_resolvable(identity)]
-                vector.build(blocks, module.store)
+                vector.build(*readable(module))
                 vector.bind(str(module.root))
 
 
@@ -230,6 +233,11 @@ def adopt_published_precision(brain: Brain) -> None:
                 vector.bind(root, persist=False)
                 if hasattr(brain, VOUCHED_ATTRIBUTE):
                     getattr(brain, VOUCHED_ATTRIBUTE).add(memory_type)
+
+
+def readable(module: Module) -> tuple[list[Block], ContentReader]:
+    """The blocks whose bytes are here, and where to read the text they refer to."""
+    return [module.get(identity) for identity in module.block_ids if module.store.is_resolvable(identity)], module.store
 
 
 def _bound_elsewhere(vector: VectorIndex, module: Module) -> bool:
@@ -272,8 +280,7 @@ def _restore_query_vectors(
         try:
             vector.load(data)
         except IndexModelMismatchError:
-            blocks = [module.get(identity) for identity in module.block_ids if module.store.is_resolvable(identity)]
-            vector.restore_legacy(data, blocks, module.store)
+            vector.restore_legacy(data, *readable(module))
         if pinned and vector.population:
             vector.bind(root, persist=False)
     except (envelope.IndexFormatError, DistributionError) as error:

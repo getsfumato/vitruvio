@@ -593,11 +593,11 @@ class GeneratedFacade:
         See :meth:`vitruvio.runtime.ops.indices.IndexOps.index_stats`."""
         return self.index_ops.index_stats(memory_type=memory_type)
 
-    def index_verify(self) -> dict[str, Any]:
+    def index_verify(self, *, sample: int = 0) -> dict[str, Any]:
         """Check each index against the composition it claims to describe.
 
         See :meth:`vitruvio.runtime.ops.indices.IndexOps.index_verify`."""
-        return self.index_ops.index_verify()
+        return self.index_ops.index_verify(sample=sample)
 
     def index_gc(self, *, apply: bool = False) -> dict[str, Any]:
         """Remove index files no declared index owns.

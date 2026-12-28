@@ -9,10 +9,11 @@ from boltzmann.blocks.canonical import CanonicalBlock
 from boltzmann.blocks.memory_type import MemoryType
 from boltzmann.indices.base import IndexKind
 
+from vitruvio.embeddings import FakeEmbedder
 from vitruvio.indices import VectorIndex
 from vitruvio.indices import format as envelope
 from vitruvio.ingest.evidence import Evidence
-from vitruvio.kernel import EmbedderSpec, ResolvedConfig, remember_embedding_choice, resolve
+from vitruvio.kernel import EmbedderSpec, ResolvedConfig, UsageError, remember_embedding_choice, resolve
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.assembly import build_indices
 from vitruvio.runtime.capability import Capability
@@ -661,3 +662,31 @@ def test_a_match_found_by_words_alone_carries_no_span(service: BrainService) -> 
     (match,) = service.search("Fourier")["matches"]
 
     assert "span" not in match
+
+
+def test_verify_reports_how_far_the_runtime_lands_from_the_stored_vectors(
+    config: ResolvedConfig, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr("vitruvio.embeddings.FakeEmbedder.PROVIDER", "example")
+    monkeypatch.setattr(FakeEmbedder, "precision", "bf16", raising=False)
+    configured = _configured(config, EmbedderSpec(provider="fake", model="deterministic", dims=32))
+    service = BrainService(configured)
+    service.init()
+    _register(service, "Fourier")
+    _register(service, "Laplace")
+
+    assert service.index_verify()["samples"] == []
+    (row,) = service.index_verify(sample=5)["samples"]
+    assert (row["passages"], row["agrees"]) == (2, True)
+    assert (row["built_in"], row["queried_in"]) == ("bf16", "bf16")
+    assert row["min"] == pytest.approx(1.0, abs=1e-3)
+
+    monkeypatch.delattr(FakeEmbedder, "precision")
+    original = FakeEmbedder._vector
+    monkeypatch.setattr(FakeEmbedder, "_vector", lambda self, seed: original(self, "other weights:" + seed))
+    (row,) = BrainService(configured).index_verify(sample=1)["samples"]
+    assert (row["passages"], row["agrees"]) == (1, False)
+    assert (row["built_in"], row["queried_in"]) == ("bf16", None)
+
+    with pytest.raises(UsageError):
+        service.index_verify(sample=-1)

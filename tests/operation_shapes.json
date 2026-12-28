@@ -8504,7 +8504,20 @@
     }
   },
   "index_verify": {
-    "optional": [],
+    "optional": [
+      "samples",
+      "samples[]",
+      "samples[].agrees",
+      "samples[].built_in",
+      "samples[].mean",
+      "samples[].median",
+      "samples[].memory_type",
+      "samples[].min",
+      "samples[].model_tag",
+      "samples[].p10",
+      "samples[].passages",
+      "samples[].queried_in"
+    ],
     "paths": {
       ".": [
         "object"
@@ -8557,6 +8570,43 @@
       ],
       "mismatched": [
         "int"
+      ],
+      "samples": [
+        "array"
+      ],
+      "samples[]": [
+        "object"
+      ],
+      "samples[].agrees": [
+        "bool"
+      ],
+      "samples[].built_in": [
+        "str"
+      ],
+      "samples[].mean": [
+        "float"
+      ],
+      "samples[].median": [
+        "float"
+      ],
+      "samples[].memory_type": [
+        "str"
+      ],
+      "samples[].min": [
+        "float"
+      ],
+      "samples[].model_tag": [
+        "str"
+      ],
+      "samples[].p10": [
+        "float"
+      ],
+      "samples[].passages": [
+        "int"
+      ],
+      "samples[].queried_in": [
+        "null",
+        "str"
       ],
       "stale": [
         "int"
