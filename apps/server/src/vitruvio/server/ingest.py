@@ -18,8 +18,15 @@ import redis.asyncio as redis
 from fastapi import FastAPI, Header, HTTPException
 from redis.exceptions import WatchError
 
-from vitruvio.kernel import ConfigError, ExitCode, Secret, UsageError, VitruvioError
-from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential, validate_auth
+from vitruvio.kernel import ConfigError, ExitCode, UsageError, VitruvioError
+from vitruvio.server.auth import (
+    INGESTION_HEADER_DOC,
+    bind_repository,
+    credential,
+    output_credential,
+    require_output,
+    validate_auth,
+)
 from vitruvio.server.brain import make_service
 from vitruvio.server.models import IngestionRequest
 from vitruvio.server.response import envelope, install_errors
@@ -66,7 +73,7 @@ async def ready() -> dict[str, str]:
     return {"status": "ok"}
 
 
-@app.post("/v1/ingestions", status_code=202, openapi_extra=REGISTRY_HEADER_DOC)
+@app.post("/v1/ingestions", status_code=202, openapi_extra=INGESTION_HEADER_DOC)
 async def submit(
     request: IngestionRequest,
     idempotency_key: Annotated[
@@ -80,10 +87,14 @@ async def submit(
         raise ConfigError("ingestion requires a declared actor in config.actor")
     secret = credential.get()
     bind_repository(request.brain.repository, secret)
+    require_output(request.brain.repository, request.output.repository if request.output else None)
     # Older workers reject unknown fields, even when their value is null.
-    payload = request.model_dump_json(
-        exclude={"brain": {"expected_manifest_digest"}} if request.brain.expected_manifest_digest is None else None
-    )
+    absent: dict[str, Any] = {}
+    if request.brain.expected_manifest_digest is None:
+        absent["brain"] = {"expected_manifest_digest"}
+    if request.output is None:
+        absent["output"] = True
+    payload = request.model_dump_json(exclude=absent)
     ceiling = int(os.environ.get("VITRUVIO_SERVER_MAX_JOB_BYTES", str(8 * 1024 * 1024)))
     if len(payload.encode("utf-8")) > ceiling:
         raise HTTPException(status_code=413, detail=f"job request exceeds the {ceiling} byte limit")
@@ -95,12 +106,12 @@ async def submit(
 
     await asyncio.to_thread(validate_config)
 
-    job_id, status = await _enqueue(app.state.redis, request, payload, secret, idempotency_key)
+    job_id, status = await _enqueue(app.state.redis, request, payload, idempotency_key)
     return envelope("ingest.submit", {"job_id": job_id, "status": status, "status_url": f"/v1/ingestions/{job_id}"})
 
 
 async def _enqueue(
-    client: Any, request: IngestionRequest, payload: str, secret: Secret | None, idempotency_key: str | None
+    client: Any, request: IngestionRequest, payload: str, idempotency_key: str | None
 ) -> tuple[str, str]:
     """
     Create the job, or find the one an earlier attempt at this submission created.
@@ -115,7 +126,8 @@ async def _enqueue(
     fingerprint = hashlib.sha256(
         json.dumps(request.model_dump(mode="json", exclude_defaults=True), sort_keys=True).encode()
     ).hexdigest()
-    bearer = {"registry_bearer": secret.reveal()} if secret else {}
+    held_by_job = {"registry_bearer": credential.get(), "output_bearer": output_credential.get()}
+    bearer = {name: secret.reveal() for name, secret in held_by_job.items() if secret}
     # Hashed because the caller chooses it, and nothing needs to read it back.
     claim = IDEMPOTENCY_PREFIX + hashlib.sha256(idempotency_key.encode()).hexdigest() if idempotency_key else None
     async with client.pipeline(transaction=True) as pipe:

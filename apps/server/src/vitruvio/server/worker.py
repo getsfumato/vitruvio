@@ -100,6 +100,19 @@ def _expired(raw: str) -> bool:
         return False  # Opaque credential.
 
 
+def _delegation_expired(values: dict[str, str]) -> bool:
+    """
+    Whether a token this attempt still needs has expired.
+
+    Once an artifact is prepared, only the destination decides what happens to the job, so an expired source token
+    must not fail a job whose output is already published.
+    """
+    source, output = values.get("registry_bearer", ""), values.get("output_bearer", "")
+    if output and "prepared" in values:
+        return _expired(output)
+    return _expired(source) or _expired(output)
+
+
 class Lease:
     """
     One attempt's ownership of a job, fenced by a token every state change is conditioned on.
@@ -168,7 +181,7 @@ class Worker:
         fields["updated_at"] = _now()
         if not lease.guarded(
             lambda pipe: pipe.hset(key, mapping=cast(Any, fields)),
-            lambda pipe: pipe.hdel(key, "request", "registry_bearer"),
+            lambda pipe: pipe.hdel(key, "request", "registry_bearer", "output_bearer"),
             lambda pipe: pipe.expire(key, RESULT_TTL),
         ):
             raise OwnershipLostError("this attempt no longer owns the job")
@@ -177,6 +190,13 @@ class Worker:
     def _verify_output(request: IngestionRequest, target: BrainRef, expected: str, work: Path) -> InstalledBrain:
         probe = make_service(work, target, request.config, assisted_by=request.assisted_by)
         return install(probe, target, expected)
+
+    def _recovered(self, values: dict[str, str], request: IngestionRequest) -> dict[str, Any] | None:
+        """:meth:`_recover`, with the credential of the repository it reads and completes."""
+        from vitruvio.server.auth import publishing
+
+        with publishing(request.output_repository):
+            return asyncio.run(self._recover(values, request))
 
     async def _recover(self, values: dict[str, str], request: IngestionRequest) -> dict[str, Any] | None:
         """
@@ -248,12 +268,14 @@ class Worker:
 
         from vitruvio.kernel import Secret
         from vitruvio.runtime.registry import delegated_bearer
-        from vitruvio.server.auth import bind_repository
+        from vitruvio.server.auth import bind_repository, output_credential
 
         scope = delegated_bearer.set(None)
+        expired = _delegation_expired(values)
+        raw, output = values.get("registry_bearer"), values.get("output_bearer")
+        output_scope = output_credential.set(Secret(output, "job") if output else None)
         try:
-            raw = values.get("registry_bearer")
-            if raw and _expired(raw):
+            if expired:
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
             if attempts >= self.max_attempts:
                 return self._stop(key, lease, "RETRIES_EXHAUSTED")
@@ -266,6 +288,7 @@ class Worker:
             self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
             return True
         finally:
+            output_credential.reset(output_scope)
             delegated_bearer.reset(scope)
 
     def _execute(self, job_id: str, lease: Lease, key: str, values: dict[str, str], request: IngestionRequest) -> bool:
@@ -277,7 +300,7 @@ class Worker:
 
         try:
             self._write(key, lease, status="running", attempt=lease.token, worker=self.name)
-            recovered = asyncio.run(self._recover(values, request)) if "prepared" in values else None
+            recovered = self._recovered(values, request) if "prepared" in values else None
             result = recovered or asyncio.run(process_job(request, job_id, prepared, progress))
             self._finish(key, lease, status=result["status"], result=json.dumps(result))
             return True
@@ -287,35 +310,36 @@ class Worker:
             )
             return False
         except Exception as error:
-            return self._fail(key, lease, request, error, values.get("registry_bearer"))
+            return self._fail(key, lease, request, error, values)
 
     def _fail(  # noqa: PLR0911
-        self, key: str, lease: Lease, request: IngestionRequest, error: Exception, used: str | None
+        self, key: str, lease: Lease, request: IngestionRequest, error: Exception, used: dict[str, str]
     ) -> bool:
         """
         Finalize a failed attempt -- unless its push may have landed, in which case the registry decides.
 
         Returns False, leaving the job ``running`` with its request and prepared record intact, when the registry
-        cannot answer: the delivery stays pending and the check runs again on the next claim. A job whose token ran out
-        fails at once, even if a repeated submission left a fresh one: waiting for the next claim would spend that one
+        cannot answer: the delivery stays pending and the check runs again on the next claim. A job whose ``used`` token
+        ran out fails at once, even if a repeated submission left a fresh one: waiting for the next claim would spend that one
         too, and submitting again starts the job right away.
         """
         latest = cast(dict[str, str], self.client.hgetall(key))
+        latest.update({name: used[name] for name in ("registry_bearer", "output_bearer") if name in used})
 
         def retry() -> bool:
-            if _expired(latest.get("registry_bearer", "")):
+            if _delegation_expired(latest):
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
             if int(latest.get("attempts", "0")) >= self.max_attempts:
                 return self._stop(key, lease, "RETRIES_EXHAUSTED")
             return False
 
-        if _expired(used or ""):
+        if _delegation_expired(latest):
             return self._stop(key, lease, "CREDENTIAL_EXPIRED")
         if "prepared" in latest:
             try:
-                recovered = asyncio.run(self._recover(latest, request))
+                recovered = self._recovered(latest, request)
             except VitruvioError as check:
-                if check.retryable or _expired(latest.get("registry_bearer", "")):
+                if check.retryable or _delegation_expired(latest):
                     return retry()
                 error = check
             except Exception:

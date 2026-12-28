@@ -102,6 +102,10 @@ on reporting a signed head as unsigned long after the registry recovered.
 """
 
 
+def _keep_delegated(_reference: str) -> None:
+    """Nothing to exchange: the delegated token already carries what it may do."""
+
+
 def bearer_client(reference: str, *, insecure: bool) -> Any:
     """Build an isolated ORAS client without a persistent login."""
     delegated = delegated_bearer.get()
@@ -112,6 +116,11 @@ def bearer_client(reference: str, *, insecure: bool) -> Any:
     quiet_oras()
     isolate_docker_config(client)
     registry.auth.set_token_auth(delegated[1].reveal())
+    # The SDK prepares a write by exchanging the login for a push token. There is no login here, so the exchange would
+    # be anonymous, and a registry that grants anonymous callers a read token would have it replace the delegated one.
+    setattr(client, "_authorize_write", _keep_delegated)  # noqa: B010 -- a method, which mypy refuses to assign
+    if hasattr(client, "upload_chunk_size"):
+        client.upload_chunk_size = 4 * 1024 * 1024
     return client
 
 
