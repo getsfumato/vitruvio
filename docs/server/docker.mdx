@@ -53,6 +53,7 @@ anywhere.
 x-env: &env
   VITRUVIO_SERVER_INSECURE_LOCAL:
   VITRUVIO_SERVER_ALLOWED_S3_PREFIXES:
+  VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS:
   VITRUVIO_SERVER_ALLOWED_REGISTRIES: ${VITRUVIO_SERVER_ALLOWED_REGISTRIES:-ghcr.io,docker.io}
   # Read by ingest and worker; query ignores it.
   VITRUVIO_SERVER_REDIS_URL: redis://redis:6379/0
@@ -173,6 +174,7 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url`, compared exactly |
 | `VITRUVIO_SERVER_REDIS_URL` | `redis://localhost:6379/0` | the Redis the ingest API and worker share |
 | `VITRUVIO_SERVER_MAX_JOB_BYTES` | 8 MiB | ceiling on a job body; over it is 413 |
+| `VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS` | unset: any public host | comma-separated, exact hosts an `https://` document may come from. Listed or not, a host that resolves to a private, loopback or link-local address is refused |
 | `VITRUVIO_SERVER_MAX_DOCUMENT_BYTES` | 50 MiB | ceiling on one document download; a lower `config.ingest.max_bytes` also applies |
 | `VITRUVIO_SERVER_S3_ENDPOINT` | AWS | an S3-compatible endpoint for `s3://` documents |
 | `VITRUVIO_SERVER_LOCAL_REGISTRY` | unset | a filesystem registry of OCI layouts, for development and tests; exempt from the allowlist |

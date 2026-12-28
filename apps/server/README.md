@@ -78,6 +78,7 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url` |
 | `VITRUVIO_SERVER_REDIS_URL` | `redis://localhost:6379/0` | the Redis the ingest API and worker share; query ignores it |
 | `VITRUVIO_SERVER_MAX_JOB_BYTES` | 8 MiB | ceiling on a job body; over it is 413 |
+| `VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS` | unset: any public host | comma-separated, exact hosts an `https://` document may come from. Listed or not, a host that resolves to a private, loopback or link-local address is refused |
 | `VITRUVIO_SERVER_MAX_DOCUMENT_BYTES` | 50 MiB | ceiling on one document download; a lower `config.ingest.max_bytes` also applies |
 | `VITRUVIO_SERVER_S3_ENDPOINT` | AWS | an S3-compatible endpoint for `s3://` documents |
 | `VITRUVIO_SERVER_LOCAL_REGISTRY` | unset | a filesystem registry of OCI layouts for development and tests; addressed by path, no credentials, exempt from the allowlist |
@@ -170,6 +171,17 @@ the two. In that case the recovering worker signs the installed head with the re
 again, and verifies from the registry before reporting the job `completed`. If the registry cannot be reached to
 decide, the job is left `running` with its state intact and the delivery pending, to be checked again rather than
 reported `failed`.
+
+### One job per container
+
+`vitruvio-server worker --once` handles at most one job and exits, so an orchestrator can give each job a fresh
+container:
+
+| exit | meaning |
+|---|---|
+| `0` | a job reached a terminal state; read its result from the ingest API |
+| `3` | there was nothing to claim. A job that another worker holds, or left less than two minutes ago, does not count |
+| `4` | the job is unfinished, for example because the registry is unreachable. It stays queued, and a later worker claims it once it has been idle for two minutes |
 
 ### Gateway credentials
 

@@ -100,7 +100,12 @@ evidence is in the published brain even though nothing was derived from it.
 
 - A job body over `VITRUVIO_SERVER_MAX_JOB_BYTES` (8 MiB) is `413`.
 - A document over `VITRUVIO_SERVER_MAX_DOCUMENT_BYTES` (50 MiB) is refused; a lower `config.ingest.max_bytes` wins.
-- `https://` downloads do not follow redirects and time out after sixty seconds.
+- `https://` downloads do not follow redirects, fail after sixty silent seconds, and may take ten minutes in total. Each
+  address of the host has five seconds to accept a connection. One layer of gzip or deflate is accepted, and the size
+  limit applies to the expanded document.
+- An `https://` host must resolve only to public addresses. The worker connects to the address it checked and ignores
+  proxy variables, so neither a changed DNS answer nor a proxy can redirect it to an internal service. Serve internal
+  documents from S3.
 
 ## Governed brains
 
@@ -108,6 +113,17 @@ A governed brain's head must be signed to be accepted, so the job names the keys
 signs the result before publishing it, then verifies from the registry before reporting the job done. The worker
 needs an SSH agent holding those keys: mount the socket and set `SSH_AUTH_SOCK`, as
 [run it with Docker](/server/docker#credentials) shows.
+
+## One job per container
+
+`vitruvio-server worker --once` handles at most one job and exits, so an orchestrator can give each job a fresh
+container:
+
+| exit | meaning |
+|---|---|
+| `0` | a job reached a terminal state; read its result from the ingest API |
+| `3` | there was nothing to claim. A job that another worker holds, or left less than two minutes ago, does not count |
+| `4` | the job is unfinished, for example because the registry is unreachable. It stays queued, and a later worker claims it once it has been idle for two minutes |
 
 ## Documents from S3
 

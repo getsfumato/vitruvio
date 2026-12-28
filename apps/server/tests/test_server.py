@@ -3,9 +3,13 @@
 from __future__ import annotations
 
 import asyncio
+import gzip
 import json
+import socket
 import threading
 import time
+import tracemalloc
+import zlib
 from collections.abc import Iterator
 from datetime import UTC, datetime
 from itertools import pairwise
@@ -1461,3 +1465,327 @@ async def test_a_dangling_signature_does_not_make_a_brain_impossible_to_query(
     broken["when"] = lambda path: 404 if any(item in path for item in signatures) else None
     answer = await query.state(BrainRequest(brain=BrainRef(repository=reference, tag="v1")))
     assert answer["data"]["authenticity"]["state"] == "unsigned"
+
+
+def _resolver(monkeypatch: pytest.MonkeyPatch, *answers: list[str]) -> list[str]:
+    """Script what a name resolves to on each lookup, and record the lookups."""
+    from vitruvio.server import documents
+
+    seen: list[str] = []
+
+    async def getaddrinfo(_loop: Any, host: str, port: int, **_kwargs: Any) -> list[Any]:
+        seen.append(host)
+        return [(0, 0, 0, "", (address, port)) for address in answers[min(len(seen), len(answers)) - 1]]
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", getaddrinfo)
+    monkeypatch.delenv(documents.ENV_ALLOWED_HOSTS, raising=False)
+    return seen
+
+
+async def _chunks(data: bytes) -> Any:
+    """A body that arrives, where plain bytes would be a response that was already read."""
+    yield data
+
+
+def _sent(monkeypatch: pytest.MonkeyPatch, *, unreachable: frozenset[str] = frozenset()) -> list[httpx.Request]:
+    """Record what would reach the network."""
+    requests: list[httpx.Request] = []
+
+    async def send(_transport: Any, request: httpx.Request) -> httpx.Response:
+        requests.append(request)
+        if request.url.host in unreachable:
+            raise httpx.ConnectError("no route")
+        return httpx.Response(200, content=_chunks(b"body"))
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    return requests
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "address",
+    [
+        "169.254.169.254",
+        "127.0.0.1",
+        "10.1.2.3",
+        "172.16.0.1",
+        "192.168.1.1",
+        "100.64.0.1",
+        "0.0.0.0",
+        "224.0.0.1",
+        "::7f00:1",
+        "::ffff:0:a00:1",
+        "::1",
+        "::",
+        "fc00::1",
+        "fe80::1%eth0",
+        "fec0::1",
+        "ff02::1",
+        "::ffff:169.254.169.254",
+        "64:ff9b::a9fe:a9fe",
+        "2002:7f00:1::",
+    ],
+)
+async def test_a_document_host_on_an_internal_address_is_never_contacted(
+    address: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vitruvio.kernel import EvidenceRefusedError
+    from vitruvio.server.documents import read_document
+
+    _resolver(monkeypatch, [address], ["93.184.215.14", address])
+    requests = _sent(monkeypatch)
+    for _ in range(2):  # Alone, then hidden behind a public one.
+        with pytest.raises(EvidenceRefusedError, match="public address") as caught:
+            await read_document("https://files.example.org/a", 100)
+        assert address not in str(caught.value)
+    assert requests == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("host", ["127.0.0.1", "169.254.169.254", "[::1]", "2130706433", "localhost"])
+async def test_an_internal_address_written_in_the_uri_is_refused(host: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Through the real resolver, which is what decides that 2130706433 is the loopback."""
+    from vitruvio.kernel import EvidenceRefusedError
+    from vitruvio.server.documents import read_document
+
+    requests = _sent(monkeypatch)
+    with pytest.raises(EvidenceRefusedError):
+        await read_document(f"https://{host}/a", 100)
+    assert requests == []
+
+
+@pytest.mark.asyncio
+async def test_a_rebinding_name_is_resolved_once_and_the_checked_address_is_the_one_used(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from vitruvio.server.documents import read_document
+
+    lookups = _resolver(monkeypatch, ["93.184.215.14"], ["127.0.0.1"])
+    monkeypatch.setenv("HTTPS_PROXY", "http://127.0.0.1:1")
+    requests = _sent(monkeypatch)
+    assert await read_document("https://files.example.org:8443/a?sig=1", 100) == b"body"
+    assert lookups == ["files.example.org"]
+    (request,) = requests
+    assert str(request.url) == "https://93.184.215.14:8443/a?sig=1"
+    assert request.headers["host"] == "files.example.org:8443"
+    assert request.extensions["sni_hostname"] == "files.example.org", "the certificate is still the name's"
+
+
+@pytest.mark.asyncio
+async def test_a_host_with_an_unreachable_address_falls_back_to_its_next_one(monkeypatch: pytest.MonkeyPatch) -> None:
+    """An IPv6 answer on a worker with no IPv6 route is the ordinary case."""
+    from vitruvio.server.documents import read_document
+
+    _resolver(monkeypatch, ["2606:2800:21f:cb07:6820:80da:af6b:8b2c", "93.184.215.14"])
+    requests = _sent(monkeypatch, unreachable=frozenset({"2606:2800:21f:cb07:6820:80da:af6b:8b2c"}))
+    assert await read_document("https://files.example.org/a", 100) == b"body"
+    assert len(requests) == 2
+
+
+@pytest.mark.asyncio
+async def test_only_listed_document_hosts_are_contacted_once_a_list_exists(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.kernel import EvidenceRefusedError
+    from vitruvio.server.documents import read_document
+
+    lookups = _resolver(monkeypatch, ["93.184.215.14"])
+    _sent(monkeypatch)
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS", "Files.example.org, cdn.example.org")
+    assert await read_document("https://files.EXAMPLE.org./a", 100) == b"body"
+    for host in ("example.org", "evil-files.example.org", "files.example.org.evil.test"):
+        with pytest.raises(EvidenceRefusedError, match="not approved"):
+            await read_document(f"https://{host}/a", 100)
+    assert len(lookups) == 1, "a refused host is not even looked up"
+
+
+@pytest.mark.asyncio
+async def test_an_internationalised_host_keeps_one_spelling(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The resolver's own encoding turns this name into fass.example.org, which is somebody else."""
+    from vitruvio.server.documents import read_document
+
+    lookups = _resolver(monkeypatch, ["93.184.215.14"])
+    _sent(monkeypatch)
+    for listed in ("faß.example.org", "xn--fa-hia.example.org"):
+        monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS", listed)
+        assert await read_document("https://faß.example.org/a", 100) == b"body"
+        assert await read_document("https://xn--fa-hia.example.org/a", 100) == b"body"
+    assert set(lookups) == {"xn--fa-hia.example.org"}
+
+
+@pytest.mark.asyncio
+async def test_a_missing_name_and_an_internal_one_answer_alike(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.server.documents import read_document
+
+    async def missing(*_args: Any, **_kwargs: Any) -> list[Any]:
+        raise socket.gaierror(socket.EAI_NONAME, "no such name")
+
+    async def refusal() -> tuple[str, str]:
+        with pytest.raises(VitruvioError) as refused:
+            await read_document("https://billing.internal.example/a", 100)
+        return str(refused.value.code), str(refused.value)
+
+    _resolver(monkeypatch, ["10.0.0.7"])
+    internal = await refusal()
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", missing)
+    assert await refusal() == internal
+
+    async def unavailable(*_args: Any, **_kwargs: Any) -> list[Any]:
+        raise socket.gaierror(socket.EAI_AGAIN, "try again")
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "getaddrinfo", unavailable)
+    with pytest.raises(SourceError) as failed:
+        await read_document("https://billing.internal.example/a", 100)
+    assert failed.value.retryable, "the resolver failed, not the document"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("encoding", ["gzip", "gzip, gzip", "br"])
+async def test_a_compressed_document_cannot_outgrow_the_limit(monkeypatch: pytest.MonkeyPatch, encoding: str) -> None:
+    from vitruvio.kernel import EvidenceRefusedError
+    from vitruvio.server.documents import read_document
+
+    answer = {"body": gzip.compress(b"0" * 50_000_000)}
+    if "," in encoding:
+        answer["body"] = gzip.compress(answer["body"])
+
+    async def send(_transport: Any, _request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-encoding": encoding}, content=_chunks(answer["body"]))
+
+    _resolver(monkeypatch, ["93.184.215.14"])
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    tracemalloc.start()
+    try:
+        with pytest.raises(EvidenceRefusedError):
+            await read_document("https://files.example.org/a", 1000)
+        assert tracemalloc.get_traced_memory()[1] < 5_000_000
+    finally:
+        tracemalloc.stop()
+
+
+# Without the time that gzip records: every test process has to build the same cases.
+GZIPPED = gzip.compress(b"small", mtime=0)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("encoding", "body", "outcome"),
+    [
+        ("gzip", GZIPPED, b"small"),
+        ("gzip, identity", GZIPPED, b"small"),
+        ("deflate", zlib.compress(b"small"), b"small"),
+        ("aws-chunked", b"small", b"small"),
+        ("gzip", GZIPPED + b"\0" * 10, "after the end"),
+        ("gzip", GZIPPED[:-9], "ended early"),
+        ("gzip", b"small", "download failed"),
+    ],
+)
+async def test_a_compressed_document_is_whole_or_refused(
+    monkeypatch: pytest.MonkeyPatch, encoding: str, body: bytes, outcome: bytes | str
+) -> None:
+    from vitruvio.server.documents import read_document
+
+    async def send(_transport: Any, _request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, headers={"content-encoding": encoding}, content=_chunks(body))
+
+    _resolver(monkeypatch, ["93.184.215.14"])
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", send)
+    if isinstance(outcome, bytes):
+        assert await read_document("https://files.example.org/a", 5) == outcome
+    else:
+        with pytest.raises(VitruvioError, match=outcome):
+            await read_document("https://files.example.org/a", 5)
+
+
+@pytest.mark.asyncio
+async def test_a_download_still_trusts_the_certificates_of_the_environment(
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    from vitruvio.server.documents import read_document
+
+    _resolver(monkeypatch, ["93.184.215.14"])
+    _sent(monkeypatch)
+    monkeypatch.setenv("SSL_CERT_FILE", str(tmp_path / "absent.pem"))
+    with pytest.raises(FileNotFoundError):
+        await read_document("https://files.example.org/a", 100)
+
+
+@pytest.mark.asyncio
+async def test_a_download_that_never_ends_is_cut_off(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.server import documents
+
+    _resolver(monkeypatch, ["93.184.215.14"])
+
+    async def drip(_transport: Any, _request: httpx.Request) -> httpx.Response:
+        async def body() -> Any:
+            while True:
+                yield b"."
+                await asyncio.sleep(0.01)
+
+        return httpx.Response(200, content=body())
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", drip)
+    monkeypatch.setattr(documents, "DOWNLOAD_SECONDS", 0.1)
+    with pytest.raises(SourceError, match="download failed"):
+        await documents.read_document("https://files.example.org/a", 10_000_000)
+
+
+def test_every_item_of_a_job_is_checked(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _, reference, _ = published
+    _sent(monkeypatch)
+    _resolver(monkeypatch, ["93.184.215.14"], ["10.0.0.1"], ["93.184.215.14"])
+    request = _document_request(reference)
+    request.items = [request.items[0].model_copy(update={"origin": f"test:{index}"}) for index in range(3)]
+    result = asyncio.run(processing.process_job(request, "mixed", lambda *_: None, lambda *_: None))
+    assert [item["ok"] for item in result["items"]] == [True, False, True]
+
+
+def test_once_runs_one_job_and_says_when_there_was_none(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vitruvio.server.main import main
+
+    _, reference, _ = published
+    client = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(worker.redis, "from_url", lambda *_args, **_kwargs: client)
+
+    async def document(_uri: str, _limit: int) -> bytes:
+        return b"# New knowledge\nA distinct section.\n"
+
+    monkeypatch.setattr(processing, "read_document", document)
+
+    def once() -> Any:
+        with pytest.raises(SystemExit) as stopped:
+            main(["worker", "--once"])
+        return stopped.value.code
+
+    assert once() == worker.EXIT_IDLE
+    for job_id in ("first", "second"):
+        key = f"{ingest.JOB_PREFIX}{job_id}"
+        client.hset(key, mapping={"status": "queued", "request": _document_request(reference).model_dump_json()})
+        client.xadd(ingest.STREAM, {"job_id": job_id})
+    assert once() == 0
+    assert [client.hget(f"{ingest.JOB_PREFIX}{job}", "status") for job in ("first", "second")] == [
+        "completed",
+        "queued",
+    ]
+    # A worker that died between finishing a job and acknowledging it leaves a delivery with nothing to do.
+    client.hset(f"{ingest.JOB_PREFIX}settled", mapping={"status": "completed"})
+    client.xadd(ingest.STREAM, {"job_id": "settled"})
+    client.xadd(ingest.STREAM, {"job_id": "expired"})
+    third: dict[Any, Any] = {"status": "queued", "request": _document_request(reference).model_dump_json()}
+    client.hset(f"{ingest.JOB_PREFIX}third", mapping=third)
+    client.xadd(ingest.STREAM, {"job_id": "third"})
+    assert once() == 0
+    assert client.hget(f"{ingest.JOB_PREFIX}second", "status") == "completed"
+    assert once() == 0
+    assert client.hget(f"{ingest.JOB_PREFIX}third", "status") == "completed", "the settled ones did not count"
+    client.xadd(ingest.STREAM, {"job_id": "settled"})
+    assert once() == worker.EXIT_IDLE
+
+    client.hset(f"{ingest.JOB_PREFIX}fourth", mapping=third)
+    client.xadd(ingest.STREAM, {"job_id": "fourth"})
+    monkeypatch.setattr(worker.Worker, "_run_job", lambda *_: False)
+    assert once() == worker.EXIT_PENDING
+    assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1, "its delivery survives the process"
+    assert len(client.xinfo_consumers(ingest.STREAM, worker.GROUP)) == 1, "finished one-shot workers leave no trace"
