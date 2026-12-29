@@ -200,7 +200,9 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
 
     def redirect(fn):
         def read(instance, reference, **kwargs):
-            assert registry.delegated_bearer.get()[0] == reference
+            delegated = registry.delegated_bearer.get()
+            assert delegated is not None
+            assert delegated[0] == reference
             return fn(instance, reference, local=local, **kwargs)
 
         return read
@@ -235,3 +237,14 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
     data["draft_digest"] = data["base_digest"]
     assert main(["--json", "empireo", "approve", data["code"], "--key", "test-key"]) != 0
     assert calls[-1].endswith("/review-access")
+
+
+@pytest.mark.parametrize("field", ["id", "code", "snapshot", "repository", "tag", "base_digest", "draft_digest"])
+def test_even_the_last_poll_must_identify_the_reviewed_publication(monkeypatch, field):
+    report = review_data()
+    pending = {**report, "status": "publishing"}
+    replies = iter([pending] * 9 + [{**report, "status": "approved", field: "another"}])
+    monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: next(replies))
+    monkeypatch.setattr(empireo, "time", SimpleNamespace(sleep=lambda _: None))
+    with pytest.raises(CredentialError, match="unexpected publication"):
+        empireo._publication("https://empireo.sh/api", "pat", report, pending)

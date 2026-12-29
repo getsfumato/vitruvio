@@ -257,6 +257,22 @@ def reject(code: str, *, host: str | None = None) -> ExitCode:
     return current().console.emit("empireo.reject", _public(result), lines=[f"Rejected {code}"])
 
 
+def _publication(url: str, token: str, report: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """Validate the submission response and each poll, including the last one."""
+    identity = ("id", "code", "snapshot", "repository", "tag", "base_digest", "draft_digest")
+    for attempt in range(11):
+        if attempt:
+            time.sleep(1)
+            result = _call(url, token=token)
+        if any(result.get(field) != report[field] for field in identity):
+            raise CredentialError("unexpected publication response")
+        if result.get("status") != "publishing":
+            break
+    if result.get("status") not in ("approved", "signing", "publishing"):
+        raise CredentialError("signature acceptance was not confirmed")
+    return result
+
+
 def _review(code: str, host: str | None, key: str | None) -> ExitCode:
     url, token, registry_host = _inbox(host, code)
     data = _call(url + "/review-access", token=token, method="POST", payload={})
@@ -280,15 +296,7 @@ def _review(code: str, host: str | None, key: str | None) -> ExitCode:
         result = _call(
             url + "/signatures", token=token, method="POST", payload={"nonce": challenge["nonce"], "signature": record}
         )
-    for _ in range(10):
-        if result.get("code") != code or result.get("snapshot") != report["snapshot"]:
-            raise CredentialError("unexpected publication response")
-        if result.get("status") != "publishing":
-            break
-        time.sleep(1)
-        result = _call(url, token=token)
-    if result.get("status") not in ("approved", "signing", "publishing"):
-        raise CredentialError("signature acceptance was not confirmed")
+    result = _publication(url, token, report, result)
     return current().console.emit("empireo.approve", _public(result), lines=[f"{code}: {result['status']}"])
 
 
