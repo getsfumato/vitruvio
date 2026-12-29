@@ -22,8 +22,22 @@ from textual.widgets import Button, DirectoryTree, Footer, Input, Static
 from vitruvio.cli.tui.screens import SigningKeyScreen
 from vitruvio.runtime import BrainService
 
-MARKS = {"added": ("✓", "ok"), "duplicate": ("=", "muted"), "failed": ("!", "bad"), "waiting": ("·", "muted")}
+MARKS = {
+    "added": ("✓", "ok"),
+    "duplicate": ("=", "muted"),
+    "unsigned": ("!", "warn"),
+    "failed": ("!", "bad"),
+    "waiting": ("·", "muted"),
+}
 """How each file is doing. A mark and a word, because color alone does not say it."""
+
+
+class UnsignedError(Exception):
+    """A file went into a governed brain and the version that introduced it was not signed."""
+
+    def __init__(self, cause: Exception, key: str, snapshot: str) -> None:
+        super().__init__(str(cause))
+        self.command = f"vitruvio auth sign {key} --snapshot {snapshot}"
 
 
 def signers(service: BrainService, scopes: Iterable[str]) -> list[dict[str, Any]] | None:
@@ -64,6 +78,9 @@ def add_file(service: BrainService, path: Path, *, key: str | None = None) -> bo
 
     Returns:
         bool: Whether it is new. ``False`` when the brain already held these bytes.
+
+    Raises:
+        UnsignedError: If the file is in the brain and signing it failed.
     """
     from vitruvio.ingest.staging import MediaLimits, stage_path
 
@@ -73,7 +90,11 @@ def add_file(service: BrainService, path: Path, *, key: str | None = None) -> bo
     if result["duplicate"]:
         return False
     if key is not None:
-        service.auth_sign(key, snapshot=str(result["snapshot"]))
+        snapshot = str(result["snapshot"])
+        try:
+            service.auth_sign(key, snapshot=snapshot)
+        except Exception as error:  # an agent that is locked, gone, or was told no
+            raise UnsignedError(error, key, snapshot) from error
     return True
 
 
@@ -143,6 +164,7 @@ class AddScreen(Screen[bool]):
         self.working = False
         self.finished = False
         self.changed = False
+        self.unsigned: UnsignedError | None = None
 
     def compose(self) -> ComposeResult:
         yield Static(id="add-heading")
@@ -203,7 +225,11 @@ class AddScreen(Screen[bool]):
         typed = event.value.strip()
         if not typed:
             return
-        path = Path(typed).expanduser().absolute()
+        try:
+            path = Path(typed).expanduser().absolute()
+        except RuntimeError:
+            self.notify("That path starts with a user this computer does not have.", severity="warning")
+            return
         if path.is_dir():
             tree = self.query_one("#add-tree", FileTree)
             tree.path = path
@@ -223,6 +249,8 @@ class AddScreen(Screen[bool]):
             for path, (state, detail) in self.chosen.items():
                 mark, style = MARKS[state]
                 lines.append(Text.assemble((f"{mark} ", style), path.name, (f"  {detail}" if detail else "", "muted")))
+            if self.unsigned is not None:
+                lines.append(Text.assemble("\nTo sign it later:\n", (self.unsigned.command, "warn")))
             body = Group(*lines)
         else:
             body = Text(
@@ -297,6 +325,11 @@ class AddScreen(Screen[bool]):
             self._later(self._say, f"Adding {position} of {len(paths)}", "muted")
             try:
                 new = add_file(self.service, path, key=key)
+            except UnsignedError as error:
+                added += 1
+                self.unsigned = error
+                self._later(self._mark, path, "unsigned", f"added, not signed: {error}")
+                break  # The same key was going to sign the rest, and each would be left like this one.
             except Exception as error:
                 self._later(self._mark, path, "failed", str(error))
                 continue
@@ -314,7 +347,7 @@ class AddScreen(Screen[bool]):
 
     def _mark(self, path: Path, state: str, detail: str) -> None:
         self.chosen[path] = (state, detail)
-        self.changed = self.changed or state == "added"
+        self.changed = self.changed or state in {"added", "unsigned"}
         self._show()
 
     def _say(self, message: str, style: str = "") -> None:
@@ -330,7 +363,11 @@ class AddScreen(Screen[bool]):
         self.working = False
         self.finished = True
         said = f"{added} file" + ("" if added == 1 else "s") + " added."
-        if problem is not None:
+        left = sum(state == "waiting" for state, _ in self.chosen.values())
+        if self.unsigned is not None:
+            rest = f" {left} not added." if left else ""
+            self._say(f"{said}{rest} Signing failed, so nobody can check who added it yet.", "warn")
+        elif problem is not None:
             self._say(f"{said} The index was not built: {problem}", "warn")
         elif recordings and added:
             self._say(f"{said} To search what a recording says, run vitruvio ingest run FILE.", "warn")
@@ -340,4 +377,4 @@ class AddScreen(Screen[bool]):
         self.query_one("#add-go", Button).focus()
 
 
-__all__ = ["AddScreen", "add_file", "signers"]
+__all__ = ["AddScreen", "UnsignedError", "add_file", "signers"]

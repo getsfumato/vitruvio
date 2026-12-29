@@ -1336,7 +1336,8 @@ class BrainBrowser(App[None]):
 
     def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
         """The command palette: the same actions, for somebody who does not know the key."""
-        if len(self.screen_stack) == 1:
+        # The palette is on the stack by the time it asks, so what matters is the screen it was opened over.
+        if screen is self.screen_stack[0]:
             yield SystemCommand("New brain", "Create a brain and choose its models", self.action_new_brain)
             yield SystemCommand("Open another brain", "Choose a project and a brain", self.action_select_brain)
             if self.service is not None:
@@ -1370,8 +1371,9 @@ class BrainBrowser(App[None]):
         config_file = Path(self.config_file)
 
         def done(outcome: Outcome | None) -> None:
-            if outcome is not None and outcome.written:
-                self.retarget(config_file, self.brain_name)
+            if outcome is not None:
+                # By its path when the file has no name for it: this project may have a brain of its own to open.
+                self.retarget(config_file, self.brain_name or self.brain)
 
         self.push_screen(SetupScreen(config_file=config_file, layout=Path(self.brain), settings=True), done)
 
@@ -1381,7 +1383,7 @@ class BrainBrowser(App[None]):
 
         def done(outcome: Outcome | None) -> None:
             if outcome is not None and outcome.open:
-                self.retarget(outcome.config_file, outcome.brain)
+                self.retarget(outcome.config_file, outcome.brain or str(outcome.layout))
             elif self.service is None:
                 self.exit()
 
@@ -1469,11 +1471,13 @@ class BrainBrowser(App[None]):
 
         Args:
             config_file (Path): The project's configuration file.
-            brain (str | None): The brain's name in that project, or ``None`` for a single-brain project's own.
+            brain (str | None): The brain's name in that project, its path, or ``None`` for a single-brain project's
+                own.
         """
         from vitruvio.cli.tui.selection import open_selection
 
-        self.call_from_thread(self.notify, f"opening {brain or config_file.parent.name}...")
+        label = config_file.parent.name if brain is None or Path(brain).is_absolute() else brain
+        self.call_from_thread(self.notify, f"opening {label}...")
         try:
             opened = open_selection(config_file, brain)
         except Exception as error:

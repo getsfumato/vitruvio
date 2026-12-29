@@ -247,6 +247,85 @@ class TestAGovernedBrain:
             assert len(added) == 2
             assert all(claim["actor_verified"] for row in added for claim in row["authorship"]["claims"])
 
+    async def test_a_file_that_could_not_be_signed_is_not_called_a_failure(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """It is in the brain. Saying otherwise hid it, and adding it again would find a duplicate and never sign."""
+        service, _ = governed_service(tmp_path, monkeypatch)
+        notes = tmp_path / "more"
+        notes.mkdir()
+        for name in ("one.md", "two.md"):
+            (notes / name).write_text(f"# {name}\n", encoding="utf-8")
+        monkeypatch.chdir(notes)
+
+        def refuse(*_args: object, **_options: object) -> None:
+            raise OSError("the agent refused")
+
+        app = BrainBrowser(service, brain=str(tmp_path / "governed"))
+        async with app.run_test(size=(150, 42)) as pilot:
+            await settle(pilot)
+            await pilot.press("a")
+            await settle(pilot)
+            await pilot.press("space", "ctrl+n")
+            await settle(pilot)
+            monkeypatch.setattr(BrainService, "auth_sign", refuse)
+            await pilot.press("enter")
+            await settle(pilot)
+            screen = shown(app, AddScreen)
+            assert [state for state, _ in screen.chosen.values()] == ["unsigned", "waiting"]
+            assert screen.changed
+            assert screen.unsigned is not None
+            assert "auth sign" in screen.unsigned.command
+            await pilot.press("enter")
+            await settle(pilot)
+            assert "one.md" in {row["title"] for row in app.rows}
+
+
+class TestTheRightBrainOpens:
+    @pytest.fixture
+    def other(self, made: Outcome, tmp_path: Path) -> Outcome:
+        """A second brain, whose own file is not the one the browser was started with."""
+        draft = setup.start(Target.STANDALONE, None, parent=tmp_path)
+        draft.brain, draft.actor, draft.governed = "other", "you@example.com", False
+        return setup.apply(draft)
+
+    async def test_after_changing_settings_it_is_still_the_same_one(self, made: Outcome, other: Outcome) -> None:
+        assert other.layout is not None
+        service = BrainService(resolve(brain=other.layout, config=made.config_file))
+        app = BrainBrowser(service, brain=str(other.layout), config_file=str(made.config_file))
+        async with app.run_test(size=(120, 34)) as pilot:
+            await settle(pilot)
+            app.action_settings()
+            await settle(pilot)
+            screen = shown(app, SetupScreen)
+            screen.dismiss(Outcome(made.config_file, None, other.layout, False, ("policy.profile",)))
+            await settle(pilot)
+            assert Path(app.brain).resolve() == other.layout.resolve()
+
+    async def test_a_new_one_opens_although_the_environment_names_another(
+        self, made: Outcome, other: Outcome, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        assert other.layout is not None
+        app = browser(made)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await settle(pilot)
+            monkeypatch.setenv("VITRUVIO_BRAIN", str(made.layout))
+            app.action_new_brain()
+            await settle(pilot)
+            shown(app, SetupScreen).dismiss(Outcome(other.config_file, None, other.layout, True, (), open=True))
+            await settle(pilot)
+            assert Path(app.brain).resolve() == other.layout.resolve()
+
+    async def test_the_palette_lists_what_the_browser_can_do(self, made: Outcome) -> None:
+        app = browser(made)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await settle(pilot)
+            below = app.screen
+            await pilot.press("ctrl+p")
+            await pilot.pause()
+            assert app.screen is not below
+            assert "Add files" in {command.title for command in app.get_system_commands(below)}
+
 
 class TestTheLayout:
     async def test_at_eighty_columns_the_block_is_on_screen(self, made: Outcome) -> None:
