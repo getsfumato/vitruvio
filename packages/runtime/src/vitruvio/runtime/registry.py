@@ -91,8 +91,10 @@ PREFLIGHT_TAG = "vitruvio-preflight"
 """Tag used by ``registry check``. Named so an operator seeing it in a repository knows what left it there."""
 
 
-# The host application may delegate a single repository-scoped bearer for a call.
+# The host application may delegate a single repository-scoped credential for a call.
 delegated_bearer: ContextVar[tuple[str, Secret] | None] = ContextVar("delegated_bearer", default=None)
+delegated_scheme: ContextVar[str] = ContextVar("delegated_scheme", default="Bearer")
+"""``Bearer`` or ``Basic``. The secret is the token, or the base64 payload of a Basic credential."""
 
 signatures_required: ContextVar[bool] = ContextVar("signatures_required", default=False)
 """Whether a pull fails when the registry cannot serve the signatures it lists.
@@ -106,22 +108,50 @@ def _keep_delegated(_reference: str) -> None:
     """Nothing to exchange: the delegated token already carries what it may do."""
 
 
-def bearer_client(reference: str, *, insecure: bool) -> Any:
-    """Build an isolated ORAS client without a persistent login."""
+def _basic_pair(secret: Secret) -> tuple[str, str]:
+    """Decode a delegated Basic payload without putting it in an error."""
+    try:
+        decoded = base64.b64decode(secret.reveal(), validate=True).decode("utf-8")
+    except (ValueError, UnicodeDecodeError) as error:
+        raise CredentialError("delegated registry credential is not valid Basic authentication") from error
+    username, separator, password = decoded.partition(":")
+    if not separator or not username or not password:
+        raise CredentialError("delegated registry credential is not valid Basic authentication")
+    return username, password
+
+
+def delegated_client(reference: str, *, insecure: bool) -> Any:
+    """Build an isolated ORAS client that presents one delegated Bearer or Basic credential."""
     delegated = delegated_bearer.get()
     if not delegated or delegated[0] != normalize_reference(reference)[1]:
         raise CredentialError("registry credential is scoped to a different repository")
-    registry = _registry_type()(hostname=host_of(reference), insecure=insecure, auth_backend="token")
+    scheme = delegated_scheme.get()
+    basic = scheme == "Basic"
+    registry = _registry_type()(
+        hostname=host_of(reference), insecure=insecure, auth_backend="basic" if basic else "token"
+    )
     client = _client_type()(insecure=insecure, registry=registry)
     quiet_oras()
     isolate_docker_config(client)
-    registry.auth.set_token_auth(delegated[1].reveal())
-    # The SDK prepares a write by exchanging the login for a push token. There is no login here, so the exchange would
-    # be anonymous, and a registry that grants anonymous callers a read token would have it replace the delegated one.
-    setattr(client, "_authorize_write", _keep_delegated)  # noqa: B010 -- a method, which mypy refuses to assign
+    if basic:
+        username, password = _basic_pair(delegated[1])
+        registry.auth.set_basic_auth(username, password)
+        # ORAS's token backend sends nothing until a challenge. A Basic-only registry may answer 404 instead of
+        # 401, so the credential has to be on the first request.
+        registry.session.auth = (username, password)
+    else:
+        registry.auth.set_token_auth(delegated[1].reveal())
+        # The SDK prepares a write by exchanging the login for a push token. There is no login here, so the exchange
+        # would be anonymous, and a registry that grants anonymous callers a read token would replace the delegated one.
+        setattr(client, "_authorize_write", _keep_delegated)  # noqa: B010 -- a method, which mypy refuses to assign
     if hasattr(client, "upload_chunk_size"):
         client.upload_chunk_size = 4 * 1024 * 1024
     return client
+
+
+def bearer_client(reference: str, *, insecure: bool) -> Any:
+    """Build an isolated ORAS client for a delegated credential. Kept for callers that still use this name."""
+    return delegated_client(reference, insecure=insecure)
 
 
 def normalize_reference(reference: str) -> tuple[str, str]:
@@ -662,12 +692,28 @@ def _registry_type() -> Any:
     importing ORAS is slow.
     """
     import time
+    import weakref
     from io import BytesIO
 
     import oras.provider
     from boltzmann.exceptions import DistributionError
     from requests.adapters import HTTPAdapter
     from requests.exceptions import RequestException, SSLError, Timeout
+    from urllib3.connection import HTTPConnection, HTTPSConnection
+
+    from vitruvio.runtime.registry_guard import connect_pinned, registry_ssrf, require_public_https_url
+
+    class GuardedHTTPConnection(HTTPConnection):
+        def _new_conn(self) -> Any:
+            if registry_ssrf.get():
+                return connect_pinned(self)
+            return super()._new_conn()
+
+    class GuardedHTTPSConnection(HTTPSConnection):
+        def _new_conn(self) -> Any:
+            if registry_ssrf.get():
+                return connect_pinned(self)
+            return super()._new_conn()
 
     # ORAS applies its retry decorator with functools.wraps, which keeps the original reachable.
     once = getattr(oras.provider.Registry.do_request, "__wrapped__", oras.provider.Registry.do_request)
@@ -675,11 +721,33 @@ def _registry_type() -> Any:
     class Adapter(HTTPAdapter):
         """On the session, so that no request made through it can go without a bound."""
 
-        def __init__(self, read: float) -> None:
+        def __init__(self, read: float, registry: Any) -> None:
             super().__init__()
             self.read = read
+            # A strong reference here would cycle through the session and keep the delegated secret alive.
+            self.registry = weakref.ref(registry)
 
         def send(  # noqa: PLR0917 -- the signature requests calls
+            self,
+            request: Any,
+            stream: bool = False,
+            timeout: Any = None,
+            verify: Any = True,
+            cert: Any = None,
+            proxies: Any = None,
+        ) -> Any:
+            owner = self.registry()
+            guarded = bool(owner is not None and getattr(owner, "ssrf", False))
+            token = registry_ssrf.set(guarded)
+            try:
+                if guarded:
+                    require_public_https_url(request.url)
+                    proxies = None
+                return self._send(request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies)
+            finally:
+                registry_ssrf.reset(token)
+
+        def _send(  # noqa: PLR0917 -- mirrors send
             self,
             request: Any,
             stream: bool = False,
@@ -702,13 +770,28 @@ def _registry_type() -> Any:
                 timeout = (connect, silence)
             return super().send(request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies)
 
+    # Pool classes keep the hostname for TLS; guarded connections pin the checked address underneath.
+    from urllib3.connectionpool import HTTPConnectionPool, HTTPSConnectionPool
+
+    class GuardedHTTPPool(HTTPConnectionPool):
+        ConnectionCls = GuardedHTTPConnection
+
+    class GuardedHTTPSPool(HTTPSConnectionPool):
+        ConnectionCls = GuardedHTTPSConnection
+
+    def _install_guarded_pools(adapter: Adapter) -> None:
+        adapter.poolmanager.pool_classes_by_scheme = {"http": GuardedHTTPPool, "https": GuardedHTTPSPool}
+
     class Registry(oras.provider.Registry):
         def __init__(self, **kwargs: Any) -> None:
             super().__init__(**kwargs)
             self.read = read_timeout()
             self.last_status: int | None = None
+            self.ssrf = False
             for scheme in ("https://", "http://"):
-                self.session.mount(scheme, Adapter(self.read))
+                adapter = Adapter(self.read, self)
+                _install_guarded_pools(adapter)
+                self.session.mount(scheme, adapter)
 
         def do_request(self, url: str, method: str = "GET", *args: Any, **kwargs: Any) -> Any:
             for attempt in range(1, REQUEST_ATTEMPTS + 1):
