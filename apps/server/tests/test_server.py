@@ -2413,6 +2413,25 @@ def test_only_one_worker_reads_every_finished_job(full: bool, scans: int, monkey
     assert scan.call_count == scans, "and a full Redis never keeps one scanning"
 
 
+def test_reports_an_earlier_release_leaves_later_are_found_within_the_hour(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = fakeredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(client, "info", lambda _section: {"used_memory": 80, "maxmemory": 100})
+    worker.Worker(client).make_room()
+    assert 0 < client.ttl(worker.LISTED) <= 60 * 60
+
+    # During a rolling upgrade a worker of the earlier release ends one more job, and does not list it.
+    key = f"{ingest.JOB_PREFIX}a"
+    item = json.dumps({"index": 0, "ok": True, "data": {"blocks": "x" * 100}})
+    client.hset(key, mapping={"status": "completed", "result": "{}", "item:0": item})
+    worker.Worker(client).make_room()
+    assert client.hget(key, "item:0") == item
+
+    client.pexpire(worker.LISTED, 1)
+    time.sleep(0.01)
+    worker.Worker(client).make_room()
+    assert "blocks" not in str(client.hget(key, "item:0"))
+
+
 def test_an_idle_worker_outlasts_its_own_wait() -> None:
     connection: Any = worker._connect().connection_pool.make_connection()
     timeout = connection.socket_timeout

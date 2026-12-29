@@ -57,6 +57,9 @@ FINISHED = "vitruvio:ingest:finished"
 """The jobs that ended, by time, so that the oldest reports are the first to be shortened."""
 LISTED = "vitruvio:ingest:finished:complete"
 """Set once every finished job is either in :data:`FINISHED` or already short."""
+LISTED_SECONDS = 60 * 60
+"""How long :data:`LISTED` is believed. Workers of an earlier release may still finish jobs, during a rolling upgrade or
+after a rollback, and those are in no list."""
 REPORT_SHARE = 0.5
 """Above this share of the memory of Redis, finished jobs keep only a summary. It is below the share ``ingest`` stops at,
 so that reports alone never refuse a job."""
@@ -273,9 +276,9 @@ class Worker:
             if not self._above(REPORT_SHARE):
                 return
             self._shorten(key)
-        # Every job that ends from now on is listed, so no other worker has to read them all again.
+        # Every job that this release ends from now on is listed, so no other worker reads them all again for a while.
         with contextlib.suppress(*FULL):
-            self.client.set(LISTED, 1, ex=RESULT_TTL)
+            self.client.set(LISTED, 1, ex=LISTED_SECONDS)
 
     def _shorten(self, key: str) -> bool:
         """
