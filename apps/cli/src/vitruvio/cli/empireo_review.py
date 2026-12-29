@@ -89,8 +89,9 @@ def inspect(root: Path, data: dict[str, Any]) -> tuple[BrainService, dict[str, A
     snapshot = data["snapshot"]
     if draft.state()["snapshot"]["digest"] != snapshot:
         raise CredentialError("the proposed snapshot has changed")
-    with _delegated(data["draft_repository"], data["draft_token"]):
-        fetched = base.fetch(data["draft_repository"], tag=data["draft_tag"], reconcile=False, insecure=False)
+    # Reuse the pinned OCI layout. Resolving the remote tag again could select a
+    # different manifest even when the new manifest carries the same snapshot.
+    fetched = base.fetch("draft/brain", tag=data["draft_tag"], reconcile=False, local=root)
     if fetched["digest"] != snapshot:
         raise CredentialError("the draft moved while reviewing it")
     plan = base.reconcile_ops.plan(snapshot)

@@ -224,7 +224,13 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
         return read
 
     monkeypatch.setattr(BrainService, "pull", redirect(pull))
-    monkeypatch.setattr(BrainService, "fetch", redirect(fetch))
+    def read_verified_layout(instance, reference, **kwargs):
+        assert reference == "draft/brain"
+        assert kwargs["local"] != local
+        assert registry.delegated_bearer.get() is None
+        return fetch(instance, reference, **kwargs)
+
+    monkeypatch.setattr(BrainService, "fetch", read_verified_layout)
     monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
     calls = []
 
