@@ -123,9 +123,15 @@ def confirm(service: BrainService, review: dict[str, Any], key: str) -> None:
     root = service.auth_trust_root()
     if root["trust_root"] != service.auth_trust_root(snapshot=review["snapshot"])["trust_root"]:
         raise CredentialError("a draft cannot change governance")
+    offered = review["authenticity"]
+    if offered.get("undetermined"):
+        raise CredentialError("the required signing permissions could not be determined")
+    required = set(offered["required_scopes"])
     if root["governed"] and (
         review["base_authenticity"]["state"] != "authorized"
-        or not any(item["fingerprint"] == key and item["active"] for item in root["keys"])
+        or not any(
+            item["fingerprint"] == key and item["active"] and required.issubset(item["scopes"]) for item in root["keys"]
+        )
     ):
         raise CredentialError("the base or signing key is not authorized")
     if key not in {item["fingerprint"] for item in service.auth_keys()["keys"]}:

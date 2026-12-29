@@ -224,6 +224,7 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
         return read
 
     monkeypatch.setattr(BrainService, "pull", redirect(pull))
+
     def read_verified_layout(instance, reference, **kwargs):
         assert reference == "draft/brain"
         assert kwargs["local"] != local
@@ -279,3 +280,29 @@ def test_even_the_last_poll_must_identify_the_reviewed_publication(monkeypatch, 
     monkeypatch.setattr(empireo, "time", SimpleNamespace(sleep=lambda _: None))
     with pytest.raises(CredentialError, match="unexpected publication"):
         empireo._publication("https://empireo.sh/api", "pat", report, pending)
+
+
+@pytest.mark.parametrize("scopes", [["propose"], ["commit"], ["ingest"]])
+def test_one_key_must_authorize_every_required_scope_before_confirmation(scopes):
+    from unittest.mock import Mock
+
+    from vitruvio.runtime import BrainService
+
+    root = {
+        "trust_root": {"revision": 1},
+        "governed": True,
+        "keys": [{"active": True, "fingerprint": "chosen", "scopes": scopes}],
+    }
+    service = Mock(
+        spec=BrainService,
+        auth_trust_root=lambda **kwargs: root,
+        auth_keys=lambda: pytest.fail("the SSH agent should not be contacted"),
+    )
+    report = {
+        "snapshot": "head",
+        "plan": {"is_clean": True, "is_blocked": False, "is_noop": False},
+        "base_authenticity": {"state": "authorized"},
+        "authenticity": {"required_scopes": ["ingest", "commit"]},
+    }
+    with pytest.raises(CredentialError, match="not authorized"):
+        empireo.empireo_review.confirm(service, report, "chosen")
