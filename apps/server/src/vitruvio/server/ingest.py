@@ -185,7 +185,9 @@ async def _enqueue(
     fingerprint = hashlib.sha256(
         json.dumps(request.model_dump(mode="json", exclude_defaults=True), sort_keys=True).encode()
     ).hexdigest()
-    bearer = _held_credentials()
+    from vitruvio.server.job_secrets import seal_fields
+
+    bearer = seal_fields(_held_credentials())
     # Hashed because the caller chooses it, and nothing needs to read it back.
     claim = IDEMPOTENCY_PREFIX + hashlib.sha256(idempotency_key.encode()).hexdigest() if idempotency_key else None
     async with client.pipeline(transaction=True) as pipe:

@@ -394,6 +394,9 @@ class Worker:
         values = cast(dict[str, str], self.client.hgetall(key))
         if not values or values["status"] in TERMINAL:
             return True
+        from vitruvio.server.job_secrets import reveal_fields
+
+        values = reveal_fields(values)
         try:
             attempts = _attempt_count(values.get("attempts", "0"))
             request = IngestionRequest.model_validate_json(values["request"])
@@ -485,7 +488,9 @@ class Worker:
         ran out fails at once, even if a repeated submission left a fresh one: waiting for the next claim would spend that one
         too, and submitting again starts the job right away.
         """
-        latest = cast(dict[str, str], self.client.hgetall(key))
+        from vitruvio.server.job_secrets import reveal_fields
+
+        latest = reveal_fields(cast(dict[str, str], self.client.hgetall(key)))
         latest.update(
             {
                 name: used[name]

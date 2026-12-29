@@ -1847,11 +1847,17 @@ async def test_a_retry_renews_the_delegation_until_the_job_finishes() -> None:
     request = _document_request("example/brain")
 
     key, _ = await _submit_again(client, request, "first")
+    from vitruvio.server.job_secrets import reveal
+
     assert await _submit_again(client, request, "second") == (key, "queued")
-    assert await client.hget(key, "registry_bearer") == "second"
+    stored = await client.hget(key, "registry_bearer")
+    assert isinstance(stored, str) and stored != "second"
+    assert reveal(stored) == "second"
     await client.hset(key, "status", "running")
     assert await _submit_again(client, request, "third") == (key, "running")
-    assert await client.hmget(key, "registry_bearer", "output_bearer") == ["third", "third-output"]
+    source, output = await client.hmget(key, "registry_bearer", "output_bearer")
+    assert isinstance(source, str) and isinstance(output, str)
+    assert (reveal(source), reveal(output)) == ("third", "third-output")
     for error in ("{}", json.dumps({"code": "INTERNAL"})):
         await client.hset(key, mapping={"status": "failed", "error": error})
         await client.hdel(key, "registry_bearer")

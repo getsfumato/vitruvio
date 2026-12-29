@@ -227,8 +227,11 @@ async def test_recovery_uses_the_output_token_even_after_the_source_one_expired(
     monkeypatch.setattr(BrainService, "push", lost)
     monkeypatch.setattr(worker, "resolve_remote", unreachable)
     state = _work(client)
+    from vitruvio.server.job_secrets import reveal
+
     assert state["status"] == "running"
-    assert state["output_bearer"] == "drafter"
+    assert state["output_bearer"] != "drafter"
+    assert reveal(state["output_bearer"]) == "drafter"
 
     monkeypatch.setattr(BrainService, "push", push)
     monkeypatch.setattr(worker, "resolve_remote", find)
