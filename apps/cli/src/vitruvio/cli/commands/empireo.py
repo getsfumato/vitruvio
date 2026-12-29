@@ -8,6 +8,7 @@ import os
 import re
 import socket
 import sys
+import tempfile
 import time
 import webbrowser
 from http.client import HTTPConnection, HTTPException, HTTPSConnection
@@ -17,7 +18,7 @@ from urllib.parse import urlencode, urlsplit
 
 from cyclopts import App
 
-from vitruvio.cli import render
+from vitruvio.cli import empireo_review, render
 from vitruvio.cli.context import current
 from vitruvio.kernel import CredentialError, ExitCode, credentials_file
 from vitruvio.runtime import registry
@@ -46,7 +47,13 @@ def _url(url: str) -> str:
 
 
 def _call(
-    url: str, *, form: dict[str, str] | None = None, token: str | None = None, method: str = "GET"
+    url: str,
+    *,
+    form: dict[str, str] | None = None,
+    token: str | None = None,
+    method: str = "GET",
+    payload: dict[str, Any] | None = None,
+    listing: bool = False,
 ) -> dict[str, Any]:
     parts = urlsplit(_url(url))
     connection = HTTPSConnection if parts.scheme == "https" else HTTPConnection
@@ -61,9 +68,13 @@ def _call(
         headers["Authorization"] = "Bearer " + token
         if method == "POST":
             headers["Content-Type"] = "application/json"
-            body = json.dumps({"hostname": re.sub("[^A-Za-z0-9_.-]", "-", socket.gethostname())[:80]})
+            body = json.dumps(
+                payload
+                if payload is not None
+                else {"hostname": re.sub("[^A-Za-z0-9_.-]", "-", socket.gethostname())[:80]}
+            )
     try:
-        client.request(method, parts.path or "/", body, headers)
+        client.request(method, (parts.path or "/") + ("?" + parts.query if parts.query else ""), body, headers)
         response = client.getresponse()
         if response.status == 204:
             return {}
@@ -72,11 +83,13 @@ def _call(
                 f"Empireo request refused ({response.status})",
                 hint="check the host and complete onboarding in the browser",
             )
-        data = json.loads(response.read(65536))
+        data = json.loads(response.read(1024 * 1024))
     except (OSError, HTTPException, ValueError):
         raise CredentialError("Empireo connection failed", hint="check the host and retry") from None
     finally:
         client.close()
+    if listing and isinstance(data, list):
+        return {"requests": data}
     if not isinstance(data, dict):
         raise CredentialError("invalid Empireo response")
     return data
@@ -209,3 +222,85 @@ def whoami(*, host: str | None = None) -> ExitCode:
 def status(*, host: str | None = None) -> ExitCode:
     """Show the local credential source."""
     return _report(host, "empireo.status")
+
+
+def _inbox(host: str | None, code: str | None = None) -> tuple[str, str, str]:
+    origin, profile, credential = _read(host)
+    api = profile["api"].rstrip("/")
+    if not api.startswith(origin + "/") or urlsplit(api).query or urlsplit(api).fragment:
+        raise CredentialError("unexpected Empireo API origin")
+    if code is not None and not re.fullmatch(r"[A-F0-9]{16}", code):
+        raise CredentialError("expected a 16-character request code")
+    return api + "/signing-requests" + ("/" + code if code else ""), credential.token.reveal(), profile["registry"]
+
+
+def _public(data: dict[str, Any]) -> dict[str, Any]:
+    return {k: data[k] for k in ("code", "status", "repository", "tag", "snapshot", "expires_at") if k in data}
+
+
+@app.command(name="requests")
+def requests(*, host: str | None = None, offset: int = 0) -> ExitCode:
+    """List a page of signing requests for the signed-in account."""
+    url, token, _ = _inbox(host)
+    page = _call(f"{url}?offset={offset}", token=token, listing=True)
+    rows = [_public(row) for row in page["requests"]]
+    return current().console.emit("empireo.requests", {"requests": rows}, lines=[json.dumps(row) for row in rows])
+
+
+@app.command(name="reject")
+def reject(code: str, *, host: str | None = None) -> ExitCode:
+    """Reject a pending request without signing or publishing."""
+    url, token, _ = _inbox(host, code)
+    result = _call(url + "/reject", token=token, method="POST", payload={})
+    if result.get("status") != "rejected" or result.get("code") != code:
+        raise CredentialError("rejection was not confirmed")
+    return current().console.emit("empireo.reject", _public(result), lines=[f"Rejected {code}"])
+
+
+def _review(code: str, host: str | None, key: str | None) -> ExitCode:
+    url, token, registry_host = _inbox(host, code)
+    data = _call(url + "/review-access", token=token, method="POST", payload={})
+    empireo_review.validate(data, registry_host, code)
+    with tempfile.TemporaryDirectory(prefix="vitruvio-review-") as directory:
+        service, report = empireo_review.inspect(Path(directory), data)
+        if key is None:
+            return current().console.emit("empireo.review", report, lines=json.dumps(report, indent=2).splitlines())
+        empireo_review.confirm(service, report, key)
+        binding = {
+            k: report[k]
+            for k in ("id", "code", "repository", "tag", "base_digest", "draft_digest", "snapshot", "confirmation")
+        }
+        binding["fingerprint"] = key
+        challenge = _call(url + "/challenge", token=token, method="POST", payload=binding)
+        if challenge.get("binding") != binding or not challenge.get("nonce"):
+            raise CredentialError("the signing request changed")
+        record = service.auth_sign(key, snapshot=report["snapshot"])
+        if record.get("snapshot") != report["snapshot"] or record.get("key") != key:
+            raise CredentialError("unexpected signature identity")
+        result = _call(
+            url + "/signatures", token=token, method="POST", payload={"nonce": challenge["nonce"], "signature": record}
+        )
+    for _ in range(10):
+        if result.get("code") != code or result.get("snapshot") != report["snapshot"]:
+            raise CredentialError("unexpected publication response")
+        if result.get("status") != "publishing":
+            break
+        time.sleep(1)
+        result = _call(url, token=token)
+    if result.get("status") not in ("approved", "signing", "publishing"):
+        raise CredentialError("signature acceptance was not confirmed")
+    return current().console.emit("empireo.approve", _public(result), lines=[f"{code}: {result['status']}"])
+
+
+@app.command(name="review")
+def review(code: str, *, host: str | None = None) -> ExitCode:
+    """Verify both manifests and recompute the proposed changes in a temporary workspace."""
+    return _review(code, host, None)
+
+
+@app.command(name="approve")
+def approve(code: str, *, key: str, host: str | None = None) -> ExitCode:
+    """Review a draft and interactively sign its exact snapshot with an SSH agent key."""
+    if not key or not sys.stdin.isatty() or not sys.stderr.isatty():
+        raise CredentialError("approval requires a key fingerprint and an interactive terminal")
+    return _review(code, host, key)
