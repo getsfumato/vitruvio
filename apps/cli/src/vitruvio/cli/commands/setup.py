@@ -79,8 +79,8 @@ def setup(
         from vitruvio.cli.tui import BrainBrowser
         from vitruvio.cli.tui.selection import open_selection
 
-        name = outcome.brain
-        opened = open_selection(outcome.config_file, name)
+        # By its path when it has no name. Without either, a brain named by the environment would open instead.
+        opened = open_selection(outcome.config_file, outcome.brain or str(outcome.layout))
         BrainBrowser(
             opened["service"],
             brain=str(opened["brain"]),
@@ -93,6 +93,8 @@ def setup(
     pairs: list[tuple[str, object]] = [("wrote", outcome.config_file)]
     if outcome.created:
         pairs.insert(0, ("created", outcome.layout))
+    for note in outcome.notes:
+        console.warn(note)
     return console.emit("setup", view=render.fields(pairs))
 
 

@@ -45,6 +45,9 @@ IMAGE_PROVIDERS = {
     ),
 }
 
+LOCAL = frozenset({"ollama", "local-st", "local-siglip"})
+"""Providers that run here unless somebody gives them another address."""
+
 STATE_WORDS = {
     State.READY: ("ready", "ok"),
     State.NO_KEY: ("needs a key", "warn"),
@@ -280,6 +283,8 @@ class ModelForm(Vertical):
             raise ValueError("Choose a question prompt or write the text before each, not both.")
         started = self.start
         kept = started if started is not None and started.provider == self.provider else None
+        # What this form does not ask for is not an answer. It stays as the file has it.
+        unasked = kept if kept is not None and self.which != "text" else EmbedderSpec(provider="", model="")
         return EmbedderSpec(
             provider=self.provider,
             model=self._typed("model") or "",
@@ -287,22 +292,28 @@ class ModelForm(Vertical):
             runtime_model=kept.runtime_model if kept is not None and kept.model == self._typed("model") else None,
             revision=self._typed("revision"),
             dims=numbers["dims"],
-            batch=numbers["batch"],
+            batch=numbers["batch"] or unasked.batch,
             device=self._typed("device"),
-            base_url=self._typed("base_url"),
-            prompt=prompt,
-            query_prefix=prefixes["query_prefix"],
-            document_prefix=prefixes["document_prefix"],
+            base_url=self._typed("base_url") or unasked.base_url,
+            prompt=prompt or unasked.prompt,
+            query_prefix=prefixes["query_prefix"] or unasked.query_prefix,
+            document_prefix=prefixes["document_prefix"] or unasked.document_prefix,
             options=kept.options if kept is not None else {},
         )
 
     # --- Filling in -------------------------------------------------------------
 
+    def _elsewhere(self) -> bool:
+        """Whether the model runs at an address somebody gave, which nothing on this computer says anything about."""
+        if self.query(f"#{self.which}-base_url"):
+            return self._typed("base_url") is not None
+        return self.filled is not None and self.filled.base_url is not None
+
     def _label(self, provider: str) -> Text:
         name = self.providers.get(provider, (provider, ""))[0]
         status = self.statuses.get(provider)
         label = Text(f"{name:<24}")
-        if provider in {NONE, "hashing", "openai-compatible"}:
+        if provider in {NONE, "hashing", "openai-compatible"} or (provider == self.provider and self._elsewhere()):
             return label  # Nothing on this machine decides whether these work.
         if status is None:
             return label.append("checking", style="muted")
@@ -312,20 +323,20 @@ class ModelForm(Vertical):
     def know(self, statuses: dict[str, ProviderStatus]) -> None:
         """Take what the machine answered, and show it."""
         self.statuses = statuses
+        self._relabel()
+        self._offer()
+
+    def _relabel(self) -> None:
         for button in self.query(RadioButton):
             button.label = self._label(button.name or "")
-        self._offer()
 
     def _models(self) -> tuple[SuggestedModel, ...]:
         return suggested(self.provider)
 
     def _offer(self) -> None:
         """Refill the menu of models for the provider in use, and say what choosing it means."""
-        status = self.statuses.get(self.provider)
-        about = Text(self.providers.get(self.provider, ("", ""))[1])
-        if status is not None and status.fix:
-            about.append(f"\nTo use it, {status.fix}.", style="warn")
-        self.query_one(f"#{self.which}-about", Static).update(about)
+        self._say_about()
+        status = None if self._elsewhere() else self.statuses.get(self.provider)
         plain = self.provider in {NONE, "hashing"}
         self.query_one(f"#{self.which}-picked").display = not plain
         if plain:
@@ -350,12 +361,29 @@ class ModelForm(Vertical):
         self._name_shown(chosen)
         self._pull_hint()
 
+    def _say_about(self) -> None:
+        """What choosing this provider means, where the text goes, and what it still needs."""
+        elsewhere = self._elsewhere()
+        about = Text(self.providers.get(self.provider, ("", ""))[1])
+        if elsewhere and self.provider in LOCAL:
+            about = Text("Finds by meaning. Sends the text of your files to the address below.")
+        status = None if elsewhere else self.statuses.get(self.provider)
+        if status is not None and status.fix:
+            about.append(f"\nTo use it, {status.fix}.", style="warn")
+        self.query_one(f"#{self.which}-about", Static).update(about)
+
     def _pull_hint(self) -> None:
         """An Ollama model that is not here yet needs one command, so give it before trying fails."""
         status = self.statuses.get("ollama")
         model = self._typed("model")
         said = self.query_one(f"#{self.which}-tried", Static)
-        missing = self.provider == "ollama" and status is not None and status.ready and model not in status.installed
+        missing = (
+            self.provider == "ollama"
+            and not self._elsewhere()
+            and status is not None
+            and status.ready
+            and model not in status.installed
+        )
         said.update(Text(f"Pull it first: ollama pull {model}", style="warn") if missing and model else "")
 
     def _name_shown(self, chosen: str) -> None:
@@ -415,13 +443,17 @@ class ModelForm(Vertical):
                 self.query_one(f"#{self.which}-model", Input).focus()
             else:
                 self._fill(EmbedderSpec(provider=self.provider, model=chosen))
-                self._measure_width(chosen)
+                if not self._elsewhere():
+                    self._measure_width(chosen)
             self._pull_hint()
         self.post_message(self.Changed())
 
     @on(Input.Changed)
     def _detail_changed(self, event: Input.Changed) -> None:
         event.stop()
+        if event.input.id == f"{self.which}-base_url":
+            self._relabel()
+            self._say_about()
         self.post_message(self.Changed())
 
     @work(thread=True, exclusive=True, group="width")

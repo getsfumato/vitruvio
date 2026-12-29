@@ -189,8 +189,8 @@ class SetupScreen(Screen["Outcome | None"]):
         from vitruvio.runtime.readiness import audio_checks, provider_statuses, signing_keys
 
         providers = [name for name in TEXT_PROVIDERS if name != "hashing"]
-        found = provider_statuses([*providers, "local-siglip"])
         keys = signing_keys()
+        found = provider_statuses([*providers, "local-siglip"])
         checks = audio_checks()
         self.app.call_from_thread(self.call_later, self._looked, found, keys, checks)
 
@@ -220,6 +220,10 @@ class SetupScreen(Screen["Outcome | None"]):
         if step not in self.built:
             self.built.add(step)
             await page.mount(*getattr(self, f"_{step}_step")())
+            if step == "brain":
+                self._offer_keys()
+        elif step in {"brain", "text", "images", "audio"}:
+            self._look_around()  # Somebody sent to another terminal to fix something comes back to see it fixed.
         self.query_one("#pages", ContentSwitcher).current = f"step-{step}"
         self.refresh_bindings()
         self.refresh_state()
@@ -276,7 +280,7 @@ class SetupScreen(Screen["Outcome | None"]):
     def _answered(self) -> bool:
         """Whether leaving would lose something somebody typed."""
         self._collect()
-        return bool(self.draft.brain or self.draft.project) if self.draft.creating else bool(setup.changes(self.draft))
+        return bool(self.draft.brain or self.draft.project) if self.draft.creating else setup.unsaved(self.draft)
 
     async def action_review(self) -> None:
         """Keep every default from here on and go to the end."""
@@ -412,7 +416,10 @@ class SetupScreen(Screen["Outcome | None"]):
         draft = self.draft
         draft.project, draft.brain = self._text_of("project"), self._text_of("brain")
         draft.description = self._text_of("description")
-        draft.parent = Path(self._text_of("parent") or ".").expanduser().absolute()
+        try:
+            draft.parent = Path(self._text_of("parent") or ".").expanduser().absolute()
+        except RuntimeError:  # `~somebody`, on the way to being typed or for a user this computer does not have
+            self.unreadable["parent"] = "This folder starts with a user this computer does not have."
         if draft.base.actor.id is None:
             draft.actor = self._text_of("actor")
         pressed = self.query_one("#governed", RadioSet).pressed_button
@@ -512,7 +519,7 @@ class SetupScreen(Screen["Outcome | None"]):
         last = self.step == "review"
         go_on = self.query_one("#next", Button)
         go_on.label = ("Create brain" if self.draft.creating else "Save") if last else "Next"
-        idle = last and not found and not self.draft.creating and not setup.changes(self.draft)
+        idle = last and not found and not setup.unsaved(self.draft)
         if last and found:
             go_on.label = f"Go to {STEPS[self._step_of(next(iter(found)))][0]}"
         go_on.disabled = self.writing or idle
@@ -578,14 +585,17 @@ class SetupScreen(Screen["Outcome | None"]):
         if "brain" not in self.built or self.keys is None:
             return
         menu = self.query_one("#signing-key", Select)
+        chosen = menu.value
         menu.prompt = "Choose a key" if self.keys else "No key found"
         menu.set_options([(key, key) for key in self.keys])
-        if len(self.keys) == 1:
+        if chosen in self.keys:
+            menu.value = chosen
+        elif len(self.keys) == 1:
             menu.value = self.keys[0]
         self.query_one("#key-help", Static).update(
             "Losing this key later means nobody can change who may sign."
             if self.keys
-            else "ssh-agent offers no Ed25519 key. Add one with `ssh-add ~/.ssh/id_ed25519` and open setup again."
+            else "ssh-agent offers no Ed25519 key. Add one with `ssh-add ~/.ssh/id_ed25519`, then leave this step and come back."
         )
 
     def _show_checks(self) -> None:
@@ -614,14 +624,21 @@ class SetupScreen(Screen["Outcome | None"]):
         if shared and beyond:
             said.append(f"These settings also change for {', '.join(shared)}.")
         for spec in (draft.text, draft.vision):
-            status = self.statuses.get(spec.provider) if spec is not None else None
+            # A model at another address says nothing about this computer, nor this computer about it.
+            here = spec is not None and spec.base_url is None
+            status = self.statuses.get(spec.provider) if spec is not None and here else None
             if status is not None and status.fix:
                 said.append(f"{model_words(spec)} cannot run yet: {status.fix}.")
         if draft.values["ingest.audio.enabled"] and self.checks and not all(check.ok for check in self.checks):
             said.append("Recordings cannot be transcribed yet. The Recordings step lists what is missing.")
         if setup.loses_comments(draft):
             said.append(f"Comments in {draft.destination.name} will be lost.")
-        if {"embedding.text", "embedding.vision", "index"} & set(changed) and not draft.creating:
+        originals = draft.base.policy.canonical_drop_allowed
+        if "policy.profile" in changed and originals is not None:
+            may = "may" if originals else "may not"
+            said.append(f"Originals {may} be deleted whatever you choose: canonical_drop_allowed is set in the file.")
+        moved = draft.text != draft.started_text or {"embedding.vision", "index"} & set(changed)
+        if moved and not draft.creating:
             said.append("The search index has to be rebuilt afterwards.")
         return said
 
@@ -665,6 +682,8 @@ class SetupScreen(Screen["Outcome | None"]):
                 parts += [*(Text(f"! {line}", style="warn") for line in warnings), Text("")]
             if draft.creating or changed:
                 parts.append(Text(f"Writes {draft.destination}", style="muted"))
+            elif setup.unsaved(draft):
+                parts.append(Text("Clears the text model this computer had chosen for itself.", style="muted"))
             else:
                 parts.append(Text("Nothing is different, so there is nothing to save.", style="muted"))
         self.query_one("#review", Static).update(Group(*parts))
@@ -715,6 +734,7 @@ class SetupScreen(Screen["Outcome | None"]):
         else:
             lines.append(Text("The new settings apply from the next search."))
         lines += [Text(""), Text(str(outcome.layout if outcome.created else outcome.config_file), style="muted")]
+        lines += [Text(f"! {note}", style="warn") for note in outcome.notes]
         buttons = []
         if outcome.created:
             buttons.append(Button("Open it", id="open", variant="primary"))
@@ -776,6 +796,10 @@ class SetupApp(App["Outcome | None"]):
 
     def on_mount(self) -> None:
         self.push_screen(SetupScreen(**self.arguments), self.exit)  # type: ignore[arg-type]
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """Not leave while the brain is being written: what was made would go unreported."""
+        return not (action == "quit" and isinstance(self.screen, SetupScreen) and self.screen.writing)
 
 
 __all__ = ["STEPS", "SetupApp", "SetupScreen", "model_words"]

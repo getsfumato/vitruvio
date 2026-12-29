@@ -11,7 +11,9 @@ from the file is written, so accepting every default leaves a file as short as `
 
 from __future__ import annotations
 
+import math
 import os
+import re
 import shutil
 import subprocess
 from collections.abc import Mapping
@@ -19,6 +21,7 @@ from dataclasses import dataclass, field
 from enum import StrEnum
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from pydantic import ValidationError
 
@@ -47,6 +50,10 @@ from vitruvio.kernel import (
 )
 
 MIB = 1 << 20
+LONGEST_NAME = 64
+NAME_RULE = "Use up to 64 lowercase letters, digits and single dashes, such as lecture-notes."
+QUOTED = re.compile(r'"""[\s\S]*?"""|' + r"'''[\s\S]*?'''" + r'|"(?:\\.|[^"\\\n])*"' + r"|'[^'\n]*'")
+"""A TOML string in any of its four forms."""
 
 
 class Target(StrEnum):
@@ -406,6 +413,7 @@ class Outcome:
         written (tuple[str, ...]): The keys that were changed.
         reindex (bool): Whether the brain's index was built with a model or precision that is no longer the declared one.
         open (bool): Whether to open it next.
+        notes (tuple[str, ...]): What was left undone after everything that matters was written.
     """
 
     config_file: Path
@@ -415,6 +423,7 @@ class Outcome:
     written: tuple[str, ...]
     reindex: bool = False
     open: bool = False
+    notes: tuple[str, ...] = ()
 
 
 def start(target: Target, config_file: Path | None, *, parent: Path | None = None, layout: Path | None = None) -> Draft:
@@ -474,6 +483,14 @@ def model_problem(spec: EmbedderSpec) -> str | None:
 
     if not spec.model.strip():
         return "Name the model."
+    if spec.base_url:
+        try:
+            address = urlsplit(spec.base_url)
+        except ValueError:
+            return "That address is not one a server can have."
+        if address.username or address.password or address.query or address.fragment:
+            # The file is shared and committed. A key belongs in the environment, where every provider reads it.
+            return "Leave passwords, keys and parameters out of the address. The file is shared."
     try:
         validate_spec(spec)
     except EmbedderUnavailableError as error:
@@ -491,19 +508,24 @@ def _name_problems(draft: Draft) -> dict[str, str]:
         found["brain"] = "Name the brain."
     elif draft.target is Target.ADD and draft.brain in draft.base.brains:
         found["brain"] = f"This project already has a brain called {draft.brain}."
+    elif "." in draft.brain or len(draft.brain) > LONGEST_NAME:
+        # A dotted name would be read as two keys where the file is written by dotted key.
+        found["brain"] = NAME_RULE
     else:
         try:
             ProjectConfig(brains={draft.brain: NamedBrainSpec(path="./brain")})
         except ValidationError:
-            found["brain"] = "Use lowercase letters, digits and single dashes, such as lecture-notes."
+            found["brain"] = NAME_RULE
     if draft.target is not Target.PROJECT:
         return found
     if not draft.project:
         return {**found, "project": "Name the project."}
+    if len(draft.project) > LONGEST_NAME:
+        return {**found, "project": NAME_RULE}
     try:
         ProjectSpec(name=draft.project)
     except ValidationError:
-        return {**found, "project": "Use lowercase letters, digits and single dashes, such as coursework."}
+        return {**found, "project": NAME_RULE}
     registered = known_projects().get(draft.project)
     if registered is not None and registered.is_file() and registered.resolve() != draft.destination.resolve():
         found["project"] = f"Another project is called {draft.project}, at {registered.parent}."
@@ -524,8 +546,11 @@ def _place_problems(draft: Draft) -> dict[str, str]:
 
 def _brain_problems(draft: Draft) -> dict[str, str]:
     """What is wrong with the answers of the brain step."""
-    found = _name_problems(draft)
-    found = found or _place_problems(draft)
+    try:
+        found = _name_problems(draft) or _place_problems(draft)
+    except OSError as error:
+        # Asked on every keystroke, so a folder nobody may look into is an answer to correct and not a failure.
+        found = {"parent": f"This folder cannot be used: {error.strerror or error}."}
     if not draft.actor:
         found["actor"] = "Say who writes into this brain."
     elif not is_actor_id(draft.actor):
@@ -533,7 +558,9 @@ def _brain_problems(draft: Draft) -> dict[str, str]:
     if draft.governed is None:
         found["governed"] = "Choose one. This cannot be changed later."
     elif draft.governed and not draft.signing_key:
-        found["governed"] = "Choose the key that signs. Add one with `ssh-add`, then come back to this step."
+        found["governed"] = (
+            "Choose the key that signs. Add one with `ssh-add` in another terminal, then come back to this step."
+        )
     return found
 
 
@@ -619,11 +646,22 @@ def changes(draft: Draft) -> dict[str, Any]:
     return written
 
 
+def unsaved(draft: Draft) -> bool:
+    """
+    Whether saving would do anything.
+
+    More than whether the file changes: going back to what the file says, on a computer that chose another model for
+    itself, changes no key and still has that choice to clear.
+    """
+    return draft.creating or bool(changes(draft)) or draft.text != draft.started_text
+
+
 def loses_comments(draft: Draft) -> bool:
     """Whether writing would drop comments somebody put in the file."""
     if not draft.destination.is_file() or (draft.target is Target.SETTINGS and not changes(draft)):
         return False
-    return any(line.lstrip().startswith("#") for line in draft.destination.read_text(encoding="utf-8").splitlines())
+    # A `#` inside quotes is part of a value. Everywhere else it begins a comment, at the end of a line as well.
+    return "#" in QUOTED.sub("", draft.destination.read_text(encoding="utf-8"))
 
 
 def _indexed(layout: Path | None) -> bool:
@@ -637,14 +675,27 @@ def _create(draft: Draft) -> ResolvedConfig:
     """Make the layout, and declare it in its project."""
     from vitruvio.runtime import BrainService
 
-    config = resolve_config(brain=draft.new_layout, config=draft.destination, require_layout=False, declaring=True)
+    # Said outright, because the environment outranks the file: a shell that names another actor would otherwise put
+    # that one in the trust root of a governed brain, while the file and the person name this one.
+    actor = draft.base.actor.id or draft.actor
+    kind = draft.base.actor.kind if draft.base.actor.id else "human"
+    config = resolve_config(
+        brain=draft.new_layout,
+        config=draft.destination,
+        actor_id=actor,
+        actor_kind=kind,
+        require_layout=False,
+        declaring=True,
+    )
     BrainService(config).init(
         governed=bool(draft.governed),
         sign_with=(draft.signing_key,) if draft.governed and draft.signing_key else (),
         write_config=False,
     )
     if draft.target is not Target.STANDALONE:
-        project = resolve_config(config=draft.destination, require_brain=False, declaring=True)
+        project = resolve_config(
+            config=draft.destination, actor_id=actor, actor_kind=kind, require_brain=False, declaring=True
+        )
         BrainService(project).add_brain(
             draft.brain, path=f"./brains/{draft.brain}", description=draft.description or None, create=False
         )
@@ -690,14 +741,20 @@ def apply(draft: Draft) -> Outcome:
     if not draft.creating:
         if written:
             update_config_values(destination, written)
-        moved = bool({"embedding.text", "embedding.vision", "index"} & set(written))
+        moved = draft.text != draft.started_text or bool({"embedding.vision", "index"} & set(written))
+        notes: tuple[str, ...] = ()
         if draft.layout is not None and draft.text != draft.started_text:
             # A choice made for this machine alone would keep answering in place of the model just declared.
-            forget_embedding_choice(draft.layout)
+            try:
+                forget_embedding_choice(draft.layout)
+            except (OSError, VitruvioError) as error:
+                notes = (f"This computer still uses the text model it had chosen for itself: {error}",)
         name = next(
             (name for name in draft.base.brains if draft.base.brain_path(name) == draft.layout and draft.layout), None
         )
-        return Outcome(destination, name, draft.layout, False, tuple(written), reindex=moved and _indexed(draft.layout))
+        return Outcome(
+            destination, name, draft.layout, False, tuple(written), moved and _indexed(draft.layout), notes=notes
+        )
 
     if draft.new_layout.exists():
         # Undoing a failure deletes the new layout, so one that was already there must never get that far.
@@ -712,12 +769,17 @@ def apply(draft: Draft) -> Outcome:
         _undo(draft, before, had_folder=had_folder)
         raise
 
-    document = load_project(destination)
-    if document.project.name:
-        register_project(document.project.name, destination)
     named = None if draft.target is Target.STANDALONE else draft.brain
-    remember_brain(draft.new_layout, project=selection_key(document), name=named)
-    return Outcome(destination, named, draft.new_layout, True, tuple(written))
+    left: tuple[str, ...] = ()
+    try:
+        document = load_project(destination)
+        if document.project.name:
+            register_project(document.project.name, destination)
+        remember_brain(draft.new_layout, project=selection_key(document), name=named)
+    except (OSError, VitruvioError) as error:
+        # The brain is complete, and may be signed. Not finding it by name later is no reason to delete it.
+        left = (f"This computer could not remember where it is, so name it with --brain: {error}",)
+    return Outcome(destination, named, draft.new_layout, True, tuple(written), notes=left)
 
 
 def siblings(draft: Draft) -> list[str]:
@@ -752,16 +814,17 @@ def parse(setting: Setting, typed: str, *, current: Any = None) -> Any:
         if setting.optional:
             return None
         raise ValueError("This needs a value.")
+    if setting.kind is Kind.TEXT:
+        return text
     try:
-        if setting.kind is Kind.INTEGER:
-            return int(text)
-        if setting.kind is Kind.DECIMAL:
-            return float(text)
-        if setting.kind is Kind.MEBIBYTES:
-            return round(float(text) * MIB)
+        number = int(text) if setting.kind is Kind.INTEGER else float(text)
     except ValueError:
         raise ValueError("This needs a number.") from None
-    return text
+    if not math.isfinite(number):
+        raise ValueError("This needs a number.")
+    if number < 0:
+        raise ValueError("This cannot be below zero.")
+    return round(number * MIB) if setting.kind is Kind.MEBIBYTES else number
 
 
 def show(setting: Setting, value: Any) -> str:
@@ -821,4 +884,5 @@ __all__ = [
     "show",
     "siblings",
     "start",
+    "unsaved",
 ]
