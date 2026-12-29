@@ -49,7 +49,7 @@ import json
 import os
 import tempfile
 import tomllib
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from pathlib import Path
 from typing import Any, TypeVar
 from urllib.parse import urlsplit
@@ -116,6 +116,23 @@ def remember_embedding_choice(brain: Path, spec: EmbedderSpec) -> Path:
 
     _, path = _mutate_state(remember)
     return path
+
+
+def forget_embedding_choice(brain: Path) -> bool:
+    """Drop this machine's runtime choice for one brain, so its shared declaration applies again."""
+    key = _embedding_choice_key(brain)
+
+    def forget(state: dict[str, Any]) -> tuple[bool, bool]:
+        existing = state.get("embedding_choices", {})
+        choices = dict(existing) if isinstance(existing, dict) else {}
+        if key not in choices:
+            return False, False
+        del choices[key]
+        state["embedding_choices"] = choices
+        return True, True
+
+    forgotten, _ = _mutate_state(forget)
+    return forgotten
 
 
 def known_projects() -> dict[str, Path]:
@@ -515,6 +532,26 @@ def update_config(path: Path, key: str, value: Any) -> Path:
     Raises:
         ConfigError: If an intermediate key exists and is not a table, or if the result does not validate.
     """
+    return update_config_values(path, {key: value})
+
+
+def update_config_values(path: Path, values: Mapping[str, Any]) -> Path:
+    """
+    Set several dotted keys in one write, so the file never holds half of them.
+
+    Validated once, after the last key. Setting them one at a time would refuse a pair that is only valid together
+    and, when the third of five was refused, leave the first two behind.
+
+    Args:
+        path (Path): The file to update. Created if absent.
+        values (Mapping[str, Any]): Dotted key to value. ``None`` removes the key.
+
+    Returns:
+        Path: The file written.
+
+    Raises:
+        ConfigError: If an intermediate key exists and is not a table, or if the result does not validate.
+    """
     document: dict[str, Any] = {}
     if path.is_file():
         try:
@@ -522,30 +559,32 @@ def update_config(path: Path, key: str, value: Any) -> Path:
         except tomllib.TOMLDecodeError as error:
             raise ConfigError(f"{path} is not valid TOML: {error}") from error
 
-    parts = key.split(".")
-    cursor = document
-    for part in parts[:-1]:
-        existing = cursor.setdefault(part, {})
-        if not isinstance(existing, dict):
-            raise ConfigError(f"{key} cannot be set: {part} is a value, not a table")
-        cursor = existing
+    for key, value in values.items():
+        parts = key.split(".")
+        cursor = document
+        for part in parts[:-1]:
+            existing = cursor.setdefault(part, {})
+            if not isinstance(existing, dict):
+                raise ConfigError(f"{key} cannot be set: {part} is a value, not a table")
+            cursor = existing
 
-    if value is None:
-        cursor.pop(parts[-1], None)
-    else:
-        cursor[parts[-1]] = value
+        if value is None:
+            cursor.pop(parts[-1], None)
+        else:
+            cursor[parts[-1]] = value
 
     # Validate before writing. A config file that the next command refuses to parse is a worse outcome than
     # a rejected `config set`.
+    named = ", ".join(values)
     try:
         ProjectConfig(**document)
     except ActorIdError as error:
-        raise ActorIdInvalidError(f"setting {key} would make {path} invalid -- {error}") from error
+        raise ActorIdInvalidError(f"setting {named} would make {path} invalid -- {error}") from error
     except ValidationError as error:
         details = "; ".join(
             f"{'.'.join(str(part) for part in issue['loc'])}: {issue['msg']}" for issue in error.errors()
         )
-        raise ConfigError(f"setting {key} would make {path} invalid -- {details}") from error
+        raise ConfigError(f"setting {named} would make {path} invalid -- {details}") from error
 
     path.parent.mkdir(parents=True, exist_ok=True)
     temporary = path.with_suffix(".toml.tmp")
@@ -638,8 +677,8 @@ def _brain_from_layers(  # noqa: PLR0911, PLR0912
     raise BrainNotSelectedError(
         "no brain is selected",
         hint=(
-            'pass --brain NAME or --brain PATH, set VITRUVIO_BRAIN, add [brain] path = "./brain" to a '
-            "vitruvio.toml, or run `vitruvio brain use` once"
+            "run `vitruvio setup` to create one, or pass --brain NAME or --brain PATH, set VITRUVIO_BRAIN, add "
+            '[brain] path = "./brain" to a vitruvio.toml, or run `vitruvio brain use` once'
         ),
     )
 

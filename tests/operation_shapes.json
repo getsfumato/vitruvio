@@ -430,7 +430,8 @@
         "bool"
       ],
       "description": [
-        "null"
+        "null",
+        "str"
       ],
       "name": [
         "str"

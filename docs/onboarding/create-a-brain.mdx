@@ -5,6 +5,23 @@ description: "Standalone or inside a project, then one of four recipes, then two
 
 {/* Mirrors the recipes in skills/vitruvio-onboarding/SKILL.md. Change both. */}
 
+## The short way
+
+```bash
+vitruvio setup
+```
+
+It asks what the brain is called, who writes into it and whether its versions are signed. Then it shows what it would
+use for text search, images, recordings, retention and publishing, each with a default you can keep. It says which
+models this computer can run, and how to get the ones it cannot. Nothing is written until you confirm the review.
+
+Press `ctrl+r` to keep the remaining defaults and go to the review. Inside a project, the new brain can join it.
+
+`vitruvio setup --settings` changes the same settings of a project you already have. When a change affects the index,
+it offers to rebuild it.
+
+The rest of this page explains those decisions, and gives the commands a script or an agent uses instead.
+
 ## Standalone, or in a project?
 
 A brain is the unit of *publication*: if somebody might want one subject without the others, those are separate

@@ -26,6 +26,7 @@ from vitruvio.kernel import (
     remember_embedding_choice,
     resolve,
     update_config,
+    update_config_values,
 )
 
 
@@ -409,6 +410,22 @@ class TestState:
         path.parent.mkdir(parents=True, exist_ok=True)
         path.write_text("not [ valid toml")
         assert read_state() == {}
+
+
+class TestUpdateConfigValues:
+    def test_several_keys_land_together_or_not_at_all(self, tmp_path: Path) -> None:
+        target = tmp_path / "vitruvio.toml"
+        update_config_values(target, {"actor.id": "alex@example.com", "planner.rrf_k": 10})
+        before = target.read_bytes()
+        with pytest.raises(ConfigError):
+            update_config_values(target, {"planner.rrf_k": 20, "policy.profile": "no-such-profile"})
+        assert target.read_bytes() == before
+
+    def test_none_takes_a_key_away(self, tmp_path: Path) -> None:
+        target = tmp_path / "vitruvio.toml"
+        update_config_values(target, {"actor.id": "alex@example.com", "project.name": "coursework"})
+        update_config_values(target, {"project.name": None})
+        assert load_project(target).project.name is None
 
 
 class TestUpdateConfig:

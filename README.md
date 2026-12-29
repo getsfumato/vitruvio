@@ -14,6 +14,12 @@ curl -fsSL https://vitruvio.sh/install.sh | sh
 vitruvio --version
 ```
 
+Then create a brain. It asks a few questions and offers a default for the rest:
+
+```console
+vitruvio setup
+```
+
 ## Skills for your agent
 
 ```console

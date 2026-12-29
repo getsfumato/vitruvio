@@ -30,6 +30,15 @@ The installer reads four variables:
 | `VITRUVIO_BIN_DIR` | where the command lands (default `~/.local/bin`) |
 | `VITRUVIO_NO_MODIFY_PATH=1` | skip the `PATH` hint |
 
+## Create your first brain
+
+```bash
+vitruvio setup
+```
+
+It asks for a name and who writes, and offers a default for almost everything else.
+[Create a brain](/onboarding/create-a-brain) explains each decision.
+
 ## Extras
 
 The base install carries no model. That is intentional: the default text embedder is `hashing:bow`, which needs
