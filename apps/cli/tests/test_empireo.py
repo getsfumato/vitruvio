@@ -238,7 +238,7 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
     def request(url, **kwargs):
         calls.append(url)
         if url.endswith("/challenge"):
-            return {"binding": kwargs["payload"], "nonce": "single-use"}
+            return {"binding": kwargs["payload"], "nonce": "a" * 43}
         if url.endswith("/signatures"):
             assert kwargs["payload"]["signature"]["snapshot"] == data["snapshot"]
             return {**data, "status": "approved"}
@@ -306,3 +306,33 @@ def test_one_key_must_authorize_every_required_scope_before_confirmation(scopes)
     }
     with pytest.raises(CredentialError, match="not authorized"):
         empireo.empireo_review.confirm(service, report, "chosen")
+
+
+@pytest.mark.parametrize("nonce", [None, True, 1, [], {}, "", " ", "a" * 42, "a" * 44, "!" * 43])
+def test_malformed_challenges_stop_before_signing(monkeypatch, nonce):
+    data = review_data()
+    calls = []
+
+    def request(url, **kwargs):
+        calls.append(url)
+        if url.endswith("/review-access"):
+            return data
+        assert url.endswith("/challenge")
+        return {"binding": kwargs["payload"], "nonce": nonce}
+
+    service = SimpleNamespace(auth_sign=lambda *args, **kwargs: pytest.fail("unexpected signature"))
+    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    monkeypatch.setattr(empireo, "_call", request)
+    monkeypatch.setattr(empireo.empireo_review, "inspect", lambda *args: (service, data))
+    monkeypatch.setattr(empireo.empireo_review, "confirm", lambda *args: None)
+    with pytest.raises(CredentialError, match="signing request changed"):
+        empireo._review(data["code"], None, "test-key")
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("response", [{}, {"requests": None}, {"requests": [True]}, {"requests": {}}])
+def test_malformed_inboxes_raise_a_credential_error(monkeypatch, response):
+    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: response)
+    with pytest.raises(CredentialError, match="inbox"):
+        empireo.requests()

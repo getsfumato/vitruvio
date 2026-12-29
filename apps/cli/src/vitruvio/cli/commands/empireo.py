@@ -76,7 +76,7 @@ def _call(
     try:
         client.request(method, (parts.path or "/") + ("?" + parts.query if parts.query else ""), body, headers)
         response = client.getresponse()
-        if response.status == 204:
+        if response.status == 204 and not listing:
             return {}
         if response.status != 200 and not (form and response.status == 400):
             raise CredentialError(
@@ -88,7 +88,9 @@ def _call(
         raise CredentialError("Empireo connection failed", hint="check the host and retry") from None
     finally:
         client.close()
-    if listing and isinstance(data, list):
+    if listing:
+        if not isinstance(data, list):
+            raise CredentialError("invalid Empireo inbox")
         return {"requests": data}
     if not isinstance(data, dict):
         raise CredentialError("invalid Empireo response")
@@ -243,7 +245,10 @@ def requests(*, host: str | None = None, offset: int = 0) -> ExitCode:
     """List a page of signing requests for the signed-in account."""
     url, token, _ = _inbox(host)
     page = _call(f"{url}?offset={offset}", token=token, listing=True)
-    rows = [_public(row) for row in page["requests"]]
+    entries = page.get("requests")
+    if not isinstance(entries, list) or not all(isinstance(row, dict) for row in entries):
+        raise CredentialError("invalid Empireo inbox")
+    rows = [_public(row) for row in entries]
     return current().console.emit("empireo.requests", {"requests": rows}, lines=[json.dumps(row) for row in rows])
 
 
@@ -288,14 +293,17 @@ def _review(code: str, host: str | None, key: str | None) -> ExitCode:
         }
         binding["fingerprint"] = key
         challenge = _call(url + "/challenge", token=token, method="POST", payload=binding)
-        if challenge.get("binding") != binding or not challenge.get("nonce"):
+        nonce = challenge.get("nonce")
+        if (
+            challenge.get("binding") != binding
+            or not isinstance(nonce, str)
+            or not re.fullmatch(r"[A-Za-z0-9_-]{43}", nonce)
+        ):
             raise CredentialError("the signing request changed")
         record = service.auth_sign(key, snapshot=report["snapshot"])
         if record.get("snapshot") != report["snapshot"] or record.get("key") != key:
             raise CredentialError("unexpected signature identity")
-        result = _call(
-            url + "/signatures", token=token, method="POST", payload={"nonce": challenge["nonce"], "signature": record}
-        )
+        result = _call(url + "/signatures", token=token, method="POST", payload={"nonce": nonce, "signature": record})
     result = _publication(url, token, report, result)
     return current().console.emit("empireo.approve", _public(result), lines=[f"{code}: {result['status']}"])
 
