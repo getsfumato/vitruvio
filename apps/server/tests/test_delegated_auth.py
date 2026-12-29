@@ -25,6 +25,7 @@ def hosted(monkeypatch: pytest.MonkeyPatch) -> None:
     monkeypatch.delenv("VITRUVIO_SERVER_INSECURE", raising=False)
     monkeypatch.delenv("VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES", raising=False)
     monkeypatch.setenv("VITRUVIO_SERVER_AUTH_TOKEN", "gateway")
+    monkeypatch.setenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY", "v3q8RzUDyX7XuOeHQFO7rP0s0nELB2yGTvoy0A3bgAo=")
     monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", "registry.example")
 
 
@@ -292,19 +293,34 @@ def test_a_basic_job_keeps_its_scheme_across_a_retry_and_drops_secrets_when_it_e
             "created_at": "2026-01-01T00:00:00+00:00",
             "updated_at": "2026-01-01T00:00:00+00:00",
             "request": __import__("json").dumps(request),
-            "registry_bearer": seal(BASIC.split(" ", 1)[1]),
+            "registry_bearer": seal(base64.b64encode(b"source:secret").decode()),
             "registry_scheme": "Basic",
-            "output_bearer": seal(BASIC.split(" ", 1)[1]),
+            "output_bearer": seal(base64.b64encode(b"output:secret").decode()),
             "output_scheme": "Basic",
         },
     )
     client.xadd(ingest.STREAM, {"job_id": "basic-job"})
     consumer = worker.Worker(client)
-    monkeypatch.setattr("vitruvio.server.auth.bind_repository", lambda *_: None)
     attempts = {"n": 0}
+    source_secret = base64.b64encode(b"source:secret").decode()
+    output_secret = base64.b64encode(b"output:secret").decode()
+    client.hset(key, mapping={"registry_bearer": seal(source_secret), "output_bearer": seal(output_secret)})
 
     async def flaky(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        from vitruvio.runtime.registry import delegated_bearer, delegated_scheme
+        from vitruvio.server.auth import output_credential_scheme, publishing
+
         attempts["n"] += 1
+        binding = delegated_bearer.get()
+        assert binding is not None
+        assert delegated_scheme.get() == "Basic"
+        assert binding[1].reveal() == source_secret
+        with publishing("registry.example/drafts/alice"):
+            published = delegated_bearer.get()
+            assert published is not None
+            assert delegated_scheme.get() == "Basic"
+            assert output_credential_scheme.get() == "Basic"
+            assert published[1].reveal() == output_secret
         if attempts["n"] == 1:
             raise SourceError("the registry is unreachable")
         return {"status": "completed", "items": []}
@@ -319,7 +335,7 @@ def test_a_basic_job_keeps_its_scheme_across_a_retry_and_drops_secrets_when_it_e
     assert held["output_scheme"] == "Basic"
     stored = held["registry_bearer"]
     assert isinstance(stored, str)
-    assert reveal(stored) == BASIC.split(" ", 1)[1]
+    assert reveal(stored) == base64.b64encode(b"source:secret").decode()
 
     pending = client.xpending_range(ingest.STREAM, worker.GROUP, "-", "+", 1)[0]["message_id"]
     retry = client.xrange(ingest.STREAM, pending, pending)
@@ -330,3 +346,74 @@ def test_a_basic_job_keeps_its_scheme_across_a_retry_and_drops_secrets_when_it_e
     finished = client.hgetall(key)
     assert finished["status"] == "completed"
     assert not {"registry_bearer", "output_bearer", "registry_scheme", "output_scheme"} & set(finished)
+
+
+def test_hosted_ingest_refuses_to_start_without_a_dedicated_job_key(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.server.job_secrets import validate_job_credential_key
+
+    monkeypatch.delenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY", raising=False)
+    monkeypatch.setenv("VITRUVIO_SERVER_AUTH_TOKEN", "gateway")
+    with pytest.raises(RuntimeError, match="JOB_CREDENTIAL_KEY"):
+        validate_job_credential_key()
+
+
+def test_a_weak_job_credential_key_is_rejected(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.server.job_secrets import validate_job_credential_key
+
+    monkeypatch.setenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY", "short")
+    with pytest.raises(RuntimeError, match="Fernet key"):
+        validate_job_credential_key()
+
+
+def test_a_previous_job_key_still_decrypts_during_rotation(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.server.job_secrets import reveal, seal
+
+    old = "v3q8RzUDyX7XuOeHQFO7rP0s0nELB2yGTvoy0A3bgAo="
+    new = "MqR8wTMjBqx3qLDytIOXrV9nDyNHOTFz5pXjFvkzOhM="
+    monkeypatch.setenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY", old)
+    sealed = seal("robot-secret")
+    monkeypatch.setenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY", new)
+    monkeypatch.setenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS", old)
+    assert reveal(sealed) == "robot-secret"
+
+
+def test_compose_gives_ingest_and_worker_the_same_job_credential_key() -> None:
+    from pathlib import Path
+
+    text = Path(__file__).resolve().parents[1].joinpath("compose.yaml").read_text(encoding="utf-8")
+    assert text.count("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:") >= 2
+    worker = text.split("worker:", 1)[1]
+    assert "VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:" in worker
+    assert "VITRUVIO_SERVER_AUTH_TOKEN:" not in worker.split("environment:", 1)[1].split("command:", 1)[0]
+
+
+def test_an_undecryptable_job_fails_without_crashing_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fakeredis
+
+    from vitruvio.server import ingest, worker
+    from vitruvio.server.job_secrets import seal
+
+    client = fakeredis.FakeRedis(decode_responses=True)
+    key = f"{ingest.JOB_PREFIX}bad-key"
+    client.hset(
+        key,
+        mapping={
+            "id": "bad-key",
+            "status": "queued",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "request": "{}",
+            "registry_bearer": seal("secret"),
+            "registry_scheme": "Bearer",
+        },
+    )
+    client.xadd(ingest.STREAM, {"job_id": "bad-key"})
+    monkeypatch.setenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY", "MqR8wTMjBqx3qLDytIOXrV9nDyNHOTFz5pXjFvkzOhM=")
+    consumer = worker.Worker(client)
+    batches: Any = client.xreadgroup(worker.GROUP, consumer.name, {ingest.STREAM: ">"})
+    message_id, fields = batches[0][1][0]
+    assert consumer._deliver(message_id, fields)
+    finished = client.hgetall(key)
+    assert finished["status"] == "failed"
+    assert "secret" not in finished.get("error", "")
+    assert "registry_bearer" not in finished

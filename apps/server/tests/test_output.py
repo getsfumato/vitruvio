@@ -111,6 +111,7 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Regist
     for name in ("VITRUVIO_SERVER_INSECURE_LOCAL", "VITRUVIO_SERVER_LOCAL_REGISTRY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("VITRUVIO_SERVER_AUTH_TOKEN", "gateway")
+    monkeypatch.setenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY", "v3q8RzUDyX7XuOeHQFO7rP0s0nELB2yGTvoy0A3bgAo=")
     monkeypatch.setenv("VITRUVIO_SERVER_INSECURE", "1")
     monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", server.host)
 

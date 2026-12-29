@@ -394,16 +394,26 @@ class Worker:
         values = cast(dict[str, str], self.client.hgetall(key))
         if not values or values["status"] in TERMINAL:
             return True
-        from vitruvio.server.job_secrets import reveal_fields
+        from vitruvio.server.job_secrets import JobCredentialError, reveal_fields
 
-        values = reveal_fields(values)
         try:
+            values = reveal_fields(values)
             attempts = _attempt_count(values.get("attempts", "0"))
             request = IngestionRequest.model_validate_json(values["request"])
         except Exception as error:
             # The request survives until a terminal state is recorded, so this is a hash somebody edited by hand.
-            # It must not wedge the stream.
-            self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
+            # It must not wedge the stream. An unreadable credential is the same outcome: fail the job, do not crash.
+            failure = (
+                {
+                    "code": "CREDENTIAL_UNREADABLE",
+                    "message": "the stored registry credential could not be read",
+                    "retryable": False,
+                    "hint": None,
+                }
+                if isinstance(error, JobCredentialError)
+                else _failure(error)
+            )
+            self._finish(key, lease, status="failed", error=json.dumps(failure))
             return True
 
         from vitruvio.kernel import Secret
@@ -488,9 +498,14 @@ class Worker:
         ran out fails at once, even if a repeated submission left a fresh one: waiting for the next claim would spend that one
         too, and submitting again starts the job right away.
         """
-        from vitruvio.server.job_secrets import reveal_fields
+        from vitruvio.server.job_secrets import JobCredentialError, reveal_fields
 
-        latest = reveal_fields(cast(dict[str, str], self.client.hgetall(key)))
+        try:
+            latest = reveal_fields(cast(dict[str, str], self.client.hgetall(key)))
+        except JobCredentialError:
+            latest = cast(dict[str, str], self.client.hgetall(key))
+            for name in ("registry_bearer", "output_bearer"):
+                latest.pop(name, None)
         latest.update(
             {
                 name: used[name]
@@ -715,6 +730,9 @@ def _connect() -> redis.Redis:
 
 
 def main(*, once: bool = False) -> int:
+    from vitruvio.server.job_secrets import validate_job_credential_key
+
+    validate_job_credential_key()
     worker = Worker(_connect())
     # One directory for everything this process writes, so that it can be removed without knowing what is in it.
     scratch = Path(tempfile.mkdtemp(prefix="vitruvio-worker-"))

@@ -23,12 +23,12 @@ from redis.exceptions import OutOfMemoryError, RedisError, ResponseError, WatchE
 from vitruvio.kernel import ConfigError, ExitCode, UsageError, VitruvioError
 from vitruvio.server.auth import (
     INGESTION_HEADER_DOC,
-    bind_repository,
+    bind_repository_async,
     credential,
     credential_scheme,
     output_credential,
     output_credential_scheme,
-    require_output,
+    require_output_async,
     validate_auth,
 )
 from vitruvio.server.brain import make_service
@@ -56,6 +56,9 @@ class IdempotencyKeyReusedError(VitruvioError):
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     validate_auth()
+    from vitruvio.server.job_secrets import validate_job_credential_key
+
+    validate_job_credential_key()
     client = redis.from_url(
         os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
     )
@@ -109,8 +112,8 @@ async def submit(
     if request.config.actor is None:
         raise ConfigError("ingestion requires a declared actor in config.actor")
     secret = credential.get()
-    bind_repository(request.brain.repository, secret)
-    require_output(request.brain.repository, request.output.repository if request.output else None)
+    await bind_repository_async(request.brain.repository, secret)
+    await require_output_async(request.brain.repository, request.output.repository if request.output else None)
     # Older workers reject unknown fields, even when their value is null.
     absent: dict[str, Any] = {}
     if request.brain.expected_manifest_digest is None:

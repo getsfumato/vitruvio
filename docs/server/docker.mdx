@@ -107,6 +107,8 @@ services:
     environment:
       <<: *env
       VITRUVIO_SERVER_AUTH_TOKEN:
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
     command: ["ingest"]
     mem_limit: ${VITRUVIO_INGEST_MEMORY:-512m}
     ports: ["127.0.0.1:${VITRUVIO_INGEST_PORT:-8081}:8080"]
@@ -117,6 +119,10 @@ services:
 
   worker:
     <<: *server
+    environment:
+      <<: *env
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
     command: ["worker"]
     mem_limit: ${VITRUVIO_WORKER_MEMORY:-2g}
     depends_on:
@@ -188,7 +194,8 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES` | unset | `1` lets a request that brings its own registry credential name any public HTTPS registry |
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url`, compared exactly |
 | `VITRUVIO_SERVER_REDIS_URL` | `redis://localhost:6379/0` | the Redis the ingest API and worker share |
-| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` | gateway token | key used to encrypt delegated job credentials in Redis |
+| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` | required on hosted ingest and worker | Fernet key that encrypts delegated job credentials in Redis |
+| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS` | unset | previous Fernet keys that may still decrypt during a rotation |
 | `VITRUVIO_SERVER_MAX_JOB_BYTES` | 8 MiB | ceiling on a job body; over it is 413 |
 | `VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS` | unset: any public host | comma-separated, exact hosts an `https://` document may come from. Listed or not, a host that resolves to a private, loopback or link-local address is refused |
 | `VITRUVIO_SERVER_MAX_DOCUMENT_BYTES` | 50 MiB | ceiling on one document download; a lower `config.ingest.max_bytes` also applies |

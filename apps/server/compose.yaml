@@ -62,6 +62,8 @@ services:
     environment:
       <<: *env
       VITRUVIO_SERVER_AUTH_TOKEN:
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
     command: ["ingest"]
     mem_limit: ${VITRUVIO_INGEST_MEMORY:-512m}
     ports: ["127.0.0.1:${VITRUVIO_INGEST_PORT:-8081}:8080"]
@@ -72,6 +74,10 @@ services:
 
   worker:
     <<: *server
+    environment:
+      <<: *env
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
     command: ["worker"]
     mem_limit: ${VITRUVIO_WORKER_MEMORY:-2g}
     depends_on:

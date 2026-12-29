@@ -88,7 +88,8 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub. A `*` label matches one DNS label, e.g. `*.dkr.ecr.*.amazonaws.com` |
 | `VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES` | unset | `1` lets a request that brings `X-Registry-Authorization` name any public HTTPS registry. Off by default. Never falls back to the server's own registry credentials |
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url` |
-| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` | gateway token | key used to encrypt delegated job credentials in Redis; set the same value on ingest and worker |
+| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` | required on hosted ingest and worker | Fernet key that encrypts delegated job credentials in Redis. Generate one with `Fernet.generate_key()`. The gateway token is not used |
+| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS` | unset | comma-separated previous Fernet keys that may still decrypt during a rotation |
 | `VITRUVIO_SERVER_REDIS_URL` | `redis://localhost:6379/0` | the Redis the ingest API and worker share; query ignores it |
 | `VITRUVIO_SERVER_MAX_JOB_BYTES` | 8 MiB | ceiling on a job body; over it is 413 |
 | `VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS` | unset: any public host | comma-separated, exact hosts an `https://` document may come from. Listed or not, a host that resolves to a private, loopback or link-local address is refused |
@@ -239,8 +240,10 @@ lists approved comma-separated directory URIs such as `s3://data/docs/`.
 
 Redis is a secret-bearing service. Restrict access, protect transport and
 disable command logging. A queued job retains its delegated credential,
-encrypted with `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` or the gateway token,
-until the job reaches a terminal state; the ciphertext is then removed.
+encrypted with `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` until the job reaches a
+terminal state; the ciphertext is then removed. Ingest and worker must share
+that key. To rotate it, put the old key in
+`VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS` until queued jobs have finished.
 Never issue a real-repository write token to a draft worker.
 
 ### Where a delegated job publishes

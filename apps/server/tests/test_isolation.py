@@ -16,6 +16,7 @@ async def test_two_private_repositories(monkeypatch, caplog):  # noqa: PLR0915
     monkeypatch.delenv("VITRUVIO_SERVER_INSECURE_LOCAL", raising=False)
     monkeypatch.delenv("VITRUVIO_SERVER_LOCAL_REGISTRY", raising=False)
     monkeypatch.setenv("VITRUVIO_SERVER_AUTH_TOKEN", "gateway")
+    monkeypatch.setenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY", "v3q8RzUDyX7XuOeHQFO7rP0s0nELB2yGTvoy0A3bgAo=")
     monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", "registry.example")
     caplog.set_level(logging.DEBUG)
     entered, resume = threading.Event(), threading.Event()
