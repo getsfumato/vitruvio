@@ -175,10 +175,23 @@ def login(*, host: str | None = None) -> ExitCode:
     )
 
 
+def _saved_profile(host: str | None) -> Path:
+    current_path = _profile(_origin(host))
+    if current_path.exists():
+        return current_path
+    raw = host or os.environ.get("VITRUVIO_EMPIREO_HOST", "empireo.sh")
+    scheme = "http" if raw.split(":")[0] in ("localhost", "127.0.0.1") else "https"
+    return _profile(f"{scheme}://{raw}")
+
+
 def _read(host: str | None) -> tuple[str, dict[str, str], registry.Credential]:
     origin = _origin(host)
     try:
-        profile = json.loads(_profile(origin).read_text())
+        profile = json.loads(_saved_profile(host).read_text())
+        parts = urlsplit(_url(profile["api"]))
+        if parts.scheme != urlsplit(origin).scheme or _origin(parts.netloc) != origin or parts.query or parts.fragment:
+            raise CredentialError("unexpected Empireo API origin")
+        profile["api"] = origin + parts.path.rstrip("/")
     except (OSError, ValueError):
         raise CredentialError("no saved Empireo login", hint="run vitruvio empireo login") from None
     credential = registry.credential_for(profile["registry"] + "/probe/probe")
@@ -204,7 +217,7 @@ def logout(*, host: str | None = None) -> ExitCode:
         except CredentialError:
             console.warn("remote revocation failed, revoke the token in Settings")
     registry.forget(profile["registry"])
-    _profile(origin).unlink()
+    _saved_profile(host).unlink()
     return console.emit("empireo.logout", {"host": origin, "revoked": revoked}, view="Local login removed")
 
 
@@ -313,8 +326,9 @@ def _review(code: str, host: str | None, key: str | None) -> ExitCode:
             raise CredentialError("the signing request changed")
         submission: dict[str, Any] = {"nonce": nonce}
         if local:
-            with Flow(host).open(key, "approve", binding=binding, nonce=nonce) as (signer, ticket):
-                record = passkey_signing.sign_snapshot(service, signer, report["snapshot"])
+            intent = passkey_signing.signing_scopes(service, report["snapshot"], None)
+            with Flow(host).open(key, "approve", binding=binding, nonce=nonce, **intent) as (signer, ticket):
+                record = passkey_signing.sign_snapshot(service, signer, report["snapshot"], intent["scopes"])
                 proof = approval.approval_proof(binding, nonce, record, signer=signer)
                 submission["ticket"] = ticket
         else:

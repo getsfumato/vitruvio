@@ -96,9 +96,10 @@ def sign(
     service = current().service()
     if passkeys.entries(key, empireo._origin(None)):
         digest = snapshot or service.state()["snapshot"]["digest"]
+        intent = passkey_signing.signing_scopes(service, digest, scope)
         flow = Flow(None)
-        with flow.open(key, "sign", snapshot=digest) as (signer, ticket):
-            result = passkey_signing.sign_snapshot(service, signer, digest, scope)
+        with flow.open(key, "sign", snapshot=digest, **intent) as (signer, ticket):
+            result = passkey_signing.sign_snapshot(service, signer, digest, intent["scopes"])
             receipt = passkey_signing.receipt(signer, ticket, result)
         flow.commit(ticket, key, {**receipt, "signature": result})
         console.warn("Empireo recorded passkey confirmation for " + receipt["record_digest"])

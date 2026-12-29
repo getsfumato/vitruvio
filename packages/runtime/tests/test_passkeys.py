@@ -89,3 +89,20 @@ def test_receipt_references_the_record_persisted_by_the_sdk(config, monkeypatch)
         sshsig.verify(signature, f"{ticket}/{record.digest}".encode(), namespace="empireo-passkey-v1").fingerprint
         == record.key
     )
+
+
+def test_browser_intent_distinguishes_scope_selections_before_signing(config):
+    from vitruvio.kernel import UsageError
+    from vitruvio.runtime import BrainService, passkey_signing
+
+    service = BrainService(config)
+    service.init()
+    snapshot = service.state()["snapshot"]["digest"]
+    with pytest.raises(UsageError):
+        passkey_signing.signing_scopes(service, snapshot, ["bad"])
+    with keys.generate() as signer:
+        intents = {value: passkey_signing.signing_scopes(service, snapshot, [value]) for value in ("commit", "ingest")}
+        for selected, intent in intents.items():
+            assert intent["scopes"] == [selected]
+            result = passkey_signing.sign_snapshot(service, signer, snapshot, intent["scopes"])
+            assert result["scopes"] == [selected]

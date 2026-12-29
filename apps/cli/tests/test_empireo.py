@@ -359,3 +359,21 @@ def test_malformed_inboxes_raise_a_credential_error(monkeypatch, response):
     monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: response)
     with pytest.raises(CredentialError, match="inbox"):
         empireo.requests()
+
+
+def test_pre_upgrade_device_profile_can_still_revoke_the_original_token(tmp_path, monkeypatch):
+    from vitruvio.runtime import registry
+
+    monkeypatch.setattr(empireo, "credentials_file", lambda: tmp_path / "credentials.json")
+    legacy = empireo._profile("https://Example.test:443")
+    legacy.write_text(
+        json.dumps({"api": "https://Example.test:443/api", "registry": "registry.example.test", "prefix": "example1"})
+    )
+    device = SimpleNamespace(source="file", token=SimpleNamespace(reveal=lambda: "empireo_pat_example1"))
+    monkeypatch.setattr(registry, "credential_for", lambda _: device)
+    monkeypatch.setattr(registry, "forget", lambda _: None)
+    revoked = []
+    monkeypatch.setattr(empireo, "_call", lambda url, **kwargs: revoked.append((url, kwargs["method"])))
+    assert main(["--json", "empireo", "logout", "--host", "Example.test:443"]) == 0
+    assert revoked == [("https://example.test/api/cli/tokens/current", "DELETE")]
+    assert not legacy.exists()
