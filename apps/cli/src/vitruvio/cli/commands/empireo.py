@@ -21,7 +21,7 @@ from cyclopts import App
 from vitruvio.cli import empireo_review, render
 from vitruvio.cli.context import current
 from vitruvio.kernel import CredentialError, ExitCode, credentials_file
-from vitruvio.runtime import registry
+from vitruvio.runtime import approval, registry
 
 app = App(name="empireo", help="Connect to an Empireo forge.", result_action="return_value", exit_on_error=False)
 
@@ -303,7 +303,13 @@ def _review(code: str, host: str | None, key: str | None) -> ExitCode:
         record = service.auth_sign(key, snapshot=report["snapshot"])
         if record.get("snapshot") != report["snapshot"] or record.get("key") != key:
             raise CredentialError("unexpected signature identity")
-        result = _call(url + "/signatures", token=token, method="POST", payload={"nonce": nonce, "signature": record})
+        proof = approval.approval_proof(binding, nonce, record)
+        result = _call(
+            url + "/signatures",
+            token=token,
+            method="POST",
+            payload={"nonce": nonce, "signature": record, "proof": proof},
+        )
     result = _publication(url, token, report, result)
     return current().console.emit("empireo.approve", _public(result), lines=[f"{code}: {result['status']}"])
 
