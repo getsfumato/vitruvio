@@ -184,7 +184,8 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 |---|---|---|
 | `VITRUVIO_SERVER_HOST` | `127.0.0.1`; `0.0.0.0` in the image | interface query and ingest bind |
 | `VITRUVIO_SERVER_PORT` | `8080` | port they bind |
-| `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub |
+| `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub. A `*` label matches one DNS label |
+| `VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES` | unset | `1` lets a request that brings its own registry credential name any public HTTPS registry |
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url`, compared exactly |
 | `VITRUVIO_SERVER_REDIS_URL` | `redis://localhost:6379/0` | the Redis the ingest API and worker share |
 | `VITRUVIO_SERVER_MAX_JOB_BYTES` | 8 MiB | ceiling on a job body; over it is 413 |
@@ -218,8 +219,8 @@ operator wrote rather than to the request:
   socket cannot be mounted; use `-v /run/host-services/ssh-auth.sock:/ssh-agent` instead.
 
 Hosted APIs require `VITRUVIO_SERVER_AUTH_TOKEN` and a matching `Authorization: Bearer ...` outside health probes.
-Supply `X-Registry-Authorization: Bearer ...` for each registry operation. Workers require this delegation on queued jobs too.
-A delegated ingestion also needs `output.repository` and `X-Registry-Output-Authorization: Bearer ...`, the token that publishes there.
+Supply `X-Registry-Authorization: Bearer ...` or `X-Registry-Authorization: Basic ...` for each registry operation. Workers require this delegation on queued jobs too.
+A delegated ingestion also needs `output.repository` and `X-Registry-Output-Authorization` with a Bearer or Basic credential that publishes there.
 Drain legacy jobs before upgrading. Keep Redis and both APIs private. For isolated development only,
 set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on all roles to allow ambient credentials.
 The query and ingest APIs also accept `--insecure-local`. The worker requires the environment variable.
