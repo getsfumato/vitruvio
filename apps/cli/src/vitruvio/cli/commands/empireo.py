@@ -30,8 +30,13 @@ def _origin(host: str | None) -> str:
     name = host or os.environ.get("VITRUVIO_EMPIREO_HOST", "empireo.sh")
     if not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", name):
         raise CredentialError("expected a host, optionally followed by a port")
-    scheme = "http" if name.split(":")[0] in ("localhost", "127.0.0.1") else "https"
-    return f"{scheme}://{name}"
+    domain, _, raw_port = name.lower().partition(":")
+    scheme = "http" if domain in ("localhost", "127.0.0.1") else "https"
+    default = 80 if scheme == "http" else 443
+    port = int(raw_port) if raw_port else default
+    if not 0 < port <= 65535:
+        raise CredentialError("invalid Empireo port")
+    return f"{scheme}://{domain}" + (f":{port}" if port != default else "")
 
 
 def _url(url: str) -> str:
@@ -132,15 +137,26 @@ def _profile(origin: str) -> Path:
     return credentials_file().parent / ("empireo-" + hashlib.sha256(origin.encode()).hexdigest() + ".json")
 
 
+def _api_origin(origin: str, api: str) -> str:
+    parts = urlsplit(_url(api))
+    if (
+        parts.scheme != urlsplit(origin).scheme
+        or _origin(parts.netloc) != origin
+        or parts.query
+        or parts.fragment
+        or not parts.path.rstrip("/")
+    ):
+        raise CredentialError("unexpected Empireo API origin")
+    return origin + parts.path.rstrip("/")
+
+
 @app.command(name="login")
 def login(*, host: str | None = None) -> ExitCode:
     """Authorize this desktop in the browser and store a revocable registry token."""
     origin = _origin(host)
     try:
         config = _call(origin + "/.well-known/empireo.json")
-        api = _url(config["api_url"]).rstrip("/")
-        if not api.startswith(origin + "/"):
-            raise CredentialError("expected a same-origin Empireo API")
+        api = _api_origin(origin, config["api_url"])
         target = config["registry_host"]
         domain = urlsplit(origin).hostname
         registry_domain = urlsplit(_origin(target)).hostname
@@ -170,10 +186,20 @@ def login(*, host: str | None = None) -> ExitCode:
     )
 
 
+def _saved_profile(host: str | None) -> Path:
+    current_path = _profile(_origin(host))
+    if current_path.exists():
+        return current_path
+    raw = host or os.environ.get("VITRUVIO_EMPIREO_HOST", "empireo.sh")
+    scheme = "http" if raw.split(":")[0] in ("localhost", "127.0.0.1") else "https"
+    return _profile(f"{scheme}://{raw}")
+
+
 def _read(host: str | None) -> tuple[str, dict[str, str], registry.Credential]:
     origin = _origin(host)
     try:
-        profile = json.loads(_profile(origin).read_text())
+        profile = json.loads(_saved_profile(host).read_text())
+        profile["api"] = _api_origin(origin, profile["api"])
     except (OSError, ValueError):
         raise CredentialError("no saved Empireo login", hint="run vitruvio empireo login") from None
     credential = registry.credential_for(profile["registry"] + "/probe/probe")
@@ -199,7 +225,7 @@ def logout(*, host: str | None = None) -> ExitCode:
         except CredentialError:
             console.warn("remote revocation failed, revoke the token in Settings")
     registry.forget(profile["registry"])
-    _profile(origin).unlink()
+    _saved_profile(host).unlink()
     return console.emit("empireo.logout", {"host": origin, "revoked": revoked}, view="Local login removed")
 
 
@@ -286,7 +312,13 @@ def _review(code: str, host: str | None, key: str | None) -> ExitCode:
         service, report = empireo_review.inspect(Path(directory), data)
         if key is None:
             return current().console.emit("empireo.review", report, lines=json.dumps(report, indent=2).splitlines())
-        empireo_review.confirm(service, report, key)
+        from vitruvio.cli.passkey_flow import Flow
+        from vitruvio.runtime import passkey_signing, passkeys
+
+        local = bool(passkeys.entries(key, _origin(host)))
+        if report["confirmation"] not in ("ssh", "passkey") or (report["confirmation"] == "passkey" and not local):
+            raise CredentialError("this request requires a local passkey-protected signing key")
+        empireo_review.confirm(service, report, key, local)
         binding = {
             k: report[k]
             for k in ("id", "code", "repository", "tag", "base_digest", "draft_digest", "snapshot", "confirmation")
@@ -300,15 +332,20 @@ def _review(code: str, host: str | None, key: str | None) -> ExitCode:
             or not re.fullmatch(r"[A-Za-z0-9_-]{43}", nonce)
         ):
             raise CredentialError("the signing request changed")
-        record = service.auth_sign(key, snapshot=report["snapshot"])
-        if record.get("snapshot") != report["snapshot"] or record.get("key") != key:
-            raise CredentialError("unexpected signature identity")
-        proof = approval.approval_proof(binding, nonce, record)
+        submission: dict[str, Any] = {"nonce": nonce}
+        if local:
+            intent = passkey_signing.signing_scopes(service, report["snapshot"], None)
+            with Flow(host).open(key, "approve", binding=binding, nonce=nonce, **intent) as (signer, ticket):
+                record = passkey_signing.sign_snapshot(service, signer, report["snapshot"], intent["scopes"])
+                proof = approval.approval_proof(binding, nonce, record, signer=signer)
+                submission["ticket"] = ticket
+        else:
+            record = service.auth_sign(key, snapshot=report["snapshot"])
+            if record.get("snapshot") != report["snapshot"] or record.get("key") != key:
+                raise CredentialError("unexpected signature identity")
+            proof = approval.approval_proof(binding, nonce, record)
         result = _call(
-            url + "/signatures",
-            token=token,
-            method="POST",
-            payload={"nonce": nonce, "signature": record, "proof": proof},
+            url + "/signatures", token=token, method="POST", payload={**submission, "signature": record, "proof": proof}
         )
     result = _publication(url, token, report, result)
     return current().console.emit("empireo.approve", _public(result), lines=[f"{code}: {result['status']}"])
@@ -322,7 +359,7 @@ def review(code: str, *, host: str | None = None) -> ExitCode:
 
 @app.command(name="approve")
 def approve(code: str, *, key: str, host: str | None = None) -> ExitCode:
-    """Review a draft and interactively sign its exact snapshot with an SSH agent key."""
+    """Review a draft and interactively sign its exact snapshot with a passkey-protected key or SSH agent."""
     if not key or not sys.stdin.isatty() or not sys.stderr.isatty():
         raise CredentialError("approval requires a key fingerprint and an interactive terminal")
     return _review(code, host, key)

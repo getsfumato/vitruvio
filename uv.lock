@@ -3979,6 +3979,7 @@ name = "vitruvio-runtime"
 version = "0.49.1"
 source = { editable = "packages/runtime" }
 dependencies = [
+    { name = "cryptography" },
     { name = "pyboltzmann", extra = ["authenticity", "oci"] },
     { name = "vitruvio-embeddings" },
     { name = "vitruvio-indices" },
@@ -3998,6 +3999,7 @@ sql = [
 
 [package.metadata]
 requires-dist = [
+    { name = "cryptography", specifier = ">=47" },
     { name = "keyring", marker = "extra == 'keyring'", specifier = ">=25.0.0" },
     { name = "pyboltzmann", extras = ["oci", "authenticity"], specifier = "==0.14.0" },
     { name = "vitruvio-embeddings", editable = "packages/embeddings" },
