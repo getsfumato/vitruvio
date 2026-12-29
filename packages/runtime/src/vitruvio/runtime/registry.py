@@ -110,12 +110,14 @@ def _keep_delegated(_reference: str) -> None:
 
 
 def _canonical_host(host: str) -> str:
-    """One ASCII spelling for a DNS name: IDNA, lowercase, no trailing dot."""
+    """One ASCII spelling for a DNS name: the IDNA UTS 46 form requests uses, lowercase, no trailing dot."""
     name = host.strip().rstrip(".").lower()
     if name.startswith("[") and name.endswith("]"):
         name = name[1:-1]
     try:
-        return name.encode("idna").decode("ascii")
+        import idna
+
+        return idna.encode(name, uts46=True).decode("ascii")
     except UnicodeError:
         return name
 

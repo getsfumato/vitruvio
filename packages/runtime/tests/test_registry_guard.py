@@ -240,19 +240,18 @@ def test_an_https_to_http_downgrade_does_not_receive_the_delegated_credential(sc
 
 @pytest.mark.parametrize(
     "host",
-    ["Registry.Example", "registry.example.", "bücher.example"],
+    ["Registry.Example", "registry.example.", "bücher.example", "faß.de", "ς.example"],
 )
 def test_a_normalized_registry_host_still_receives_its_credential(host: str) -> None:
     import requests
 
-    from vitruvio.runtime.registry import _canonical_host, _scope_delegated_authorization
+    from vitruvio.runtime.registry import _scope_delegated_authorization
 
     reference = f"{host}/team/brain"
     scope = delegated_bearer.set((reference, Secret("token", "test")))
     try:
         client = delegated_client(reference, insecure=False)
-        ascii_host = _canonical_host(host)
-        request = requests.Request("GET", f"https://{ascii_host}/v2/").prepare()
+        request = requests.Request("GET", f"https://{host}/v2/").prepare()
         _scope_delegated_authorization(request, client.registry)
         assert request.headers["Authorization"] == "Bearer token"
     finally:
