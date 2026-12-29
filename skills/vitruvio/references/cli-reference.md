@@ -26,6 +26,10 @@ Show the saved account on this desktop.
 
 Show the local credential source.
 
+## `vitruvio setup` `--settings`
+
+Create a brain and choose its models, step by step.
+
 ## `vitruvio project`
 
 Manage a project and the brains it holds.

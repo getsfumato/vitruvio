@@ -16,6 +16,10 @@ brain until both are decided.
 Everything below assumes the habits of the `vitruvio` skill: pass `--json`, branch on `ok` then `error.code`, and
 read `warnings` even when `ok` is true.
 
+If the user would rather do this themselves, tell them to run `vitruvio setup` in their own terminal. It asks the same
+questions on screen and also covers image search, recordings and index settings. You cannot run it: it needs a terminal
+and has no `--json`. `vitruvio setup --settings` changes those settings later.
+
 ## 1. Look before asking
 
 ```bash

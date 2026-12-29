@@ -6,7 +6,7 @@ allowed-tools: Bash(vitruvio:*), Read
 
 # The vitruvio command surface
 
-Twenty groups, one hundred and twenty-five core commands plus the media extensions listed below. This skill is the map: which group owns a task, which command inside it, and
+Twenty groups, one hundred and twenty-six core commands plus the media extensions listed below. This skill is the map: which group owns a task, which command inside it, and
 the one flag per command that changes the answer rather than the formatting.
 
 It deliberately does **not** teach judgement. How to read a search result without over-claiming is `vitruvio-query`;
@@ -328,6 +328,14 @@ you are parsing. `VITRUVIO_NO_UPDATE_CHECK=1` turns it off entirely.
 already read: no index is consulted and nothing is ranked. When relevance is what you want, that is `search` — and
 reading a module comes only after `search` and `query explain` have failed to surface what you need, or when the
 user asks literally for an inventory.
+
+### `setup` — create a brain on screen
+
+| command | what it does |
+|---|---|
+| `setup` | ask a person for a name, governance and models, then create the brain. `--settings` changes an existing project |
+
+For a person at a terminal: it has no `--json`, and an agent uses `brain init`, `project add` and `config set`.
 
 ### `browse` — the interactive interface
 | command | for |

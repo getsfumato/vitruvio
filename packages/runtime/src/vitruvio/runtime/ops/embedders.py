@@ -12,6 +12,55 @@ from vitruvio.kernel import ConfigError, EmbedderSpec, ResolvedConfig, VitruvioE
 from vitruvio.runtime.session import BrainSession
 
 
+def measure(spec: EmbedderSpec, *, which: str = "text", text: str | None = None) -> dict[str, Any]:
+    """
+    Embed one phrase with a model, whether or not any configuration names it yet.
+
+    Apart from the operation so that a model can be tried *before* it is saved, which is when the answer is useful.
+
+    Args:
+        spec (EmbedderSpec): The model to try.
+        which (str): ``text`` or ``vision``, for the message.
+        text (str | None): What to embed.
+
+    Returns:
+        dict[str, Any]: What :meth:`EmbedderOps.test_embedder` reports.
+
+    Raises:
+        VitruvioError: If the provider could not run.
+    """
+    import time
+
+    from vitruvio.embeddings import EmbedderUnavailableError, resolve
+
+    probe = text or "una funcion periodica se descompone en senos y cosenos"
+    try:
+        embedder = resolve(spec)
+        started = time.perf_counter()
+        vectors = embedder.embed_text([probe])
+        elapsed = (time.perf_counter() - started) * 1000
+    except EmbedderUnavailableError as error:
+        raise VitruvioError(
+            f"the {which} embedder could not run: {error}",
+            hint="`vitruvio config embedder list` shows which providers this build can construct",
+        ) from error
+
+    vector = vectors[0] if vectors else ()
+    norm = sum(value * value for value in vector) ** 0.5
+    return {
+        "which": which,
+        "provider": spec.provider,
+        "model": spec.model,
+        "tag": embedder.tag.render(),
+        "semantic": embedder.tag.is_semantic,
+        "declared_dimensions": embedder.dimensions,
+        "measured_dimensions": len(vector),
+        "normalized": abs(norm - 1.0) < 1e-6,
+        "elapsed_ms": round(elapsed, 1),
+        "probe": probe,
+    }
+
+
 class EmbedderOps:
     """The embedding providers, as operations."""
 
@@ -69,43 +118,13 @@ class EmbedderOps:
         Raises:
             VitruvioError: If nothing is configured for that modality, or the provider could not run.
         """
-        import time
-
-        from vitruvio.embeddings import EmbedderUnavailableError, resolve
-
         spec = self.config.text_embedder if which == "text" else self.config.project.vision_embedder
         if spec is None:
             raise VitruvioError(
                 f"no {which} embedder is configured",
                 hint=f"add [embedding.{which}] with provider and model to {self.config.config_file or 'vitruvio.toml'}",
             )
-
-        probe = text or "una funcion periodica se descompone en senos y cosenos"
-        try:
-            embedder = resolve(spec)
-            started = time.perf_counter()
-            vectors = embedder.embed_text([probe])
-            elapsed = (time.perf_counter() - started) * 1000
-        except EmbedderUnavailableError as error:
-            raise VitruvioError(
-                f"the {which} embedder could not run: {error}",
-                hint="`vitruvio config embedder list` shows which providers this build can construct",
-            ) from error
-
-        vector = vectors[0] if vectors else ()
-        norm = sum(value * value for value in vector) ** 0.5
-        return {
-            "which": which,
-            "provider": spec.provider,
-            "model": spec.model,
-            "tag": embedder.tag.render(),
-            "semantic": embedder.tag.is_semantic,
-            "declared_dimensions": embedder.dimensions,
-            "measured_dimensions": len(vector),
-            "normalized": abs(norm - 1.0) < 1e-6,
-            "elapsed_ms": round(elapsed, 1),
-            "probe": probe,
-        }
+        return measure(spec, which=which, text=text)
 
     def use_embedder(
         self,

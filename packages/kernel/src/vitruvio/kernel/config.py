@@ -26,6 +26,7 @@ from typing import Any, Literal
 from boltzmann.authenticity.policy import UnsignedPolicy, VerificationPolicy
 from boltzmann.blocks.memory_type import MemoryType
 from boltzmann.blocks.provenance import Actor, ActorKind, Collaborator
+from boltzmann.exceptions import ActorIdError
 from boltzmann.identity.principal import parse_actor_id
 from boltzmann.indices.base import IndexKind
 from boltzmann.query.request import RetrievalMode
@@ -116,6 +117,25 @@ class ActorSpec(BaseModel):
     id: str | None = None
     kind: ActorKind = ActorKind.HUMAN
     name: str | None = None
+
+
+def is_actor_id(value: str) -> bool:
+    """
+    Whether a name is one a block may record as its author or helper.
+
+    For a form, which asks after every keystroke and wants an answer rather than an error to catch.
+
+    Args:
+        value (str): The name as typed.
+
+    Returns:
+        bool: ``True`` for a lowercase address or a namespaced name.
+    """
+    try:
+        parse_actor_id(value)
+    except ActorIdError:
+        return False
+    return True
 
 
 class CollaboratorSpec(BaseModel):

@@ -28,6 +28,7 @@ from vitruvio.cli.commands import (
     reconcile,
     registry,
     retain,
+    setup,
     skills,
     source,
     sql,
@@ -36,6 +37,7 @@ from vitruvio.cli.commands import (
 )
 
 GROUPS = (
+    setup,
     project,
     brain,
     source,
@@ -64,6 +66,8 @@ GROUPS = (
 
 Ordered by the order a user meets them: create a brain, put evidence in it, interpret that evidence, ask it
 something, read it, publish it, look at how it is put together, and configure the whole thing.
+
+``setup`` comes first because it is where somebody with no brain starts, and it reaches most of the rest.
 
 ``update`` comes last because it is about the tool rather than about a brain -- the only group here that
 never opens one.

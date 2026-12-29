@@ -219,21 +219,21 @@ def test_the_counts_in_the_skill_are_the_real_ones() -> None:
             brains one question is retrieval over a project rather than a flag on `query`. `sql` moved only the command count,
         like `update`: one verb, whose flags select between running, explaining and listing the schema. `compound sql` moved
     only the command count too: the same query over several brains belongs beside `compound search`. `branch` moved
-    both: six commands and a group of their own, because a line of work per tag is history, beside `reconcile`."""
+    both: six commands and a group of their own, because a line of work per tag is history, beside `reconcile`. `setup` moved only the command count, like `browse`."""
     text = CLI_SKILL.read_text(encoding="utf-8")
     commands = known_commands()
     leaves = [command for command in commands if not any(other.startswith(f"{command} ") for other in commands)]
     groups = {command.split()[0] for command in commands if " " in command}
 
-    words = {20: "Twenty", 125: "one hundred and twenty-five"}
+    words = {20: "Twenty", 126: "one hundred and twenty-six"}
     assert words[20] in text or str(len(groups)) in text, f"there are {len(groups)} groups"
-    assert words[125] in text, f"the skill does not state the command count; there are {len(leaves)}"
+    assert words[126] in text, f"the skill does not state the command count; there are {len(leaves)}"
     assert len(groups) == 20, f"the skill says twenty groups; there are now {len(groups)}"
     # Count optional media extensions separately and verify every advertised extension by name.
     extensions = {"bench media", "ingest passages"}
     advertised = {name for name in extensions if f"| `{name} " in text}
     assert advertised == extensions.intersection(leaves)
-    assert len(leaves) == 125 + len(advertised)
+    assert len(leaves) == 126 + len(advertised)
 
 
 EVIDENCE_BUNDLE = ROOT / "skills" / "vitruvio" / "references" / "evidence-bundle.md"

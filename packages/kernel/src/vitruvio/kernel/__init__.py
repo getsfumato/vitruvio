@@ -33,6 +33,7 @@ from vitruvio.kernel.config import (
     ResolvedConfig,
     SourceSpec,
     default_indices,
+    is_actor_id,
 )
 from vitruvio.kernel.discovery import (
     ENV_ACTOR_ID,
@@ -43,6 +44,7 @@ from vitruvio.kernel.discovery import (
     ENV_PROJECT,
     embedding_choice,
     find_config_file,
+    forget_embedding_choice,
     forget_project,
     known_projects,
     load_project,
@@ -58,6 +60,7 @@ from vitruvio.kernel.discovery import (
     selected_brain,
     selection_key,
     update_config,
+    update_config_values,
     walk_up,
     write_state,
 )
@@ -100,6 +103,7 @@ from vitruvio.kernel.paths import (
     state_home,
 )
 from vitruvio.kernel.secrets import (
+    PROVIDER_VARIABLES,
     REDACTED,
     TOKEN_URL,
     Secret,
@@ -121,6 +125,7 @@ __all__ = [
     "ENV_BRAIN",
     "ENV_CONFIG",
     "ENV_PROJECT",
+    "PROVIDER_VARIABLES",
     "REDACTED",
     "TOKEN_URL",
     "ActorSpec",
@@ -174,8 +179,10 @@ __all__ = [
     "default_indices",
     "derived_dir",
     "find_config_file",
+    "forget_embedding_choice",
     "forget_project",
     "from_environment",
+    "is_actor_id",
     "is_layout",
     "known_projects",
     "load_project",
@@ -197,6 +204,7 @@ __all__ = [
     "state_file",
     "state_home",
     "update_config",
+    "update_config_values",
     "walk_up",
     "write_state",
 ]

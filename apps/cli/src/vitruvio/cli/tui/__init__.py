@@ -1,8 +1,8 @@
 """The terminal interface: a brain, read rather than queried.
 
-Everything under this package is imported only by ``vitruvio browse``. That is deliberate -- Textual is a
+Everything under this package is imported only by ``vitruvio browse`` and ``vitruvio setup``. That is deliberate -- Textual is a
 larger import than the rest of the CLI put together, and ``config show`` must still start in tens of
-milliseconds -- so nothing outside the ``browse`` command body may import this package at module level.
+milliseconds -- so nothing outside those two command bodies may import this package at module level.
 
 The interface holds **no protocol logic**. Every screen calls :class:`~vitruvio.runtime.BrainService` and
 renders what comes back, exactly as a command body does, which is what keeps the TUI from becoming a second
