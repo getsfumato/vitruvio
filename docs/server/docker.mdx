@@ -124,16 +124,14 @@ services:
       <<: *env
       VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
       VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
+      # Governed brains need an SSH agent. Uncomment this and the volume line for your host.
+      # SSH_AUTH_SOCK: /ssh-agent
     command: ["worker"]
     mem_limit: ${VITRUVIO_WORKER_MEMORY:-2g}
     depends_on:
       redis: { condition: service_healthy }
     # No healthcheck: the worker has no port, and a Redis ping would say "can reach Redis", not "is making
     # progress". A wedged worker's deliveries are reclaimed through the job lease anyway.
-    #
-    # Governed brains need an SSH agent in the worker. Uncomment both, keeping `<<: *env` or the shared variables
-    # above are lost; pick the volume line for your host.
-    # environment: { <<: *env, SSH_AUTH_SOCK: /ssh-agent }
     # volumes: ["${SSH_AUTH_SOCK}:/ssh-agent"]                  # Linux
     # volumes: ["/run/host-services/ssh-auth.sock:/ssh-agent"]  # macOS Docker Desktop
 

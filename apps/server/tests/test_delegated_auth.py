@@ -387,6 +387,8 @@ def test_compose_gives_ingest_and_worker_the_same_job_credential_key() -> None:
     assert "VITRUVIO_SERVER_AUTH_TOKEN:" not in worker.split("environment:", 1)[1].split("command:", 1)[0]
     shared = text.split("x-env:", 1)[1].split("x-server:", 1)[0]
     assert "VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES:" in shared
+    assert "environment: { <<: *env, SSH_AUTH_SOCK:" not in worker
+    assert "SSH_AUTH_SOCK: /ssh-agent" in worker
 
 
 def test_an_undecryptable_job_fails_without_crashing_the_worker(monkeypatch: pytest.MonkeyPatch) -> None:
