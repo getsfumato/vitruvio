@@ -323,7 +323,8 @@ def test_a_basic_job_keeps_its_scheme_across_a_retry_and_drops_secrets_when_it_e
 
     pending = client.xpending_range(ingest.STREAM, worker.GROUP, "-", "+", 1)[0]["message_id"]
     retry = client.xrange(ingest.STREAM, pending, pending)
-    assert retry and retry[0][1] is not None
+    assert retry
+    assert retry[0][1] is not None
     # The first delivery stays pending after a retryable failure; claim it again as the same worker would later.
     consumer._deliver(str(retry[0][0]), {str(name): str(value) for name, value in retry[0][1].items()})
     finished = client.hgetall(key)

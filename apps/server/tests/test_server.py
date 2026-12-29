@@ -1851,12 +1851,14 @@ async def test_a_retry_renews_the_delegation_until_the_job_finishes() -> None:
 
     assert await _submit_again(client, request, "second") == (key, "queued")
     stored = await client.hget(key, "registry_bearer")
-    assert isinstance(stored, str) and stored != "second"
+    assert isinstance(stored, str)
+    assert stored != "second"
     assert reveal(stored) == "second"
     await client.hset(key, "status", "running")
     assert await _submit_again(client, request, "third") == (key, "running")
     source, output = await client.hmget(key, "registry_bearer", "output_bearer")
-    assert isinstance(source, str) and isinstance(output, str)
+    assert isinstance(source, str)
+    assert isinstance(output, str)
     assert (reveal(source), reveal(output)) == ("third", "third-output")
     for error in ("{}", json.dumps({"code": "INTERNAL"})):
         await client.hset(key, mapping={"status": "failed", "error": error})
