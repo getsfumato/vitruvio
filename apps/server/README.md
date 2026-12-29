@@ -233,7 +233,7 @@ strip incoming client credentials at the gateway and use a private network.
 The delegated token is bound to the normalized request repository. Query
 installations reuse verified bytes only after resolving the manifest with the current credential on every call.
 Both APIs refuse startup without a gateway token. Delegation is mandatory for hosted registry operations and jobs.
-Drain older jobs before upgrading. For isolated development only, set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on
+Upgrade workers before ingest, and drain delegated jobs before rolling workers back. For isolated development only, set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on
 all roles (or use `--insecure-local` for a standalone API) to permit ambient credentials and unauthenticated
 access when no gateway token is configured. Workers deny S3 unless `VITRUVIO_SERVER_ALLOWED_S3_PREFIXES`
 lists approved comma-separated directory URIs such as `s3://data/docs/`.

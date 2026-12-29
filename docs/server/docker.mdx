@@ -228,7 +228,7 @@ operator wrote rather than to the request:
 Hosted APIs require `VITRUVIO_SERVER_AUTH_TOKEN` and a matching `Authorization: Bearer ...` outside health probes.
 Supply `X-Registry-Authorization: Bearer ...` or `X-Registry-Authorization: Basic ...` for each registry operation. Workers require this delegation on queued jobs too.
 A delegated ingestion also needs `output.repository` and `X-Registry-Output-Authorization` with a Bearer or Basic credential that publishes there.
-Drain legacy jobs before upgrading. Keep Redis and both APIs private. For isolated development only,
+Upgrade workers before ingest, and drain delegated jobs before rolling workers back. Keep Redis and both APIs private. For isolated development only,
 set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on all roles to allow ambient credentials.
 The query and ingest APIs also accept `--insecure-local`. The worker requires the environment variable.
 Filesystem registries (`VITRUVIO_SERVER_LOCAL_REGISTRY`) require explicit local mode without delegated credentials.
@@ -243,9 +243,15 @@ Pin the version on anything that is not a laptop:
 docker pull ghcr.io/getsfumato/vitruvio-server:<version>
 ```
 
+Upgrade every worker before ingest. New ingest encrypts delegated job credentials, and a worker from the
+previous release sends that ciphertext as the registry credential, so the job fails. A new worker still
+reads a legacy plaintext secret and can finish jobs queued before the upgrade.
+
 Upgrade all workers before enabling submissions with `brain.expected_manifest_digest`.
-Older workers reject pinned jobs. Unpinned jobs retain the previous queue format during a rolling upgrade.
-Before rolling workers back, stop pinned submissions and drain pinned jobs.
+Older workers reject pinned jobs.
+
+Before rolling workers back, stop delegated and pinned submissions and drain those jobs. An older worker
+cannot decrypt a job the new ingest queued.
 
 To build the image yourself, from a checkout of the repository:
 
