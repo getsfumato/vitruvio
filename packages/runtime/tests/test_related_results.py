@@ -137,3 +137,35 @@ def test_a_demoted_entity_is_left_out_as_a_search_does(service: BrainService, po
 
     result = service.search("heat equation", include_entities=True, include_superseded=True)
     assert len(_match(result, podcast["The heat equation was solved"])["entities"]) == 1
+
+
+def test_the_module_is_not_listed_again_for_every_block(
+    service: BrainService, podcast: dict[str, str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """With thousands of blocks from one source, that made the cost of a request quadratic."""
+    from boltzmann.module.composition import Composition
+
+    listed = 0
+    listing: Any = vars(Composition)["block_ids"].fget
+
+    def counted(self: Composition) -> Any:
+        nonlocal listed
+        listed += 1
+        return listing(self)
+
+    service.search("heat equation")
+    monkeypatch.setattr(Composition, "block_ids", property(counted))
+    service.search("heat equation")
+    plain, listed = listed, 0
+    service.search("heat equation", include_entities=True, include_relations=True)
+    assert listed == plain
+
+
+def test_the_digest_of_a_query_tells_the_media_filters_apart(service: BrainService, podcast: dict[str, str]) -> None:
+    asked: list[dict[str, Any]] = [
+        {},
+        {"modalities": ["audio"]},
+        {"modalities": ["text"]},
+        {"media_types": ["audio/mpeg"]},
+    ]
+    assert len({service.explain("heat", **options)["query_digest"] for options in asked}) == 4

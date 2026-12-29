@@ -122,7 +122,11 @@ curl -s localhost:8080/v1/search -H 'content-type: application/json' -d '{
 - `entities` are the semantic blocks of kind `concept`, and `relations` those of kind `relation`, that cite the same source
   in a part that overlaps the match. A match on a whole source brings everything taken from it. A block that does not say
   where in the source it comes from is only returned in that case.
+- A block has one position in a source. An entity mentioned at several moments is returned at the one it was recorded with.
 - Each list holds up to 50 blocks, once each. `related_truncated` is `true` on a match where one was cut.
+
+`modalities` and `media_types` read the source. When a source was redacted, what cites it no longer passes either filter,
+and a search without them still finds it.
 
 ### Compatibility
 

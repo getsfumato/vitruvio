@@ -76,7 +76,7 @@ def with_related(
 
 
 def _item(semantic: Module, ledger: Ledger, identity: BlockId) -> dict[str, Any] | None:
-    if identity not in semantic.composition.block_ids or not semantic.store.is_resolvable(identity):
+    if identity not in semantic.composition or not semantic.store.is_resolvable(identity):
         return None
     block = semantic.get(identity)
     if not isinstance(block, SemanticBlock) or block.kind not in KINDS.values():

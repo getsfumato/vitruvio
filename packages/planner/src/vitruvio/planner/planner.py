@@ -910,7 +910,8 @@ class CostBasedPlanner:
 
 def _digest(query: Query) -> str:
     """A short hash of a query, so two explanations can be compared without quoting the text."""
-    rendered = query.model_dump_json()
+    # Pydantic leaves out what a subclass adds. It is asked for only when set, so that other digests stay the same.
+    rendered = query.model_dump_json(serialize_as_any=media_filters(query.filters) is not None)
     return hashlib.sha256(rendered.encode("utf-8")).hexdigest()[:16]
 
 
