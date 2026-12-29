@@ -9,6 +9,7 @@ from typing import Annotated, Any
 from cyclopts import App, Parameter
 
 from vitruvio.cli import render
+from vitruvio.cli.commands import passkey
 from vitruvio.cli.context import current
 from vitruvio.cli.documents import load_document
 from vitruvio.kernel import ExitCode, UsageError
@@ -19,6 +20,9 @@ app = App(
     result_action="return_value",
     exit_on_error=False,
 )
+
+
+app.command(passkey.app)
 
 
 def _load(path: Path) -> dict[str, Any]:
@@ -83,9 +87,23 @@ def sign(
     snapshot: str | None = None,
     scope: Annotated[list[str] | None, Parameter(name=["--scope"], negative=())] = None,
 ) -> ExitCode:
-    """Explicitly sign a snapshot through ssh-agent; no private key enters Vitruvio."""
+    """Sign using the selected local passkey-protected key or SSH agent."""
+    from vitruvio.cli.commands import empireo
+    from vitruvio.cli.passkey_flow import Flow
+    from vitruvio.runtime import passkey_signing, passkeys
+
     console = current().console
-    result = current().service().auth_sign(key, snapshot=snapshot, scopes=scope)
+    service = current().service()
+    if passkeys.entries(key, empireo._origin(None)):
+        digest = snapshot or service.state()["snapshot"]["digest"]
+        flow = Flow(None)
+        with flow.open(key, "sign", snapshot=digest) as (signer, ticket):
+            result = passkey_signing.sign_snapshot(service, signer, digest, scope)
+            receipt = passkey_signing.receipt(signer, ticket, result)
+        flow.post(f"/{ticket}/confirm", {**receipt, "signature": result})
+        console.warn("Empireo recorded passkey confirmation for " + receipt["record_digest"])
+    else:
+        result = service.auth_sign(key, snapshot=snapshot, scopes=scope)
     return console.emit(
         "auth.sign", result, view=render.fields([("snapshot", result["snapshot"]), ("key", result["key"])])
     )

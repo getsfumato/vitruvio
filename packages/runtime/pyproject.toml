@@ -23,6 +23,7 @@ classifiers = [
 ]
 dependencies = [
     "pyboltzmann[oci,authenticity]==0.14.0",
+    "cryptography>=47",
     "vitruvio-kernel",
     "vitruvio-stats",
     "vitruvio-embeddings",

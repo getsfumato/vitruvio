@@ -157,7 +157,7 @@ def review_data():
         "code": "1234567890ABCDEF",
         "id": "request",
         "status": "pending",
-        "confirmation": "passkey",
+        "confirmation": "ssh",
         "repository": "registry.empireo.sh/alice/book",
         "draft_repository": "registry.empireo.sh/alice/book-draft",
         "draft_tag": "ingest-" + "0" * 32,

@@ -286,7 +286,13 @@ def _review(code: str, host: str | None, key: str | None) -> ExitCode:
         service, report = empireo_review.inspect(Path(directory), data)
         if key is None:
             return current().console.emit("empireo.review", report, lines=json.dumps(report, indent=2).splitlines())
-        empireo_review.confirm(service, report, key)
+        from vitruvio.cli.passkey_flow import Flow
+        from vitruvio.runtime import passkey_signing, passkeys
+
+        local = bool(passkeys.entries(key, _origin(host)))
+        if report["confirmation"] not in ("ssh", "passkey") or (report["confirmation"] == "passkey" and not local):
+            raise CredentialError("this request requires a local passkey-protected signing key")
+        empireo_review.confirm(service, report, key, local)
         binding = {
             k: report[k]
             for k in ("id", "code", "repository", "tag", "base_digest", "draft_digest", "snapshot", "confirmation")
@@ -300,15 +306,19 @@ def _review(code: str, host: str | None, key: str | None) -> ExitCode:
             or not re.fullmatch(r"[A-Za-z0-9_-]{43}", nonce)
         ):
             raise CredentialError("the signing request changed")
-        record = service.auth_sign(key, snapshot=report["snapshot"])
-        if record.get("snapshot") != report["snapshot"] or record.get("key") != key:
-            raise CredentialError("unexpected signature identity")
-        proof = approval.approval_proof(binding, nonce, record)
+        submission: dict[str, Any] = {"nonce": nonce}
+        if local:
+            with Flow(host).open(key, "approve", binding=binding, nonce=nonce) as (signer, ticket):
+                record = passkey_signing.sign_snapshot(service, signer, report["snapshot"])
+                proof = approval.approval_proof(binding, nonce, record, signer=signer)
+                submission["ticket"] = ticket
+        else:
+            record = service.auth_sign(key, snapshot=report["snapshot"])
+            if record.get("snapshot") != report["snapshot"] or record.get("key") != key:
+                raise CredentialError("unexpected signature identity")
+            proof = approval.approval_proof(binding, nonce, record)
         result = _call(
-            url + "/signatures",
-            token=token,
-            method="POST",
-            payload={"nonce": nonce, "signature": record, "proof": proof},
+            url + "/signatures", token=token, method="POST", payload={**submission, "signature": record, "proof": proof}
         )
     result = _publication(url, token, report, result)
     return current().console.emit("empireo.approve", _public(result), lines=[f"{code}: {result['status']}"])
@@ -322,7 +332,7 @@ def review(code: str, *, host: str | None = None) -> ExitCode:
 
 @app.command(name="approve")
 def approve(code: str, *, key: str, host: str | None = None) -> ExitCode:
-    """Review a draft and interactively sign its exact snapshot with an SSH agent key."""
+    """Review a draft and interactively sign its exact snapshot with a passkey-protected key or SSH agent."""
     if not key or not sys.stdin.isatty() or not sys.stderr.isatty():
         raise CredentialError("approval requires a key fingerprint and an interactive terminal")
     return _review(code, host, key)

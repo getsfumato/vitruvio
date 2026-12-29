@@ -115,7 +115,7 @@ def inspect(root: Path, data: dict[str, Any]) -> tuple[BrainService, dict[str, A
     return base, review
 
 
-def confirm(service: BrainService, review: dict[str, Any], key: str) -> None:
+def confirm(service: BrainService, review: dict[str, Any], key: str, local: bool = False) -> None:
     """A signature approves one exact snapshot, never an unresolved reconciliation."""
     plan = review["plan"]
     if not plan["is_clean"] or plan["is_noop"] or plan["is_blocked"]:
@@ -134,7 +134,7 @@ def confirm(service: BrainService, review: dict[str, Any], key: str) -> None:
         )
     ):
         raise CredentialError("the base or signing key is not authorized")
-    if key not in {item["fingerprint"] for item in service.auth_keys()["keys"]}:
+    if not local and key not in {item["fingerprint"] for item in service.auth_keys()["keys"]}:
         raise CredentialError("the selected key is unavailable")
     print(json.dumps({**review, "signing_key": key}, ensure_ascii=True, indent=2), file=sys.stderr)
     print("Type the request code to sign this snapshot:", file=sys.stderr, flush=True)

@@ -40,7 +40,7 @@ Verify both manifests and recompute the proposed changes in a temporary workspac
 
 ### `vitruvio empireo approve` `code` `--key` *(required)* `--host`
 
-Review a draft and interactively sign its exact snapshot with an SSH agent key.
+Review a draft and interactively sign its exact snapshot with a passkey-protected key or SSH agent.
 
 ## `vitruvio setup` `--settings`
 
@@ -298,6 +298,18 @@ List a virtual path using the requested scheme order.
 
 Authenticate and govern a brain with detached SSH signatures.
 
+### `vitruvio auth passkey`
+
+Manage passkey-protected signing keys.
+
+#### `vitruvio auth passkey enroll` `--host`
+
+Create an Ed25519 key protected by a browser passkey.
+
+#### `vitruvio auth passkey add-passkey` `key` `--host`
+
+Unlock an existing key and enroll a second recovery passkey.
+
 ### `vitruvio auth keys`
 
 List public Ed25519 keys available through the current SSH agent.
@@ -312,7 +324,7 @@ Show the trust root, authorized keys, permissions, validity, and consumer pin.
 
 ### `vitruvio auth sign` `key` `--snapshot` `--scope`
 
-Explicitly sign a snapshot through ssh-agent; no private key enters Vitruvio.
+Sign using the selected local passkey-protected key or SSH agent.
 
 ### `vitruvio auth pin` `--trust-root` `--source`
 
