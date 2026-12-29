@@ -181,10 +181,12 @@ def test_requests_and_rejection_never_emit_bearers(monkeypatch, capsys):
     assert "private-" not in capsys.readouterr().out
 
 
-def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeypatch, capsys):
+def _publish_pair(tmp_path, diverged):
+    import shutil
+
     from vitruvio.ingest.evidence import Evidence
     from vitruvio.kernel import resolve
-    from vitruvio.runtime import BrainService, registry
+    from vitruvio.runtime import BrainService
 
     local = tmp_path / "oci"
     local.mkdir()
@@ -192,10 +194,24 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
     service = BrainService(resolve(brain=tmp_path / "source", actor_id="tester@example.org", require_layout=False))
     service.init(write_config=False)
     service.register(Evidence.from_bytes(b"# Original", media_type="text/markdown", origin="test:base"))
-    data["base_digest"] = service.push(data["repository"], tag=data["tag"], local=local)["digest"]
+    base = service
+    if diverged:
+        branch = tmp_path / "fork"
+        shutil.copytree(tmp_path / "source", branch)
+        base = BrainService(resolve(brain=branch, actor_id="tester@example.org"))
+        base.register(Evidence.from_bytes(b"# Base only", media_type="text/markdown", origin="test:fork"))
+    data["base_digest"] = base.push(data["repository"], tag=data["tag"], local=local)["digest"]
     service.register(Evidence.from_bytes(b"# Test document", media_type="text/markdown", origin="test:notes"))
     data["draft_digest"] = service.push(data["draft_repository"], tag=data["draft_tag"], local=local)["digest"]
     data["snapshot"] = service.state()["snapshot"]["digest"]
+    return local, data
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeypatch, capsys, diverged):
+    from vitruvio.runtime import BrainService, registry
+
+    local, data = _publish_pair(tmp_path, diverged)
     pull, fetch = BrainService.pull, BrainService.fetch
 
     def redirect(fn):
@@ -223,6 +239,15 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
         return data
 
     monkeypatch.setattr(empireo, "_call", request)
+    if diverged:
+        monkeypatch.setattr(BrainService, "auth_sign", lambda *a, **kw: pytest.fail("unexpected signature"))
+        monkeypatch.setattr(empireo.sys, "stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: data["code"]))
+        monkeypatch.setattr(empireo.sys.stderr, "isatty", lambda: True)
+        assert main(["--json", "empireo", "approve", data["code"], "--key", "test-key"]) != 0
+        assert "does not descend" in capsys.readouterr().out
+        assert len(calls) == 1
+        assert calls[0].endswith("/review-access")
+        return
     assert main(["--json", "empireo", "review", data["code"]]) == 0
     report = capsys.readouterr().out
     assert "private-" not in report

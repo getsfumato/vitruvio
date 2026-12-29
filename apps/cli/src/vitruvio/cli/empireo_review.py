@@ -94,6 +94,9 @@ def inspect(root: Path, data: dict[str, Any]) -> tuple[BrainService, dict[str, A
     if fetched["digest"] != snapshot:
         raise CredentialError("the draft moved while reviewing it")
     plan = base.reconcile_ops.plan(snapshot)
+    # A clean three-way merge may contain blocks absent from the draft we would actually sign.
+    if plan["ancestor"] != base.state()["snapshot"]["digest"]:
+        raise CredentialError("the draft does not descend from the reviewed base")
     offered = base.auth_status(snapshot=snapshot, offered=True)
     if not offered["integrity"]:
         raise CredentialError("the offered history failed verification")
