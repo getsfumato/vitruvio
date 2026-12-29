@@ -104,11 +104,13 @@ async def test_an_output_header_accepts_basic(monkeypatch: pytest.MonkeyPatch) -
     async def no_validate(*_args: Any, **_kwargs: Any) -> None:
         return None
 
-    monkeypatch.setattr(ingest.asyncio, "to_thread", no_validate)
+    service = type("Service", (), {"session": type("Session", (), {"close": staticmethod(lambda: None)})()})()
+    monkeypatch.setattr(ingest, "make_service", lambda *_args, **_kwargs: service)
     body = {
         "brain": {"repository": "registry.example/alice/book", "tag": "v1"},
         "output": {"repository": "registry.example/drafts/alice"},
         "config": {"actor": {"id": "writer@example.org"}},
+        "assisted_by": [],
         "items": [
             {
                 "kind": "document",
@@ -128,9 +130,17 @@ async def test_an_output_header_accepts_basic(monkeypatch: pytest.MonkeyPatch) -
                 "X-Registry-Output-Authorization": BASIC,
             },
         )
+    assert response.status_code == 202, response.text
     assert "s3cret-value" not in response.text
-    # Config validation may still refuse the fake registry; the header itself must not be the 400.
-    assert response.status_code != 400
+    job_id = response.json()["data"]["job_id"]
+    stored = await ingest.app.state.redis.hgetall(f"{ingest.JOB_PREFIX}{job_id}")
+    from vitruvio.server.job_secrets import reveal
+
+    assert stored["registry_scheme"] == "Basic"
+    assert stored["output_scheme"] == "Basic"
+    assert reveal(stored["registry_bearer"]) == BASIC.split(" ", 1)[1]
+    assert reveal(stored["output_bearer"]) == BASIC.split(" ", 1)[1]
+    assert BASIC.split(" ", 1)[1] not in stored["registry_bearer"]
 
 
 @pytest.mark.asyncio
@@ -239,3 +249,83 @@ def test_unsafe_realms_and_redirects_are_refused(url: str, monkeypatch: pytest.M
     _public_dns(monkeypatch, "10.1.2.3")
     with pytest.raises(RegistryDestinationError):
         require_public_https_url(url)
+
+
+def test_a_basic_credential_that_looks_like_a_jwt_is_not_treated_as_expired() -> None:
+    from vitruvio.server import worker
+
+    expired = "a.eyJleHAiOjB9.b"
+    assert worker._delegation_expired({"registry_bearer": expired, "registry_scheme": "Bearer"})
+    assert not worker._delegation_expired({"registry_bearer": expired, "registry_scheme": "Basic"})
+
+
+def test_a_basic_job_keeps_its_scheme_across_a_retry_and_drops_secrets_when_it_ends(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import fakeredis
+
+    from vitruvio.kernel import SourceError
+    from vitruvio.server import ingest, worker
+    from vitruvio.server.job_secrets import reveal, seal
+
+    client = fakeredis.FakeRedis(decode_responses=True)
+    request = {
+        "brain": {"repository": "registry.example/alice/book", "tag": "v1"},
+        "output": {"repository": "registry.example/drafts/alice"},
+        "config": {"actor": {"id": "writer@example.org"}},
+        "assisted_by": [],
+        "items": [
+            {
+                "kind": "document",
+                "uri": "https://example.org/a",
+                "origin": "test:new",
+                "media_type": "text/markdown",
+            }
+        ],
+    }
+    key = f"{ingest.JOB_PREFIX}basic-job"
+    client.hset(
+        key,
+        mapping={
+            "id": "basic-job",
+            "status": "queued",
+            "created_at": "2026-01-01T00:00:00+00:00",
+            "updated_at": "2026-01-01T00:00:00+00:00",
+            "request": __import__("json").dumps(request),
+            "registry_bearer": seal(BASIC.split(" ", 1)[1]),
+            "registry_scheme": "Basic",
+            "output_bearer": seal(BASIC.split(" ", 1)[1]),
+            "output_scheme": "Basic",
+        },
+    )
+    client.xadd(ingest.STREAM, {"job_id": "basic-job"})
+    consumer = worker.Worker(client)
+    monkeypatch.setattr("vitruvio.server.auth.bind_repository", lambda *_: None)
+    attempts = {"n": 0}
+
+    async def flaky(*_args: Any, **_kwargs: Any) -> dict[str, Any]:
+        attempts["n"] += 1
+        if attempts["n"] == 1:
+            raise SourceError("the registry is unreachable")
+        return {"status": "completed", "items": []}
+
+    monkeypatch.setattr(worker, "process_job", flaky)
+    batches: Any = client.xreadgroup(worker.GROUP, consumer.name, {ingest.STREAM: ">"})
+    message_id, fields = batches[0][1][0]
+    consumer._deliver(message_id, fields)
+    held = client.hgetall(key)
+    assert held["status"] == "running"
+    assert held["registry_scheme"] == "Basic"
+    assert held["output_scheme"] == "Basic"
+    stored = held["registry_bearer"]
+    assert isinstance(stored, str)
+    assert reveal(stored) == BASIC.split(" ", 1)[1]
+
+    pending = client.xpending_range(ingest.STREAM, worker.GROUP, "-", "+", 1)[0]["message_id"]
+    retry = client.xrange(ingest.STREAM, pending, pending)
+    assert retry and retry[0][1] is not None
+    # The first delivery stays pending after a retryable failure; claim it again as the same worker would later.
+    consumer._deliver(str(retry[0][0]), {str(name): str(value) for name, value in retry[0][1].items()})
+    finished = client.hgetall(key)
+    assert finished["status"] == "completed"
+    assert not {"registry_bearer", "output_bearer", "registry_scheme", "output_scheme"} & set(finished)
