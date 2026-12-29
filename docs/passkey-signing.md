@@ -40,3 +40,10 @@ each operation. Python, browser and provider internals can retain copies.
 There is no guarantee of memory locking, complete zeroization or protection
 against malware controlling this machine. A synced passkey also depends on
 the security of its provider account. Never forward a browser unlock link.
+
+If a registration or confirmation loses its response, use
+`vitruvio auth passkey resume TICKET` with the printed ticket and the same
+host. A pending enrollment stays outside the unlock list until binding
+succeeds. A pending signature is already stored locally. Resume sends the
+original receipt for that exact record without signing again. Treat pending
+files as private. Once an unverified ceremony expires, start a new one.

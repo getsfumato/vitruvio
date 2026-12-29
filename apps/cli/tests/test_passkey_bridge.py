@@ -115,3 +115,65 @@ def test_device_enrollment_and_each_signing_window_need_browser_verification(tmp
     assert len(set(tickets)) == 4
     assert len(deliveries) == 4
     assert not any(any(value) for value in deliveries)
+
+
+@pytest.mark.parametrize("existing", [False, True])
+def test_unacknowledged_registration_never_enters_unlock_options(tmp_path, monkeypatch, existing):
+    from vitruvio.cli.commands import empireo
+    from vitruvio.cli.passkey_flow import Flow
+    from vitruvio.runtime import passkeys
+
+    monkeypatch.setattr(passkeys, "config_home", lambda: tmp_path)
+    monkeypatch.setattr(
+        empireo, "_inbox", lambda host: (ORIGIN + "/api/signing-requests", "token", "registry.example.test")
+    )
+    flow = Flow("example.test")
+    ticket = uuid4()
+    monkeypatch.setattr(flow, "ceremony", lambda payload: (str(ticket), "YWJj", bytearray(os.urandom(32))))
+    posts = []
+
+    def refused(path, payload):
+        posts.append((path, payload))
+        raise CredentialError("no response")
+
+    monkeypatch.setattr(flow, "post", refused)
+    with passkeys.generate() as signer:
+        key = signer.public_key.fingerprint
+        if existing:
+            signer.wrap(ORIGIN, "ZGVm", encode(os.urandom(32)), bytearray(os.urandom(32)))
+        with pytest.raises(CredentialError, match="Confirmation unknown"):
+            flow.enroll(signer)
+    assert len(passkeys.entries(key, ORIGIN)) == int(existing)
+    with pytest.raises(CredentialError):
+        flow.resume(ticket)
+    monkeypatch.setattr(flow, "post", lambda path, payload: posts.append((path, payload)))
+    assert flow.resume(ticket) == key
+    assert posts[0] == posts[1] == posts[2]
+    assert len(passkeys.entries(key, ORIGIN)) == int(existing) + 1
+
+
+def test_confirmation_timeout_reports_the_persisted_digest_and_reuses_the_receipt(tmp_path, monkeypatch):
+    from vitruvio.cli.commands import empireo
+    from vitruvio.cli.passkey_flow import Flow
+    from vitruvio.runtime import passkeys
+
+    monkeypatch.setattr(passkeys, "config_home", lambda: tmp_path)
+    monkeypatch.setattr(
+        empireo, "_inbox", lambda host: (ORIGIN + "/api/signing-requests", "token", "registry.example.test")
+    )
+    flow = Flow("example.test")
+    ticket = uuid4()
+    digest = "sha256:" + "a" * 64
+    payload = {"record_digest": digest, "proof": "signed-receipt"}
+    attempts = []
+
+    def send(path, body):
+        attempts.append((path, body))
+        if len(attempts) == 1:
+            raise CredentialError("timeout")
+
+    monkeypatch.setattr(flow, "post", send)
+    with pytest.raises(CredentialError, match=digest):
+        flow.commit(str(ticket), "key", payload)
+    assert flow.resume(ticket) == digest
+    assert attempts == [(f"/{ticket}/confirm", payload)] * 2

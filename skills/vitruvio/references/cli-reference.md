@@ -310,6 +310,10 @@ Create an Ed25519 key protected by a browser passkey.
 
 Unlock an existing key and enroll a second recovery passkey.
 
+#### `vitruvio auth passkey resume` `ticket` `--host`
+
+Retry a pending registration or confirmation without signing again.
+
 ### `vitruvio auth keys`
 
 List public Ed25519 keys available through the current SSH agent.

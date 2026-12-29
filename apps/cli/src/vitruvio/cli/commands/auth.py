@@ -100,7 +100,7 @@ def sign(
         with flow.open(key, "sign", snapshot=digest) as (signer, ticket):
             result = passkey_signing.sign_snapshot(service, signer, digest, scope)
             receipt = passkey_signing.receipt(signer, ticket, result)
-        flow.post(f"/{ticket}/confirm", {**receipt, "signature": result})
+        flow.commit(ticket, key, {**receipt, "signature": result})
         console.warn("Empireo recorded passkey confirmation for " + receipt["record_digest"])
     else:
         result = service.auth_sign(key, snapshot=snapshot, scopes=scope)

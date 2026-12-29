@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import json
 import secrets
 from contextlib import contextmanager
 from typing import TYPE_CHECKING, Any
@@ -46,9 +47,46 @@ class Flow:
         ticket, credential, secret = self.ceremony(
             {"purpose": "enroll", "public_key": signer.public_key.authorized_key, "salt": salt}
         )
-        entry = signer.wrap(self.origin, credential, salt, secret)
-        self.post(f"/{ticket}/bind", passkey_signing.receipt(signer, ticket))
+        entry = signer.wrap(self.origin, credential, salt, secret, pending=UUID(ticket))
+        self.commit(ticket, entry.fingerprint, passkey_signing.receipt(signer, ticket))
         return entry
+
+    def commit(self, ticket: str, key: str, payload: dict[str, Any]) -> None:
+        operation = UUID(ticket)
+        identity = payload["record_digest"]
+        description = (
+            f"Signature {identity} persisted locally" if identity != "enroll" else f"Enrollment of {key} pending"
+        )
+        path = passkeys.directory() / f"{operation}.json"
+        try:
+            passkeys.save_private(path, json.dumps({"origin": self.origin, "key": key, "body": payload}).encode())
+        except OSError:
+            raise CredentialError(f"{description}. Could not save confirmation receipt") from None
+        try:
+            self.resume(operation)
+        except (CredentialError, OSError):
+            raise CredentialError(
+                f"{description}. Confirmation unknown",
+                hint=f"run vitruvio auth passkey resume {operation} on the same host",
+            ) from None
+
+    def resume(self, ticket: UUID) -> str:
+        path = passkeys.directory() / f"{ticket}.json"
+        if not path.is_file():
+            raise CredentialError("no pending receipt")
+        data = json.loads(path.read_bytes())
+        if data["origin"] != self.origin:
+            raise CredentialError("unexpected confirmation origin")
+        payload = data["body"]
+        enrollment = payload["record_digest"] == "enroll"
+        route = "bind" if enrollment else "confirm"
+        self.post(f"/{ticket}/{route}", payload)
+        if enrollment:
+            passkeys.activate(ticket, data["key"], self.origin)
+        path.unlink()
+        if enrollment:
+            (passkeys.directory() / f"{ticket}.pending").unlink(missing_ok=True)
+        return str(data["key"] if enrollment else payload["record_digest"])
 
     @contextmanager
     def open(self, key: str, purpose: str, **fields: Any) -> Iterator[tuple[passkeys.LocalSigner, str]]:

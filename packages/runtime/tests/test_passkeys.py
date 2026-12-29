@@ -41,7 +41,9 @@ def test_recovery_credentials_wrap_the_same_ordinary_ssh_key(tmp_path: Path, mon
         assert second not in contents
         if os.name == "posix":
             assert item.path.stat().st_mode & 0o777 == 0o600
-    entry.path.unlink()
+    entry.path.write_bytes(b"damaged")
+    with pytest.warns(RuntimeWarning):
+        assert keys.entries(key, ORIGIN) == [recovery]
     secret = bytearray(second)
     with keys.unlock(recovery, secret) as unlocked:
         assert not any(secret)
@@ -66,3 +68,24 @@ def test_header_tampering_and_missing_prf_fail_closed(tmp_path: Path, monkeypatc
     with pytest.raises(CredentialError), keys.unlock(keys.entries(entry.fingerprint, ORIGIN)[0], secret):
         pytest.fail("tampered salt accepted")
     assert not any(secret)
+
+
+def test_receipt_references_the_record_persisted_by_the_sdk(config, monkeypatch):
+    from boltzmann.authenticity import SignatureRecord
+
+    from vitruvio.runtime import BrainService, passkey_signing
+
+    service = BrainService(config)
+    service.init()
+    ticket = "test"
+    with keys.generate() as signer:
+        result = passkey_signing.sign_snapshot(service, signer, service.state()["snapshot"]["digest"])
+        receipt = passkey_signing.receipt(signer, ticket, result)
+    record = SignatureRecord.model_validate(result)
+    assert receipt["record_digest"] == str(record.digest)
+    assert service.brain().store.get_bytes(record.digest) == record.canonical_bytes()
+    signature = sshsig.SshSignature.parse(receipt["proof"])
+    assert (
+        sshsig.verify(signature, f"{ticket}/{record.digest}".encode(), namespace="empireo-passkey-v1").fingerprint
+        == record.key
+    )

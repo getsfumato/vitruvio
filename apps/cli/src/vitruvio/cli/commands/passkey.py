@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from uuid import UUID
+
 from cyclopts import App
 
 from vitruvio.cli.context import current
@@ -36,3 +38,10 @@ def add_passkey(key: str, *, host: str | None = None) -> ExitCode:
     flow = Flow(host)
     with flow.open(key, "recover") as (signer, _):
         return _show(flow.enroll(signer))
+
+
+@app.command(name="resume")
+def resume(ticket: UUID, *, host: str | None = None) -> ExitCode:
+    """Retry a pending registration or confirmation without signing again."""
+    identity = Flow(host).resume(ticket)
+    return current().console.emit("auth.passkey.resume", {"confirmed": identity}, lines=[identity])

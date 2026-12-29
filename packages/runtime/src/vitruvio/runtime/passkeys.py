@@ -8,11 +8,13 @@ import json
 import os
 import re
 import secrets
+import warnings
 from contextlib import contextmanager
 from dataclasses import asdict, dataclass
 from tempfile import NamedTemporaryFile
 from typing import TYPE_CHECKING
 from urllib.parse import urlsplit
+from uuid import UUID
 
 from boltzmann.authenticity import SshPublicKey, rfc4253_signature
 from cryptography.exceptions import InvalidTag
@@ -115,7 +117,42 @@ def _parse(path: Path, origin: str, key: str) -> tuple[Envelope, bytes]:
 
 
 def entries(key: str, origin: str) -> list[Envelope]:
-    return [_read(path, origin, key)[0] for path in sorted(directory().glob(f"{_id(key)}-*.enc"))]
+    paths = sorted(directory().glob(f"{_id(key)}-*.enc"))
+    damaged = []
+    valid = []
+    for path in paths:
+        try:
+            valid.append(_read(path, origin, key)[0])
+        except CredentialError:
+            damaged.append(path.name)
+    if paths and not valid:
+        raise CredentialError("no valid passkey envelope for this origin")
+    for name in damaged:
+        warnings.warn(f"Ignoring unreadable or foreign passkey file {name}", RuntimeWarning, stacklevel=2)
+    return valid
+
+
+def save_private(path: Path, data: bytes) -> None:
+    directory().mkdir(mode=0o700, parents=True, exist_ok=True)
+    with NamedTemporaryFile(dir=directory()) as stream:
+        stream.write(data)
+        stream.flush()
+        os.fsync(stream.fileno())
+        path.hardlink_to(stream.name)
+
+
+def activate(ticket: UUID, key: str, origin: str) -> None:
+    pending = directory() / f"{ticket}.pending"
+    data = json.loads(pending.read_bytes())
+    data.pop("ciphertext")
+    entry = Envelope(**data)
+    if entry.fingerprint != key or entry.origin != origin:
+        raise CredentialError("pending key does not match the device")
+    if not entry.path.exists():
+        entry.path.hardlink_to(pending)
+    if not entry.path.samefile(pending):
+        raise CredentialError("refusing to replace another key")
+    _read(entry.path, origin, key)
 
 
 class LocalSigner:
@@ -134,7 +171,7 @@ class LocalSigner:
     def close(self) -> None:
         self._private = None
 
-    def wrap(self, origin: str, credential: str, salt: str, prf: bytearray) -> Envelope:
+    def wrap(self, origin: str, credential: str, salt: str, prf: bytearray, *, pending: UUID | None = None) -> Envelope:
         try:
             domain = urlsplit(origin).hostname
             if self._private is None or not domain or not decode(credential) or len(decode(salt)) != 32:
@@ -147,12 +184,8 @@ class LocalSigner:
                 ciphertext = entry.cipher(prf).encrypt(decode(entry.nonce), seed, entry.aad())
             finally:
                 wipe(seed)
-            directory().mkdir(mode=0o700, parents=True, exist_ok=True)
-            with NamedTemporaryFile(dir=directory()) as stream:
-                stream.write(json.dumps({**asdict(entry), "ciphertext": encode(ciphertext)}).encode())
-                stream.flush()
-                os.fsync(stream.fileno())
-                entry.path.hardlink_to(stream.name)
+            destination = entry.path if pending is None else directory() / f"{pending}.pending"
+            save_private(destination, json.dumps({**asdict(entry), "ciphertext": encode(ciphertext)}).encode())
             return entry
         finally:
             wipe(prf)
