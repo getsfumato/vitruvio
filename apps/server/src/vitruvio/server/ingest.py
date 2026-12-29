@@ -25,7 +25,9 @@ from vitruvio.server.auth import (
     INGESTION_HEADER_DOC,
     bind_repository,
     credential,
+    credential_scheme,
     output_credential,
+    output_credential_scheme,
     require_output,
     validate_auth,
 )
@@ -155,6 +157,18 @@ async def _require_room(client: Any) -> None:
         raise OutOfMemoryError("the job queue is full")
 
 
+def _held_credentials() -> dict[str, str]:
+    """The delegated secrets a queued job must keep until it finishes. Schemes travel with them."""
+    held: dict[str, str] = {}
+    if secret := credential.get():
+        held["registry_bearer"] = secret.reveal()
+        held["registry_scheme"] = credential_scheme.get()
+    if secret := output_credential.get():
+        held["output_bearer"] = secret.reveal()
+        held["output_scheme"] = output_credential_scheme.get()
+    return held
+
+
 async def _enqueue(
     client: Any, request: IngestionRequest, payload: str, idempotency_key: str | None
 ) -> tuple[str, str]:
@@ -171,8 +185,7 @@ async def _enqueue(
     fingerprint = hashlib.sha256(
         json.dumps(request.model_dump(mode="json", exclude_defaults=True), sort_keys=True).encode()
     ).hexdigest()
-    held_by_job = {"registry_bearer": credential.get(), "output_bearer": output_credential.get()}
-    bearer = {name: secret.reveal() for name, secret in held_by_job.items() if secret}
+    bearer = _held_credentials()
     # Hashed because the caller chooses it, and nothing needs to read it back.
     claim = IDEMPOTENCY_PREFIX + hashlib.sha256(idempotency_key.encode()).hexdigest() if idempotency_key else None
     async with client.pipeline(transaction=True) as pipe:
