@@ -45,7 +45,7 @@ def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring, offline_logout
     pat = "empireo_pat_12345678veryprivatevalue"
     replies = iter(
         [
-            CONFIG,
+            {**CONFIG, "api_url": "https://Empireo.sh:443/api/"},
             DEVICE,
             {"error": "authorization_pending"},
             {"error": "slow_down"},
@@ -377,3 +377,18 @@ def test_pre_upgrade_device_profile_can_still_revoke_the_original_token(tmp_path
     assert main(["--json", "empireo", "logout", "--host", "Example.test:443"]) == 0
     assert revoked == [("https://example.test/api/cli/tokens/current", "DELETE")]
     assert not legacy.exists()
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://example.test/api",
+        "https://other.test/api",
+        "https://example.test:8443/api",
+        "https://example.test/api?q=1",
+        "https://example.test/api#secret",
+    ],
+)
+def test_discovery_cannot_redirect_a_device_token(endpoint):
+    with pytest.raises(CredentialError):
+        empireo._api_origin("https://example.test", endpoint)

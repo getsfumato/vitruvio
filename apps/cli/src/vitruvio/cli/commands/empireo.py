@@ -137,15 +137,26 @@ def _profile(origin: str) -> Path:
     return credentials_file().parent / ("empireo-" + hashlib.sha256(origin.encode()).hexdigest() + ".json")
 
 
+def _api_origin(origin: str, api: str) -> str:
+    parts = urlsplit(_url(api))
+    if (
+        parts.scheme != urlsplit(origin).scheme
+        or _origin(parts.netloc) != origin
+        or parts.query
+        or parts.fragment
+        or not parts.path.rstrip("/")
+    ):
+        raise CredentialError("unexpected Empireo API origin")
+    return origin + parts.path.rstrip("/")
+
+
 @app.command(name="login")
 def login(*, host: str | None = None) -> ExitCode:
     """Authorize this desktop in the browser and store a revocable registry token."""
     origin = _origin(host)
     try:
         config = _call(origin + "/.well-known/empireo.json")
-        api = _url(config["api_url"]).rstrip("/")
-        if not api.startswith(origin + "/"):
-            raise CredentialError("expected a same-origin Empireo API")
+        api = _api_origin(origin, config["api_url"])
         target = config["registry_host"]
         domain = urlsplit(origin).hostname
         registry_domain = urlsplit(_origin(target)).hostname
@@ -188,10 +199,7 @@ def _read(host: str | None) -> tuple[str, dict[str, str], registry.Credential]:
     origin = _origin(host)
     try:
         profile = json.loads(_saved_profile(host).read_text())
-        parts = urlsplit(_url(profile["api"]))
-        if parts.scheme != urlsplit(origin).scheme or _origin(parts.netloc) != origin or parts.query or parts.fragment:
-            raise CredentialError("unexpected Empireo API origin")
-        profile["api"] = origin + parts.path.rstrip("/")
+        profile["api"] = _api_origin(origin, profile["api"])
     except (OSError, ValueError):
         raise CredentialError("no saved Empireo login", hint="run vitruvio empireo login") from None
     credential = registry.credential_for(profile["registry"] + "/probe/probe")
