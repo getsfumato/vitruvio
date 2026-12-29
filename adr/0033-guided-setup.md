@@ -31,8 +31,11 @@ onboarding guide already follows.
 ### 4. The review is the only place that writes, and it writes all or nothing
 
 Until then the answers are a draft in memory. Applying it makes the project file, the layout and the registration
-together. If one fails, an agent that refuses to sign for example, what was created is removed and the file that was
-there is put back byte for byte. An existing folder is refused before anything starts, because undoing deletes.
+together. If making the brain fails, an agent that refuses to sign for example, what was created is removed and the file
+that was there is put back byte for byte. An existing folder is refused before anything starts, because undoing deletes.
+
+Remembering the new brain on this computer comes last and is not part of that. If only that fails, the brain stays and
+setup says how to open it by its path: it is complete, and may already be signed.
 
 ### 5. Every key is asked for or listed as not asked
 
@@ -49,7 +52,7 @@ may not be the one who runs it. Keys are never asked for or stored, only the nam
 
 `config embedder use` records a local choice that wins over the file. Setup shows the model a search uses today, local
 choice included. If the person changes it, the local choice is forgotten, because otherwise the new one would be
-written and have no effect.
+written and have no effect. Going back to what the file already says is a change too, although no key is written.
 
 ## Consequences
 

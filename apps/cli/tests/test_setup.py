@@ -21,6 +21,7 @@ from vitruvio.cli.tui.forms import PROMPTS, TEXT_PROVIDERS, ModelForm
 from vitruvio.cli.tui.setup import SetupApp, SetupScreen
 from vitruvio.embeddings.catalog import IMAGE_MODELS, TEXT_MODELS
 from vitruvio.kernel import (
+    DEFAULT_TEXT_EMBEDDER,
     EmbedderSpec,
     ExitCode,
     ProjectConfig,
@@ -209,6 +210,36 @@ class TestWhatIsWritten:
         assert seen["governed"] is True
         assert seen["sign_with"] == ("SHA256:abc",)
 
+    @pytest.mark.parametrize("target", [Target.STANDALONE, Target.PROJECT])
+    def test_the_person_named_is_the_one_recorded(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, target: Target
+    ) -> None:
+        """In a governed brain the actor goes in the trust root, so a shell that names another must not win."""
+        monkeypatch.setenv("VITRUVIO_ACTOR_ID", "ci@example.com")
+        monkeypatch.setenv("VITRUVIO_ACTOR_KIND", "agent")
+        seen: list[Any] = []
+        original = BrainService.init
+
+        def init(self: BrainService, **options: Any) -> Any:
+            seen.append(self.config.actor())
+            return original(self, **options)
+
+        monkeypatch.setattr(BrainService, "init", init)
+        setup.apply(draft(tmp_path, target))
+        assert (seen[0].id, seen[0].kind.value) == ("you@example.com", "human")
+
+    def test_a_brain_that_cannot_be_remembered_is_still_made(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(*_args: object, **_kwargs: object) -> None:
+            raise PermissionError("read-only")
+
+        monkeypatch.setattr(setup, "remember_brain", refuse)
+        made = setup.apply(draft(tmp_path))
+        assert made.layout is not None
+        assert is_layout(made.layout)
+        assert "read-only" in made.notes[0]
+
 
 class TestWhatIsRefused:
     def test_governance_is_never_chosen_for_anybody(self, tmp_path: Path) -> None:
@@ -220,6 +251,9 @@ class TestWhatIsRefused:
         [
             ({"brain": "Optics Notes"}, "brain"),
             ({"brain": ""}, "brain"),
+            ({"brain": "notes.v2"}, "brain"),
+            ({"brain": "a" * 300}, "brain"),
+            ({"text": EmbedderSpec(provider="ollama", model="bge-m3", base_url="https://me:pass@host/v1")}, "text"),
             ({"actor": ""}, "actor"),
             ({"actor": "You@Example.com"}, "actor"),
             ({"collaborators": ["Claude Code"]}, "assisted_by"),
@@ -241,6 +275,21 @@ class TestWhatIsRefused:
         made = draft(tmp_path)
         made.values["ingest.audio.max_seconds"] = 999_999
         assert "ingest.audio.max_seconds" in setup.problems(made)
+
+    def test_a_folder_nobody_may_look_into_is_a_problem_and_not_a_crash(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        def refuse(_draft: Draft) -> dict[str, str]:
+            raise PermissionError(13, "Permission denied")
+
+        monkeypatch.setattr(setup, "_place_problems", refuse)
+        assert "Permission denied" in setup.problems(draft(tmp_path))["parent"]
+
+    @pytest.mark.parametrize("typed", ["inf", "nan", "-1", "many"])
+    def test_a_size_is_a_number_that_can_be_one(self, typed: str) -> None:
+        size = next(item for item in setup.SETTINGS if item.key == "ingest.pdf_max_bytes")
+        with pytest.raises(ValueError, match=r"number|below zero"):
+            setup.parse(size, typed)
 
     def test_a_pipe_and_json_are_told_what_to_run_instead(self, capsys: pytest.CaptureFixture[str]) -> None:
         assert main(["--json", "setup"]) == ExitCode.USAGE
@@ -271,6 +320,29 @@ class TestChangingSettings:
         setup.apply(changing)
         assert embedding_choice(made.layout) is None
         assert resolve(brain=made.layout).text_embedder == changing.text
+
+    def test_going_back_to_words_clears_the_choice_made_for_this_machine(self, tmp_path: Path) -> None:
+        made = setup.apply(draft(tmp_path))
+        assert made.layout is not None
+        remember_embedding_choice(made.layout, EmbedderSpec(provider="ollama", model="nomic-embed-text", dims=768))
+        changing = setup.start(Target.SETTINGS, made.config_file, layout=made.layout)
+        assert not setup.unsaved(changing)
+        changing.text = DEFAULT_TEXT_EMBEDDER
+        assert setup.changes(changing) == {}, "the file already says so"
+        assert setup.unsaved(changing)
+        setup.apply(changing)
+        assert embedding_choice(made.layout) is None
+
+    @pytest.mark.parametrize(
+        ("line", "lost"), [("rrf_k = 61 # measured", True), ("# mine", True), ('tag = "a#b"', False)]
+    )
+    def test_a_comment_anywhere_on_a_line_is_warned_about(self, tmp_path: Path, line: str, lost: bool) -> None:
+        file = tmp_path / "vitruvio.toml"
+        table = "registry" if "tag" in line else "planner"
+        file.write_text(f"[{table}]\n{line}\n", encoding="utf-8")
+        changing = setup.start(Target.SETTINGS, file)
+        changing.values["policy.profile"] = "archival"
+        assert setup.loses_comments(changing) is lost
 
     def test_a_changed_model_asks_for_a_rebuild_only_when_there_is_an_index(self, tmp_path: Path) -> None:
         made = setup.apply(draft(tmp_path))
@@ -468,3 +540,86 @@ class TestTheScreens:
             await pilot.press("ctrl+n")
             await settle(pilot)
             assert screen.outcome is not None
+
+    async def test_typing_somebody_elses_folder_is_said_beside_it(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        """Typed on the way to a real one, so it must not end the program."""
+        monkeypatch.chdir(tmp_path)
+        app = SetupApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            screen.query_one("#parent", Input).value = "~nobody-by-this-name"
+            await settle(pilot)
+            assert "does not have" in str(screen.query_one("#parent-problem", Static).content)
+
+    async def test_what_the_images_step_does_not_ask_for_stays(self, tmp_path: Path) -> None:
+        made = setup.apply(draft(tmp_path))
+        update_config_values(
+            made.config_file,
+            {
+                "embedding.vision": {
+                    **IMAGE_MODELS[0].spec().model_dump(mode="json", exclude_none=True, exclude_defaults=True),
+                    "batch": 4,
+                }
+            },
+        )
+        app = SetupApp(config_file=made.config_file, settings=True)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            await screen.go("images")
+            await settle(pilot)
+            screen.refresh_state()
+            assert setup.changes(screen.draft) == {}
+
+    async def test_a_key_added_meanwhile_is_found_on_coming_back(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        app = SetupApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            press(screen, "#governed", "yes")
+            await settle(pilot)
+            await screen.go("text")
+            monkeypatch.setattr(readiness, "signing_keys", lambda: ["SHA256:new"])
+            await screen.go("brain")
+            await settle(pilot)
+            assert screen.draft.signing_key == "SHA256:new"
+
+    async def test_a_model_on_another_server_is_not_judged_by_this_computer(
+        self, tmp_path: Path, machine: dict[str, ProviderStatus]
+    ) -> None:
+        machine["ollama"] = ProviderStatus("ollama", State.NOT_RUNNING, "start it with `ollama serve`")
+        made = setup.apply(draft(tmp_path))
+        remote = {"provider": "ollama", "model": "bge-m3", "dims": 1024, "base_url": "http://gpu-box:11434/v1"}
+        update_config_values(made.config_file, {"embedding.text": remote})
+        app = SetupApp(config_file=made.config_file, settings=True)
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            await settle(pilot)
+            assert "serve" not in str(screen.query_one("#text-about", Static).content)
+            assert not any("cannot run" in line for line in screen._warnings())
+            screen.query_one("#text-base_url", Input).value = ""
+            await settle(pilot)
+            assert "serve" in str(screen.query_one("#text-about", Static).content)
+
+    async def test_leaving_waits_for_the_brain_being_written(
+        self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.chdir(tmp_path)
+        app = SetupApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            screen.writing = True
+            await pilot.press("ctrl+q")
+            await pilot.pause()
+            assert app.is_running
+            assert app.screen is screen
+            screen.writing = False
+            await pilot.press("ctrl+q")
