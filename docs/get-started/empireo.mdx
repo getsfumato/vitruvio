@@ -33,3 +33,24 @@ updated client. If your keyring accepted the old format, log out with the
 old client before upgrading, then sign in again. If you already upgraded,
 revoke the previous token in Empireo Settings and remove the old entry
 from your keyring. File-backed credentials keep their existing format.
+
+## Review a draft on your desktop
+
+After login, run `vitruvio empireo requests` to list requests. Use
+`--offset 50` for the next page. Copy the 16-character code and run
+`vitruvio empireo review CODE`. Both downloads use short-lived read credentials.
+The CLI checks the installed manifests and snapshot, then computes the plan
+in a temporary workspace. Inspect the destination, incoming changes,
+integrity, attribution and authenticity separately.
+
+Run `vitruvio empireo reject CODE` to decline. Only a human at an interactive
+terminal should run `vitruvio empireo approve CODE --key FINGERPRINT`.
+The CLI recomputes the plan, asks you to type the code and requests a fresh
+challenge before asking your SSH agent to sign the displayed snapshot.
+Use a key requiring physical confirmation to protect against unattended use.
+
+Approval requires a compatible Empireo challenge and signature service.
+Review-only deployments refuse the challenge before the key is used.
+The CLI submits the signature to Empireo. Only `approved` confirms publication.
+If status is `signing` or `publishing`, check the request again before retrying.
+The forge may require additional confirmation, including a passkey.

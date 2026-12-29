@@ -26,6 +26,22 @@ Show the saved account on this desktop.
 
 Show the local credential source.
 
+### `vitruvio empireo requests` `--host` `--offset`
+
+List a page of signing requests for the signed-in account.
+
+### `vitruvio empireo reject` `code` `--host`
+
+Reject a pending request without signing or publishing.
+
+### `vitruvio empireo review` `code` `--host`
+
+Verify both manifests and recompute the proposed changes in a temporary workspace.
+
+### `vitruvio empireo approve` `code` `--key` *(required)* `--host`
+
+Review a draft and interactively sign its exact snapshot with an SSH agent key.
+
 ## `vitruvio setup` `--settings`
 
 Create a brain and choose its models, step by step.

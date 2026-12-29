@@ -135,3 +135,204 @@ for args in [
         raise SystemExit(result)
 """
     subprocess.run([sys.executable, "-c", program], cwd=tmp_path, check=True, timeout=30)
+
+
+def test_approval_refuses_a_pipe_before_contacting_the_forge(monkeypatch):
+    monkeypatch.setattr(empireo.sys, "stdin", SimpleNamespace(isatty=lambda: False))
+    with pytest.raises(CredentialError, match="interactive"):
+        empireo.approve("1234567890ABCDEF", key="fingerprint")
+
+
+@pytest.mark.parametrize("change", ["repository", "draft_repository", "draft_tag", "snapshot", "code", "status"])
+def test_review_refuses_unexpected_request_metadata(change):
+    data = review_data()
+    empireo.empireo_review.validate(data, "registry.empireo.sh", data["code"])
+    data[change] = "unexpected"
+    with pytest.raises(CredentialError):
+        empireo.empireo_review.validate(data, "registry.empireo.sh", "1234567890ABCDEF")
+
+
+def review_data():
+    return {
+        "code": "1234567890ABCDEF",
+        "id": "request",
+        "status": "pending",
+        "confirmation": "passkey",
+        "repository": "registry.empireo.sh/alice/book",
+        "draft_repository": "registry.empireo.sh/alice/book-draft",
+        "draft_tag": "ingest-" + "0" * 32,
+        "tag": "latest",
+        "draft_digest": "sha256:" + "a" * 64,
+        "base_digest": "sha256:" + "b" * 64,
+        "snapshot": "sha256:" + "c" * 64,
+        "base_token": "private-base",
+        "draft_token": "private-draft",
+    }
+
+
+def test_requests_and_rejection_never_emit_bearers(monkeypatch, capsys):
+    data = review_data()
+    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: {"requests": [data]})
+    assert main(["--json", "empireo", "requests"]) == 0
+    assert "private-" not in capsys.readouterr().out
+    monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: {**data, "status": "rejected"})
+    assert main(["--json", "empireo", "reject", data["code"]]) == 0
+    assert "private-" not in capsys.readouterr().out
+
+
+def _publish_pair(tmp_path, diverged):
+    import shutil
+
+    from vitruvio.ingest.evidence import Evidence
+    from vitruvio.kernel import resolve
+    from vitruvio.runtime import BrainService
+
+    local = tmp_path / "oci"
+    local.mkdir()
+    data = review_data()
+    service = BrainService(resolve(brain=tmp_path / "source", actor_id="tester@example.org", require_layout=False))
+    service.init(write_config=False)
+    service.register(Evidence.from_bytes(b"# Original", media_type="text/markdown", origin="test:base"))
+    base = service
+    if diverged:
+        branch = tmp_path / "fork"
+        shutil.copytree(tmp_path / "source", branch)
+        base = BrainService(resolve(brain=branch, actor_id="tester@example.org"))
+        base.register(Evidence.from_bytes(b"# Base only", media_type="text/markdown", origin="test:fork"))
+    data["base_digest"] = base.push(data["repository"], tag=data["tag"], local=local)["digest"]
+    service.register(Evidence.from_bytes(b"# Test document", media_type="text/markdown", origin="test:notes"))
+    data["draft_digest"] = service.push(data["draft_repository"], tag=data["draft_tag"], local=local)["digest"]
+    data["snapshot"] = service.state()["snapshot"]["digest"]
+    return local, data
+
+
+@pytest.mark.parametrize("diverged", [False, True])
+def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeypatch, capsys, diverged):
+    from vitruvio.runtime import BrainService, registry
+
+    local, data = _publish_pair(tmp_path, diverged)
+    pull, fetch = BrainService.pull, BrainService.fetch
+
+    def redirect(fn):
+        def read(instance, reference, **kwargs):
+            delegated = registry.delegated_bearer.get()
+            assert delegated is not None
+            assert delegated[0] == reference
+            return fn(instance, reference, local=local, **kwargs)
+
+        return read
+
+    monkeypatch.setattr(BrainService, "pull", redirect(pull))
+
+    def read_verified_layout(instance, reference, **kwargs):
+        assert reference == "draft/brain"
+        assert kwargs["local"] != local
+        assert registry.delegated_bearer.get() is None
+        return fetch(instance, reference, **kwargs)
+
+    monkeypatch.setattr(BrainService, "fetch", read_verified_layout)
+    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    calls = []
+
+    def request(url, **kwargs):
+        calls.append(url)
+        if url.endswith("/challenge"):
+            return {"binding": kwargs["payload"], "nonce": "a" * 43}
+        if url.endswith("/signatures"):
+            assert kwargs["payload"]["signature"]["snapshot"] == data["snapshot"]
+            return {**data, "status": "approved"}
+        assert url.endswith("/review-access")
+        return data
+
+    monkeypatch.setattr(empireo, "_call", request)
+    if diverged:
+        monkeypatch.setattr(BrainService, "auth_sign", lambda *a, **kw: pytest.fail("unexpected signature"))
+        monkeypatch.setattr(empireo.sys, "stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: data["code"]))
+        monkeypatch.setattr(empireo.sys.stderr, "isatty", lambda: True)
+        assert main(["--json", "empireo", "approve", data["code"], "--key", "test-key"]) != 0
+        assert "does not descend" in capsys.readouterr().out
+        assert len(calls) == 1
+        assert calls[0].endswith("/review-access")
+        return
+    assert main(["--json", "empireo", "review", data["code"]]) == 0
+    report = capsys.readouterr().out
+    assert "private-" not in report
+    assert json.loads(report)["data"]["snapshot"] == data["snapshot"]
+    assert registry.delegated_bearer.get() is None
+    monkeypatch.setattr(BrainService, "auth_keys", lambda self: {"keys": [{"fingerprint": "test-key"}]})
+    monkeypatch.setattr(BrainService, "auth_sign", lambda self, key, snapshot: {"key": key, "snapshot": snapshot})
+    monkeypatch.setattr(empireo.sys, "stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: data["code"]))
+    monkeypatch.setattr(empireo.sys.stderr, "isatty", lambda: True)
+    assert main(["--json", "empireo", "approve", data["code"], "--key", "test-key"]) == 0
+    assert calls[-1].endswith("/signatures")
+    data["draft_digest"] = data["base_digest"]
+    assert main(["--json", "empireo", "approve", data["code"], "--key", "test-key"]) != 0
+    assert calls[-1].endswith("/review-access")
+
+
+@pytest.mark.parametrize("field", ["id", "code", "snapshot", "repository", "tag", "base_digest", "draft_digest"])
+def test_even_the_last_poll_must_identify_the_reviewed_publication(monkeypatch, field):
+    report = review_data()
+    pending = {**report, "status": "publishing"}
+    replies = iter([pending] * 9 + [{**report, "status": "approved", field: "another"}])
+    monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: next(replies))
+    monkeypatch.setattr(empireo, "time", SimpleNamespace(sleep=lambda _: None))
+    with pytest.raises(CredentialError, match="unexpected publication"):
+        empireo._publication("https://empireo.sh/api", "pat", report, pending)
+
+
+@pytest.mark.parametrize("scopes", [["propose"], ["commit"], ["ingest"]])
+def test_one_key_must_authorize_every_required_scope_before_confirmation(scopes):
+    from unittest.mock import Mock
+
+    from vitruvio.runtime import BrainService
+
+    root = {
+        "trust_root": {"revision": 1},
+        "governed": True,
+        "keys": [{"active": True, "fingerprint": "chosen", "scopes": scopes}],
+    }
+    service = Mock(
+        spec=BrainService,
+        auth_trust_root=lambda **kwargs: root,
+        auth_keys=lambda: pytest.fail("the SSH agent should not be contacted"),
+    )
+    report = {
+        "snapshot": "head",
+        "plan": {"is_clean": True, "is_blocked": False, "is_noop": False},
+        "base_authenticity": {"state": "authorized"},
+        "authenticity": {"required_scopes": ["ingest", "commit"]},
+    }
+    with pytest.raises(CredentialError, match="not authorized"):
+        empireo.empireo_review.confirm(service, report, "chosen")
+
+
+@pytest.mark.parametrize("nonce", [None, True, 1, [], {}, "", " ", "a" * 42, "a" * 44, "!" * 43])
+def test_malformed_challenges_stop_before_signing(monkeypatch, nonce):
+    data = review_data()
+    calls = []
+
+    def request(url, **kwargs):
+        calls.append(url)
+        if url.endswith("/review-access"):
+            return data
+        assert url.endswith("/challenge")
+        return {"binding": kwargs["payload"], "nonce": nonce}
+
+    service = SimpleNamespace(auth_sign=lambda *args, **kwargs: pytest.fail("unexpected signature"))
+    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    monkeypatch.setattr(empireo, "_call", request)
+    monkeypatch.setattr(empireo.empireo_review, "inspect", lambda *args: (service, data))
+    monkeypatch.setattr(empireo.empireo_review, "confirm", lambda *args: None)
+    with pytest.raises(CredentialError, match="signing request changed"):
+        empireo._review(data["code"], None, "test-key")
+    assert len(calls) == 2
+
+
+@pytest.mark.parametrize("response", [{}, {"requests": None}, {"requests": [True]}, {"requests": {}}])
+def test_malformed_inboxes_raise_a_credential_error(monkeypatch, response):
+    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: response)
+    with pytest.raises(CredentialError, match="inbox"):
+        empireo.requests()
