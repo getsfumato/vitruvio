@@ -350,7 +350,7 @@ For a person, not for you: it needs a terminal and refuses `--json`. `inspect bl
 inspection views of indices that actually ran; hash lookup is named in the plan and has no diagram.
 
 If you are telling a user how to drive it: arrows walk the blocks, `left`/`m` reaches the module/catalog sidebar and
-`right`/`enter` comes back, `i` says which brain is open and why, `t` swaps a PDF for its extracted text, `o`
+`right`/`enter` comes back, `a` adds files, `p` then `n` creates a brain, `,` changes models and settings, `i` says which brain is open and why, `t` swaps a PDF for its extracted text, `o`
 opens the bytes in the desktop's own viewer, and `c` classifies a canonical source into existing catalog classes.
 Rows and the authorship tab distinguish asserted creators from identities verified by historical signatures. On a
 governed brain, classification requires an active `commit`-scoped key in `ssh-agent`, asks which key will sign, and
