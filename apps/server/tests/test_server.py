@@ -2447,3 +2447,14 @@ async def test_a_full_queue_is_a_retryable_answer(
     assert response.status_code == 503
     assert response.json()["error"]["code"] == "QUEUE_UNAVAILABLE"
     assert response.json()["error"]["retryable"] is True
+
+
+def test_a_search_request_from_an_older_client_asks_for_nothing_new() -> None:
+    from vitruvio.server.models import SearchRequest
+
+    brain = {"brain": {"repository": "example.org/team/brain", "tag": "v1"}}
+    old = SearchRequest.model_validate({**brain, "text": "x", "include": ["media"]})
+    assert (old.modalities, old.media_types, old.include) == (None, None, ["media"])
+    for unknown in ({"include": ["people"]}, {"modalities": ["smell"]}, {"query_media": "sha256:0"}):
+        with pytest.raises(ValueError, match=r"query_media|people|smell|Input should be|Extra"):
+            SearchRequest.model_validate({**brain, **unknown})

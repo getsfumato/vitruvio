@@ -38,6 +38,7 @@ from vitruvio.planner import fusion
 from vitruvio.planner.explain import Degradation
 from vitruvio.planner.intent import IMAGE_WEIGHT, Intent, has_content_filters, is_date_query
 from vitruvio.planner.ir import Metrics, Op, Plan
+from vitruvio.planner.media import media_filters
 from vitruvio.planner.planner import Capabilities, CostBasedPlanner
 
 
@@ -72,7 +73,7 @@ class Executor:
     offsets: dict[str, tuple[int, int]] = field(default_factory=dict, init=False)
     spans: dict[str, tuple[int, int, str]] = field(default_factory=dict, init=False)
     pictures: frozenset[str] = field(default=frozenset(), init=False)
-    _eligible_catalog_sources: frozenset[BlockId] | None = field(default=None, init=False, repr=False)
+    _eligible_sources: frozenset[BlockId] | None = field(default=None, init=False, repr=False)
 
     # One branch per physical operator keeps EXPLAIN metrics aligned with the plan nodes that actually ran.
     def run(self, plan: Plan) -> tuple[EvidenceBundle, Metrics, float, list[Degradation]]:  # noqa: PLR0912
@@ -88,7 +89,7 @@ class Executor:
         """
         metrics = Metrics.over(plan)
         ledger, prelude = self.planner.ledger_for(self.modules)
-        self._eligible_catalog_sources = self._catalog_sources()
+        self._eligible_sources = self._wanted_sources()
 
         candidates: dict[str, fusion.Candidate] = {}
         exhausted = True
@@ -287,13 +288,13 @@ class Executor:
                 )
             }
             selected = ranged if selected is None else selected & ranged
-        if filters.classes:
-            catalog_matching = {
+        if self._eligible_sources is not None:
+            by_source = {
                 str(identity)
                 for identity in module.block_ids
-                if module.store.is_resolvable(identity) and self._matches_catalog(identity, module.get(identity))
+                if module.store.is_resolvable(identity) and self._matches_sources(identity, module.get(identity))
             }
-            selected = catalog_matching if selected is None else selected & catalog_matching
+            selected = by_source if selected is None else selected & by_source
         return None if selected is None else tuple(sorted(selected))
 
     def _filter_federated_hits(
@@ -645,9 +646,9 @@ class Executor:
             content: dict[str, Any] = {}
             sources: list[SourceRef] = []
             filters = self.query.filters
-            if not resolvable and any(
-                (filters.subject, filters.tags, filters.since, filters.until, filters.classes, filters.evidence)
-            ):
+            if not resolvable and self._eligible_sources is not None:
+                return None
+            if not resolvable and any((filters.subject, filters.tags, filters.since, filters.until, filters.evidence)):
                 return None
             if resolvable:
                 try:
@@ -658,7 +659,7 @@ class Executor:
                     )
                     return None
                 content = block.payload()
-                if not self._matches_filters(content) or not self._matches_catalog(identity, block):
+                if not self._matches_filters(content) or not self._matches_sources(identity, block):
                     return None
                 if candidate.block_id in self.offsets:
                     from vitruvio.indices import project
@@ -715,7 +716,7 @@ class Executor:
                 continue
             try:
                 block = module.get(identity)
-                return self._matches_filters(block.payload()) and self._matches_catalog(identity, block)
+                return self._matches_filters(block.payload()) and self._matches_sources(identity, block)
             except Exception:
                 return False
         return False
@@ -725,20 +726,33 @@ class Executor:
         filters = self.query.filters
         return bool(filters.since or filters.until or has_content_filters(self.query))
 
-    def _catalog_sources(self) -> frozenset[BlockId] | None:
-        """Compute the AND intersection of requested catalog facets once per query."""
-        classes = self.query.filters.classes
-        if not classes:
+    def _wanted_sources(self) -> frozenset[BlockId] | None:
+        """The canonical blocks in every catalog class asked for and of the media asked for, or ``None`` for any."""
+        classes, media = self.query.filters.classes, media_filters(self.query.filters)
+        if not classes and media is None:
             return None
-        catalog = Catalog(self.modules)
-        sets = [catalog.sources_for(class_id) for class_id in classes]
-        return frozenset(set.intersection(*sets) if sets else set())
+        sets: list[set[BlockId]] = []
+        if classes:
+            catalog = Catalog(self.modules)
+            sets.extend(catalog.sources_for(class_id) for class_id in classes)
+        if media is not None:
+            sets.append(
+                {
+                    identity
+                    for module in self.modules.values()
+                    if module.memory_type is MemoryType.CANONICAL
+                    for identity in module.block_ids
+                    if module.store.is_resolvable(identity)
+                    and media.accepts(str(module.get(identity).payload().get("media_type", "")))
+                }
+            )
+        return frozenset(set.intersection(*sets))
 
-    def _matches_catalog(self, block_id: BlockId, block: Any) -> bool:
-        """Apply catalog semantics to a candidate's canonical evidence."""
-        if not self.query.filters.classes:
+    def _matches_sources(self, block_id: BlockId, block: Any) -> bool:
+        """Whether a candidate is one of the wanted sources, or cites one."""
+        if self._eligible_sources is None:
             return True
-        return bool(evidence_sources(block_id, block) & (self._eligible_catalog_sources or frozenset()))
+        return bool(evidence_sources(block_id, block) & self._eligible_sources)
 
     @staticmethod
     def _admissible_unresolvable(candidate: fusion.Candidate) -> bool:

@@ -101,6 +101,8 @@ class RetrievalOps:
         mode: str | None,
         limit: int,
         expand_depth: int,
+        modalities: Iterable[str] | None,
+        media_types: Iterable[str] | None,
     ) -> Query:
         """
         Build the declarative query.
@@ -112,12 +114,17 @@ class RetrievalOps:
             Query: The query. It names no index, by protocol: which to consult is the planner's decision.
         """
         from boltzmann.catalog import Catalog
-        from boltzmann.query.request import QueryFilters, QueryHints
+        from boltzmann.query.request import QueryHints
+
+        from vitruvio.planner.media import MODALITIES, MediaFilters
 
         since = _date_bound(since, upper=False)
         until = _date_bound(until, upper=True)
         if since and until and since > until:
             raise UsageError("since must be before or equal to until")
+        kinds = list(modalities or ())
+        if unknown := sorted(set(kinds) - set(MODALITIES)):
+            raise UsageError(f"unknown modality {unknown[0]!r}", hint=f"use {', '.join(MODALITIES)}")
         brain = self.session.brain(Capability.RETRIEVE)
         with translated():
             catalog = Catalog(brain.modules()) if classes else None
@@ -134,7 +141,7 @@ class RetrievalOps:
 
             return Query(
                 text=text,
-                filters=QueryFilters(
+                filters=MediaFilters(
                     memory_types=[coerce_memory_type(item) for item in memory_types] if memory_types else None,
                     subject=subject,
                     since=since,
@@ -143,6 +150,8 @@ class RetrievalOps:
                     classes=class_ids or None,
                     evidence=[block_id(item) for item in evidence] if evidence else None,
                     include_superseded=include_superseded,
+                    modalities=cast(Any, kinds) or None,
+                    media_types=list(media_types or ()) or None,
                 ),
                 hints=QueryHints(
                     mode=_retrieval_mode(mode, self.config.project.planner.mode_default),
@@ -168,6 +177,10 @@ class RetrievalOps:
         expand_depth: int = 0,
         diagnostics: bool = False,
         include_media: bool = False,
+        include_entities: bool = False,
+        include_relations: bool = False,
+        modalities: Iterable[str] | None = None,
+        media_types: Iterable[str] | None = None,
     ) -> SearchResult:
         """
         Retrieve evidence.
@@ -190,6 +203,11 @@ class RetrievalOps:
             limit (int): How many matches to return.
             expand_depth (int): How far to expand along graph edges.
             include_media (bool): Resolve original media references for returned matches.
+            include_entities (bool): Add the concepts taken from the same part of the same source to each match.
+            include_relations (bool): Add the relations taken from there.
+            modalities (Iterable[str] | None): Restrict to sources of these kinds and what cites them: ``audio``,
+                ``document``, ``image``, ``text`` or ``video``.
+            media_types (Iterable[str] | None): Restrict to sources of these media types and what cites them.
             diagnostics (bool): Include query-scoped visual data for a human interface. Ordinary API calls leave it
                 off because projecting embeddings has a cost and is not part of an Evidence Bundle.
 
@@ -209,6 +227,8 @@ class RetrievalOps:
             mode=mode,
             limit=limit,
             expand_depth=expand_depth,
+            modalities=modalities,
+            media_types=media_types,
         )
         brain = self.session.brain(Capability.RETRIEVE)
         with translated():
@@ -293,6 +313,22 @@ class RetrievalOps:
                     if "graph" not in kinds:
                         kinds.append("graph")
                         kinds.sort()
+        related = tuple(
+            name for name, asked in (("entities", include_entities), ("relations", include_relations)) if asked
+        )
+        if related:
+            from boltzmann.module.ledger import Ledger
+
+            from vitruvio.runtime.related_results import with_related
+
+            modules = brain.modules()
+            ledger = planner.ledger_for(modules)[0] if planner is not None else Ledger.of(modules)
+            payload = cast(
+                SearchResult,
+                with_related(
+                    cast(dict[str, Any], payload), modules, ledger, related, include_superseded=include_superseded
+                ),
+            )
         if not include_media:
             return payload
         from vitruvio.runtime.media_results import with_media
@@ -315,6 +351,8 @@ class RetrievalOps:
         mode: str | None = None,
         limit: int = 10,
         expand_depth: int = 0,
+        modalities: Iterable[str] | None = None,
+        media_types: Iterable[str] | None = None,
         analyze: bool = False,
     ) -> ExplanationResult:
         """
@@ -341,6 +379,8 @@ class RetrievalOps:
             mode=mode,
             limit=limit,
             expand_depth=expand_depth,
+            modalities=modalities,
+            media_types=media_types,
         )
         brain = self.session.brain(Capability.RETRIEVE)
         planner = getattr(brain, "planner", None)

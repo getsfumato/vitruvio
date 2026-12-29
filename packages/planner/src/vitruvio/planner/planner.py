@@ -53,8 +53,16 @@ from vitruvio.planner.explain import (
     StatsExplain,
     describe_plan,
 )
-from vitruvio.planner.intent import UNSEEN_THRESHOLD, WITHOUT_PICTURES, Intent, admissible_generators, classify
+from vitruvio.planner.intent import (
+    UNSEEN_THRESHOLD,
+    WITHOUT_PICTURES,
+    Intent,
+    admissible_generators,
+    classify,
+    has_content_filters,
+)
 from vitruvio.planner.ir import Metrics, Op, Plan
+from vitruvio.planner.media import media_filters
 from vitruvio.stats import ModuleStats
 
 RESERVE_FACTOR = 1
@@ -657,9 +665,7 @@ class CostBasedPlanner:
     def _has_filters(query: Query) -> bool:
         """Whether any filter narrows the query."""
         filters = query.filters
-        return bool(
-            filters.subject or filters.since or filters.until or filters.tags or filters.classes or filters.evidence
-        )
+        return bool(filters.since or filters.until or has_content_filters(query))
 
     def _predicates(
         self,
@@ -743,6 +749,18 @@ class CostBasedPlanner:
                     note="resolved from the portable catalog; descendant placements count for every facet",
                 )
             )
+
+        if media := media_filters(filters):
+            for name, wanted in (("modalities", media.modalities), ("media_types", media.media_types)):
+                if wanted:
+                    explained.append(
+                        PredicateExplain(
+                            field=name,
+                            operator="in",
+                            disposition="residual",
+                            note="read from the canonical block, and from the ones a derived block cites",
+                        )
+                    )
 
         if not filters.include_superseded:
             explained.append(
@@ -892,7 +910,8 @@ class CostBasedPlanner:
 
 def _digest(query: Query) -> str:
     """A short hash of a query, so two explanations can be compared without quoting the text."""
-    rendered = query.model_dump_json()
+    # Pydantic leaves out what a subclass adds. It is asked for only when set, so that other digests stay the same.
+    rendered = query.model_dump_json(serialize_as_any=media_filters(query.filters) is not None)
     return hashlib.sha256(rendered.encode("utf-8")).hexdigest()[:16]
 
 

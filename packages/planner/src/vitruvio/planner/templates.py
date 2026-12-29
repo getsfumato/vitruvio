@@ -24,6 +24,7 @@ from boltzmann.query.request import Query
 from vitruvio.kernel import PlannerConfig
 from vitruvio.planner.intent import Intent, IntentKind, admissible_generators, is_date_query, requires
 from vitruvio.planner.ir import Op, Plan, PlanBuilder
+from vitruvio.planner.media import media_filters
 from vitruvio.planner.planner import Capabilities
 from vitruvio.stats import ModuleStats
 
@@ -426,7 +427,7 @@ def _residual_for(query: Query, scope: str, capabilities: Capabilities) -> dict[
     is why the pushdown rules are worth having.
     """
     filters = query.filters
-    needs_decode = bool(filters.evidence or filters.classes)
+    needs_decode = bool(filters.evidence or filters.classes or media_filters(filters))
     if filters.subject and not capabilities.has(scope, IndexKind.BITMAP):
         needs_decode = True
     if (filters.since or filters.until) and not capabilities.has(scope, IndexKind.BTREE):

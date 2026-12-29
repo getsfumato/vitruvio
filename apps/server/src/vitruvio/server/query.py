@@ -302,7 +302,7 @@ async def lifespan(_app: FastAPI) -> AsyncIterator[None]:
         cache.close()
 
 
-app = FastAPI(title="Vitruvio Query API", version="1", lifespan=lifespan)
+app = FastAPI(title="Vitruvio Query API", version="1.1", lifespan=lifespan)
 install_errors(app)
 
 
@@ -320,8 +320,7 @@ def ready() -> dict[str, str]:
 async def search(request: SearchRequest) -> dict[str, Any]:
     async with cache.use(request) as installed:
         args = request.search_args()
-        if "media" in request.include:
-            args["include_media"] = True
+        args.update({f"include_{name}": True for name in request.include})
         data, warnings = await _read(lambda: search_with_model(installed, args))
         return envelope("query.search", {**installed.metadata(), **data}, warnings)
 
