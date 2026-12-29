@@ -41,6 +41,7 @@ from functools import lru_cache
 from importlib import import_module
 from pathlib import Path
 from typing import Any
+from urllib.parse import urlsplit
 
 from vitruvio.kernel import (
     TOKEN_URL,
@@ -108,6 +109,40 @@ def _keep_delegated(_reference: str) -> None:
     """Nothing to exchange: the delegated token already carries what it may do."""
 
 
+def _authority(url: str) -> str:
+    """Host and port of a URL or registry host, with the scheme's default port omitted."""
+    from vitruvio.runtime.registry_guard import split_host
+
+    if "://" in url:
+        parts = urlsplit(url)
+        host = (parts.hostname or "").lower()
+        port = parts.port
+        default = 443 if parts.scheme == "https" else 80
+    else:
+        host, port = split_host(url)
+        default = 443
+    if port and port != default:
+        return f"{host}:{port}"
+    return host
+
+
+def _drop_authorization(request: Any) -> None:
+    for key in [name for name in request.headers if name.lower() == "authorization"]:
+        del request.headers[key]
+
+
+def _scope_delegated_authorization(request: Any, registry: Any) -> None:
+    """Attach a delegated credential only when the request is for the registry host or a validated realm."""
+    allowed = {_authority(registry.credential_host)}
+    allowed.update(_authority(realm) for realm in getattr(registry, "credential_realms", ()))
+    if _authority(request.url) not in allowed:
+        _drop_authorization(request)
+        return
+    header = getattr(registry, "delegated_authorization", None)
+    if header and not any(name.lower() == "authorization" for name in request.headers):
+        request.headers["Authorization"] = header
+
+
 def _basic_pair(secret: Secret) -> tuple[str, str]:
     """Decode a delegated Basic payload without putting it in an error."""
     try:
@@ -133,14 +168,18 @@ def delegated_client(reference: str, *, insecure: bool) -> Any:
     client = _client_type()(insecure=insecure, registry=registry)
     quiet_oras()
     isolate_docker_config(client)
+    # Bind the credential to this registry host. An upload Location on another host is a new request, not a
+    # redirect, so requests would otherwise forward Authorization there.
+    registry.credential_host = host_of(reference)
     if basic:
         username, password = _basic_pair(delegated[1])
         registry.auth.set_basic_auth(username, password)
         # ORAS's token backend sends nothing until a challenge. A Basic-only registry may answer 404 instead of
-        # 401, so the credential has to be on the first request.
-        registry.session.auth = (username, password)
+        # 401, so the credential has to be on the first request. session.auth would also attach it to every host.
+        registry.delegated_authorization = "Basic " + delegated[1].reveal()
     else:
         registry.auth.set_token_auth(delegated[1].reveal())
+        registry.delegated_authorization = "Bearer " + delegated[1].reveal()
         # The SDK prepares a write by exchanging the login for a push token. There is no login here, so the exchange
         # would be anonymous, and a registry that grants anonymous callers a read token would replace the delegated one.
         setattr(client, "_authorize_write", _keep_delegated)  # noqa: B010 -- a method, which mypy refuses to assign
@@ -743,6 +782,8 @@ def _registry_type() -> Any:
                 if guarded:
                     require_public_https_url(request.url)
                     proxies = None
+                if owner is not None and getattr(owner, "credential_host", None):
+                    _scope_delegated_authorization(request, owner)
                 return self._send(request, stream=stream, timeout=timeout, verify=verify, cert=cert, proxies=proxies)
             finally:
                 registry_ssrf.reset(token)
@@ -788,6 +829,9 @@ def _registry_type() -> Any:
             self.read = read_timeout()
             self.last_status: int | None = None
             self.ssrf = False
+            self.credential_host: str | None = None
+            self.credential_realms: set[str] = set()
+            self.delegated_authorization: str | None = None
             for scheme in ("https://", "http://"):
                 adapter = Adapter(self.read, self)
                 _install_guarded_pools(adapter)

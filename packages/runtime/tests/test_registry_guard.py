@@ -150,6 +150,69 @@ def test_a_guarded_client_refuses_http_and_a_private_realm(monkeypatch: pytest.M
         delegated_bearer.reset(scope)
 
 
+@pytest.mark.parametrize(
+    ("scheme", "secret", "expected"),
+    [
+        ("Bearer", "bearer-secret", "Bearer bearer-secret"),
+        ("Basic", base64.b64encode(b"robot:pw").decode(), "Basic " + base64.b64encode(b"robot:pw").decode()),
+    ],
+)
+def test_a_cross_host_upload_location_does_not_receive_the_delegated_credential(
+    scheme: str, secret: str, expected: str
+) -> None:
+    other_seen: list[str | None] = []
+    registry_seen: list[str | None] = []
+
+    class Other(BaseHTTPRequestHandler):
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+        def do_PUT(self) -> None:
+            other_seen.append(self.headers.get("Authorization"))
+            length = int(self.headers.get("Content-Length") or 0)
+            self.rfile.read(length)
+            self.send_response(201)
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    class RegistryHandler(BaseHTTPRequestHandler):
+        other_port = 0
+
+        def log_message(self, *_args: Any) -> None:
+            pass
+
+        def do_POST(self) -> None:
+            registry_seen.append(self.headers.get("Authorization"))
+            self.send_response(202)
+            self.send_header("Location", f"http://127.0.0.1:{self.other_port}/upload/abc")
+            self.send_header("Content-Length", "0")
+            self.end_headers()
+
+    other = ThreadingHTTPServer(("127.0.0.1", 0), Other)
+    threading.Thread(target=other.serve_forever, daemon=True).start()
+    RegistryHandler.other_port = other.server_address[1]
+    registry = ThreadingHTTPServer(("127.0.0.1", 0), RegistryHandler)
+    threading.Thread(target=registry.serve_forever, daemon=True).start()
+    host = f"127.0.0.1:{registry.server_address[1]}"
+    reference = f"{host}/team/brain"
+    scope = delegated_bearer.set((reference, Secret(secret, "test")))
+    scheme_scope = delegated_scheme.set(scheme)
+    try:
+        client = delegated_client(reference, insecure=True)
+        started = client.registry.do_request(f"http://{host}/v2/team/brain/blobs/uploads/", "POST")
+        client.registry.do_request(started.headers["Location"], "PUT", data=b"x")
+        client.registry.session.close()
+    finally:
+        delegated_scheme.reset(scheme_scope)
+        delegated_bearer.reset(scope)
+        registry.shutdown()
+        registry.server_close()
+        other.shutdown()
+        other.server_close()
+    assert registry_seen == [expected]
+    assert other_seen == [None]
+
+
 def test_a_malformed_delegated_basic_secret_is_refused_without_echoing_it() -> None:
     secret = "not-valid-base64!!!"
     reference = "registry.example/team/brain"
