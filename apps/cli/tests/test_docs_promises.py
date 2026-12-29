@@ -225,15 +225,15 @@ def test_the_counts_in_the_skill_are_the_real_ones() -> None:
     leaves = [command for command in commands if not any(other.startswith(f"{command} ") for other in commands)]
     groups = {command.split()[0] for command in commands if " " in command}
 
-    words = {20: "Twenty", 130: "one hundred and thirty"}
+    words = {20: "Twenty", 133: "one hundred and thirty-three"}
     assert words[20] in text or str(len(groups)) in text, f"there are {len(groups)} groups"
-    assert words[130] in text, f"the skill does not state the command count; there are {len(leaves)}"
+    assert words[133] in text, f"the skill does not state the command count; there are {len(leaves)}"
     assert len(groups) == 20, f"the skill says twenty groups; there are now {len(groups)}"
     # Count optional media extensions separately and verify every advertised extension by name.
     extensions = {"bench media", "ingest passages"}
     advertised = {name for name in extensions if f"| `{name} " in text}
     assert advertised == extensions.intersection(leaves)
-    assert len(leaves) == 130 + len(advertised)
+    assert len(leaves) == 133 + len(advertised)
 
 
 EVIDENCE_BUNDLE = ROOT / "skills" / "vitruvio" / "references" / "evidence-bundle.md"

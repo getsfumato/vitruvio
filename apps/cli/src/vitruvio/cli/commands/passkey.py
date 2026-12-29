@@ -16,9 +16,9 @@ app = App(
 )
 
 
-def _show(entry: passkeys.Envelope) -> ExitCode:
+def _show(operation: str, entry: passkeys.Envelope) -> ExitCode:
     return current().console.emit(
-        "auth.passkey",
+        f"auth.passkey.{operation}",
         {"fingerprint": entry.fingerprint, "public_key": entry.public},
         lines=[entry.fingerprint, entry.public],
     )
@@ -29,7 +29,7 @@ def enroll(*, host: str | None = None) -> ExitCode:
     """Create an Ed25519 key protected by a browser passkey."""
     flow = Flow(host)
     with passkeys.generate() as signer:
-        return _show(flow.enroll(signer))
+        return _show("enroll", flow.enroll(signer))
 
 
 @app.command(name="add-passkey")
@@ -37,7 +37,7 @@ def add_passkey(key: str, *, host: str | None = None) -> ExitCode:
     """Unlock an existing key and enroll a second recovery passkey."""
     flow = Flow(host)
     with flow.open(key, "recover") as (signer, _):
-        return _show(flow.enroll(signer))
+        return _show("add-passkey", flow.enroll(signer))
 
 
 @app.command(name="resume")
