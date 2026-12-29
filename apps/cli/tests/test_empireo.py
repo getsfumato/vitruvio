@@ -261,11 +261,32 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
     assert "private-" not in report
     assert json.loads(report)["data"]["snapshot"] == data["snapshot"]
     assert registry.delegated_bearer.get() is None
+    _check_signing(monkeypatch, data, calls)
+
+
+def _check_signing(monkeypatch, data, calls):
+    from vitruvio.runtime import BrainService
+
     monkeypatch.setattr(BrainService, "auth_keys", lambda self: {"keys": [{"fingerprint": "test-key"}]})
     monkeypatch.setattr(BrainService, "auth_sign", lambda self, key, snapshot: {"key": key, "snapshot": snapshot})
-    monkeypatch.setattr(empireo.approval, "approval_proof", lambda binding, nonce, record: "proof")
+
+    def prove(binding, nonce, record):
+        fields = ("id", "code", "snapshot", "repository", "tag", "base_digest", "draft_digest", "confirmation")
+        assert binding == {**{field: data[field] for field in fields}, "fingerprint": "test-key"}
+        assert nonce == "a" * 43
+        assert record == {"key": "test-key", "snapshot": data["snapshot"]}
+        if refuse:
+            raise CredentialError("proof refused")
+        return "proof"
+
+    monkeypatch.setattr(empireo.approval, "approval_proof", prove)
     monkeypatch.setattr(empireo.sys, "stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: data["code"]))
     monkeypatch.setattr(empireo.sys.stderr, "isatty", lambda: True)
+    refuse = True
+    assert main(["--json", "empireo", "approve", data["code"], "--key", "test-key"]) != 0
+    assert calls[-1].endswith("/challenge")
+    assert not any(url.endswith("/signatures") for url in calls)
+    refuse = False
     assert main(["--json", "empireo", "approve", data["code"], "--key", "test-key"]) == 0
     assert calls[-1].endswith("/signatures")
     data["draft_digest"] = data["base_digest"]
