@@ -97,6 +97,29 @@ def test_recording_time(clip: Path, capsys: pytest.CaptureFixture[str]) -> None:
         assert data["index_pending"] == "passage importer unavailable"
 
 
+@pytest.mark.parametrize("missing", ["ACTOR_NOT_DECLARED", "COLLABORATOR_REQUIRED"])
+def test_attribution_is_checked_before_transcribing(
+    missing: str, clip: Path, capsys: pytest.CaptureFixture[str]
+) -> None:
+    enable(clip)
+    config = clip.parent / "vitruvio.toml"
+    flags = ["--json", "--config", str(config)]
+    if missing == "ACTOR_NOT_DECLARED":
+        config.write_text(config.read_text().replace('id = "tester@example.org"', ""))
+        flags.append("--empty-assisted-by")
+    before = set((clip.parent / "brain").rglob("*"))
+    assert main([*flags, "ingest", str(clip), "--occurred-at", "2025-01-01T12:00:00Z"]) != 0
+    assert json.loads(capsys.readouterr().out)["error"]["code"] == missing
+    assert not (clip.parent / "args").exists(), "the audio worker never ran"
+    assert set((clip.parent / "brain").rglob("*")) == before, "and nothing was registered"
+
+
+def test_a_transcript_alone_needs_no_attribution(clip: Path, capsys: pytest.CaptureFixture[str]) -> None:
+    enable(clip)
+    assert main(["--json", "--config", str(clip.parent / "vitruvio.toml"), "ingest", str(clip)]) == 0
+    assert json.loads(capsys.readouterr().out)["data"]["transcript"]
+
+
 def test_worker_failure_does_not_publish_partial_output(clip: Path, capsys: pytest.CaptureFixture[str]) -> None:
     enable(clip)
     (clip.parent / "docker").write_text("#!/bin/sh\necho partial\nexit 1\n")

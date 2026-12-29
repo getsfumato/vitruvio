@@ -16,6 +16,7 @@ from vitruvio.ingest.audio import transcribe
 from vitruvio.ingest.staging import MediaLimits, stage_path
 from vitruvio.kernel import ExitCode, UsageError
 from vitruvio.runtime import BrainService
+from vitruvio.runtime.attribution import require_attribution
 
 
 def ingest_audio(
@@ -40,6 +41,8 @@ def ingest_audio(
             raise UsageError("--occurred-at requires a timezone")
         if not spec.enabled:
             raise UsageError("enable ingest.audio before using --occurred-at")
+        # Committing the passages checks this too, but only once the whole recording has been transcribed.
+        require_attribution(service.config)
 
     commit = getattr(service, "commit_rendition", None)
     index = occurred_at is not None and commit is not None
