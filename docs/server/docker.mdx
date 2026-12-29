@@ -55,6 +55,7 @@ x-env: &env
   VITRUVIO_SERVER_ALLOWED_S3_PREFIXES:
   VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS:
   VITRUVIO_SERVER_ALLOWED_REGISTRIES: ${VITRUVIO_SERVER_ALLOWED_REGISTRIES:-ghcr.io,docker.io}
+  VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES:
   # Read by ingest and worker; query ignores it.
   VITRUVIO_SERVER_REDIS_URL: redis://redis:6379/0
   # Registry credentials: the same variables the CLI reads (either pair; the VITRUVIO_* names win).
