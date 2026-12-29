@@ -202,3 +202,27 @@ def test_retiring_a_key_needs_the_quorum_the_revised_root_set(config: object, mo
     retired = next(entry for entry in keys if entry["fingerprint"] == second.public_key.fingerprint)
     assert (retired["active"], retired["retired_from"]) == (False, 3)
     assert service.auth_status()["state"] == "authorized"
+
+
+def test_approval_proof_covers_the_destination_challenge_and_record(
+    config: object, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json
+
+    from boltzmann.authenticity import SignatureRecord, sshsig
+
+    from vitruvio.runtime import approval
+
+    service, party = governed(config, monkeypatch)
+    key = party.public_key.fingerprint
+    monkeypatch.setattr(approval, "AgentSigner", {key: party}.__getitem__)
+    record = service.auth_sign(key)
+    binding = {"tag": "latest", "fingerprint": key}
+    proof = sshsig.SshSignature.parse(approval.approval_proof(binding, "challenge", record))
+    payload = {
+        "nonce": "challenge",
+        "record_digest": str(SignatureRecord.model_validate(record).digest),
+        "binding": binding,
+    }
+    msg = json.dumps(payload, sort_keys=True, separators=(",", ":")).encode()
+    assert sshsig.verify(proof, msg, namespace="empireo-approval-v1").fingerprint == key

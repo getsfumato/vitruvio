@@ -241,6 +241,7 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
             return {"binding": kwargs["payload"], "nonce": "a" * 43}
         if url.endswith("/signatures"):
             assert kwargs["payload"]["signature"]["snapshot"] == data["snapshot"]
+            assert kwargs["payload"]["proof"] == "proof"
             return {**data, "status": "approved"}
         assert url.endswith("/review-access")
         return data
@@ -262,6 +263,7 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
     assert registry.delegated_bearer.get() is None
     monkeypatch.setattr(BrainService, "auth_keys", lambda self: {"keys": [{"fingerprint": "test-key"}]})
     monkeypatch.setattr(BrainService, "auth_sign", lambda self, key, snapshot: {"key": key, "snapshot": snapshot})
+    monkeypatch.setattr(empireo.approval, "approval_proof", lambda binding, nonce, record: "proof")
     monkeypatch.setattr(empireo.sys, "stdin", SimpleNamespace(isatty=lambda: True, readline=lambda: data["code"]))
     monkeypatch.setattr(empireo.sys.stderr, "isatty", lambda: True)
     assert main(["--json", "empireo", "approve", data["code"], "--key", "test-key"]) == 0
