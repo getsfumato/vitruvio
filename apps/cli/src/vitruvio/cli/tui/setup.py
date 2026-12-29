@@ -174,7 +174,7 @@ class SetupScreen(Screen["Outcome | None"]):
                     yield Static(id="gap")
                     yield Button("Skip to review", id="to-review")
                     yield Button("Next", id="next", variant="primary")
-        yield Footer()
+        yield Footer(show_command_palette=False)
 
     async def on_mount(self) -> None:
         """Open the first step, and ask the machine what it can run while the person reads it."""
@@ -727,8 +727,7 @@ class SetupScreen(Screen["Outcome | None"]):
         title = f"{name} is ready" if outcome.created else "Saved"
         lines: list[RenderableType] = []
         if outcome.created:
-            lines.append(Text("It is empty. Add the first file, then build the index:"))
-            lines += [Text("  vitruvio source register notes.md"), Text("  vitruvio index build")]
+            lines.append(Text("It is empty. Open it and add the first files."))
         elif outcome.reindex:
             lines.append(Text("The index was built with the old settings. Rebuild it so searches use the new ones."))
         else:

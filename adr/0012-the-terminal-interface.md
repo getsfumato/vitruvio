@@ -162,6 +162,32 @@ decision whose winner could differ after statistics or cache state changed. Grap
 vector points are a PCA view of the real embeddings, and the B-tree panel draws the actual sorted-array/bisect engine.
 An index that was available but not selected gets an explicit empty state, not a plausible-looking diagram.
 
+### 9. The interface can fill a brain, and an empty one says how
+
+Added with guided setup ([ADR-0033](0033-guided-setup.md)). It could read a brain and not make one or add to one, so
+its first screen for a new person was an empty table and the name of a command.
+
+It now creates a brain, adds files and changes settings. Each is the service call or the setup screen the command
+line already has, so §2 holds: no protocol logic lives here. Files are signed one by one in a governed brain, because
+a creator is verified by the signature on the version that introduced the block.
+
+Nothing-to-show has three causes, and each has its own words: nobody added anything, this module has no blocks, or
+the filter hides them.
+
+### 10. What identifies a block to a person comes first
+
+The list led with a digest and pushed the title off the edge. The preview led with fourteen lines of identities, so
+the note itself started below the fold. At eighty columns, the width most terminals open at, the preview was not on
+screen at all.
+
+The title is now the first column and takes the room the others leave. Creator and identity join it only when they
+fit. The preview has one line about the block above the block, and the identities moved to the payload tab, in full.
+Below a hundred columns the panes stack. This gives up seeing the creator of every row at a glance in a narrow
+terminal. It is one line away, under the title of the selected block.
+
+The footer names seven keys instead of eighteen. A key that acts on a block is named under that block, and a key does
+nothing while another screen is on top. The bindings used to reach through it, so `q` in a search result quit.
+
 ## Consequences
 
 **Two things had to be added after the first person used it, and both were the same mistake.** The cursor started

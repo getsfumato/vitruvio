@@ -68,6 +68,18 @@ THEME = Theme(
         # Rich's own table furniture, toned down so a header never competes with a value.
         "table.header": f"bold {brand.IVORY_DIM}",
         "table.footer": "dim",
+        # Rich draws Markdown in magenta and cyan, which mean nothing here and read as an error beside the gold.
+        "markdown.h1": f"bold {brand.GOLD}",
+        "markdown.h2": f"bold {brand.GOLD}",
+        "markdown.h3": f"bold {brand.IVORY}",
+        "markdown.h4": f"bold {brand.IVORY_DIM}",
+        "markdown.code": brand.INFO,
+        "markdown.code_block": brand.IVORY_DIM,
+        "markdown.link": brand.INFO,
+        "markdown.link_url": f"underline {brand.GOLD_DIM}",
+        "markdown.block_quote": brand.IVORY_DIM,
+        "markdown.item.bullet": brand.GOLD,
+        "markdown.item.number": brand.GOLD,
     }
 )
 """The whole palette. Adding a style here is cheap; adding a colour to a call site is how a palette stops

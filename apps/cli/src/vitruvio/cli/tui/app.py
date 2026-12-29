@@ -26,27 +26,33 @@ the same thing.
 
 from __future__ import annotations
 
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from rich.console import RenderableType
+from rich.console import Group, RenderableType
 from rich.text import Text
 from textual import on, work
-from textual.app import App, ComposeResult
+from textual.app import App, ComposeResult, SystemCommand
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.css.query import NoMatches
-from textual.widgets import DataTable, Footer, Header, Input, Static, TabbedContent, TabPane, Tree
+from textual.screen import Screen
+from textual.widgets import Button, DataTable, Footer, Input, Static, TabbedContent, TabPane, Tree
 
 from vitruvio.cli import render
-from vitruvio.cli.tui.screens import ClassificationScreen, SearchScreen, SelectionScreen, SigningKeyScreen
+from vitruvio.cli.tui import empty
+from vitruvio.cli.tui.add import signers
+from vitruvio.cli.tui.screens import Choice, ClassificationScreen, SearchScreen, SelectionScreen, SigningKeyScreen
 from vitruvio.cli.tui.theme import install as install_theme
 from vitruvio.kernel import EvidenceRefusedError, StaleBrainError
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.browse import UNNAMED
 from vitruvio.runtime.browse_result import BrowseRowResult, BrowseRowView, ProjectedRowResult, RowContentResult
+
+if TYPE_CHECKING:
+    from vitruvio.cli.setup import Outcome
 
 MODULES = ("canonical", "episodic", "semantic", "procedural", "provenance")
 """The five modules, in the order the protocol introduces them: what was observed, what happened, what is
@@ -95,6 +101,21 @@ def named_bytes(row: BrowseRowResult) -> tuple[str, str | None, str] | None:
     if content := row.get("content"):
         return str(content["blob"]), row.get("title"), str(content.get("media_type") or "")
     return None
+
+
+def readable_size(size: int) -> str:
+    """
+    A size a person can picture.
+
+    Args:
+        size (int): Bytes.
+
+    Returns:
+        str: Such as ``812 bytes`` or ``2.4 MB``.
+    """
+    if size < 1000:
+        return f"{size} bytes"
+    return f"{size / 1000:.0f} KB" if size < 1_000_000 else f"{size / 1_000_000:.1f} MB"
 
 
 @dataclass(frozen=True, slots=True)
@@ -156,6 +177,17 @@ class ModuleTree(Tree[Any]):
         self.screen.query_one("#blocks", DataTable).focus()
 
 
+class FilterInput(Input):
+    """The filter box, with a way out of it: ``escape`` clears it and goes back to the rows."""
+
+    BINDINGS = [Binding("escape", "leave", "clear filter")]
+
+    def action_leave(self) -> None:
+        """Show every row again and hand the cursor to them."""
+        self.value = ""
+        self.screen.query_one("#blocks", DataTable).focus()
+
+
 class BlockTable(DataTable[Any]):
     """
     The block list, with the way back out.
@@ -167,6 +199,14 @@ class BlockTable(DataTable[Any]):
     BINDINGS = [
         Binding("left,h,escape", "ascend", "back to modules", show=False),
     ]
+
+    laid_out: list[tuple[str, int]] | None = None
+    """The columns the rows were last drawn with."""
+
+    def on_resize(self) -> None:
+        """Tell the browser there is more or less room for the title."""
+        if isinstance(self.app, BrainBrowser):
+            self.app.fit_rows()
 
     def action_ascend(self) -> None:
         """Hand the cursor back to the module tree, landing on the module currently open."""
@@ -188,48 +228,71 @@ class BrainBrowser(App[None]):
     """
 
     CSS = """
-    Screen { layers: base; }
-
     Screen { background: $background; color: $text; }
-    Header, Footer { background: $surface; color: $text; }
+    Footer { background: $surface; color: $text; }
 
-    #modules { width: 27; border-right: solid $border; background: $surface; }
-    #middle { width: 1fr; min-width: 40; }
-    #detail { width: 1fr; min-width: 40; border-left: solid $border; background: $background; }
+    #masthead { height: 1; padding: 0 1; background: $surface; }
+    #panes { height: 1fr; }
+    #modules { width: 24; padding: 1 0 0 1; background: $surface; scrollbar-size-vertical: 1; }
+    #reading { width: 1fr; }
+    #middle { width: 1fr; }
+    #detail { width: 1fr; border-left: solid $border; background: $background; }
 
-    #filter { border: none; height: 3; background: $boost; color: $text; }
-    #blocks { height: 1fr; }
+    #filter { border: none; height: 1; margin-bottom: 1; padding: 0 1; background: $foreground 8%; color: $text; }
+    #filter:focus { background: $primary 40%; }
+    #blocks { height: 1fr; scrollbar-size-vertical: 1; }
+    #blocks:focus, #modules:focus { background-tint: $foreground 0%; }
 
     #preview, #payload, #links, #authorship, #proof { padding: 0 1; }
+    #detail VerticalScroll { scrollbar-size-vertical: 1; }
 
-    .empty { color: $text-muted; padding: 1; }
+    #start { display: none; width: 1fr; padding: 3 4; }
+    #start-text { height: auto; margin-bottom: 1; }
+    #start Button { height: 1; min-width: 16; border: none; margin-bottom: 1; background: $foreground 14%; }
+    #start Button:focus { background: $primary 45%; text-style: bold; }
+    #start Button.-primary { background: $primary; color: $background; text-style: bold; }
+    #start Button.-primary:focus { background: $foreground; color: $background; }
+    #panes.-empty #reading { display: none; }
+    #panes.-empty #start { display: block; }
+
+    .-narrow #modules { width: 19; }
+    .-narrow #reading { layout: vertical; }
+    .-narrow #middle { height: 2fr; }
+    .-narrow #detail { height: 3fr; border-left: none; border-top: solid $border; }
     """
     """Inline rather than a ``.tcss`` file, and for a packaging reason: hatchling drops non-Python files from a
     package directory unless they are named as artifacts, so a stylesheet in a wheel is one more thing that can
     ship missing. A stylesheet that failed to install would be a completely unstyled interface."""
 
     BINDINGS = [
-        Binding("q", "quit", "quit"),
-        # Advertised even though Textual binds it by default, because "how do I get to the other pane" was the
-        # first question this interface failed to answer, and an undiscoverable key is one that does not exist.
-        Binding("tab", "focus_next", "pane"),
-        Binding("m", "focus_modules", "modules"),
-        Binding("p", "select_brain", "project/brain"),
-        Binding("i", "identify", "which brain"),
+        # The footer holds what the interface is for, in the order a session needs it. A key that acts on the block
+        # being read is named under the block, and everything else is one press away in `?`. Eighteen keys in one line
+        # were cut at the edge of the terminal, so the ones at the end did not exist.
         Binding("slash", "focus_filter", "filter"),
         Binding("s", "search", "search"),
-        Binding("r", "reload", "reload"),
-        Binding("t", "toggle_view", "original/text"),
-        Binding("o", "open_external", "open"),
-        Binding("e", "export", "export"),
-        Binding("y", "copy_id", "copy id"),
-        Binding("c", "classify", "classify"),
+        Binding("a", "add_files", "add files"),
+        Binding("p", "select_brain", "brains"),
+        Binding("comma", "settings", "settings"),
+        Binding("question_mark", "help_panel", "keys"),
+        Binding("q", "quit", "quit"),
+        Binding("tab", "focus_next", "next pane", show=False),
+        Binding("m", "focus_modules", "modules", show=False),
+        Binding("i", "identify", "which brain is this", show=False),
+        Binding("r", "reload", "read again", show=False),
+        Binding("t", "toggle_view", "original or text", show=False),
+        Binding("o", "open_external", "open the file", show=False),
+        Binding("e", "export", "export the file", show=False),
+        Binding("y", "copy_id", "copy block id", show=False),
+        Binding("c", "classify", "classify", show=False),
         Binding("n", "next_page", "next page", show=False),
         Binding("b", "previous_page", "previous page", show=False),
-        Binding("right_square_bracket", "next_pdf_page", "pdf +1", show=False),
-        Binding("left_square_bracket", "previous_pdf_page", "pdf -1", show=False),
-        Binding("question_mark", "help_panel", "keys"),
+        Binding("right_square_bracket", "next_pdf_page", "next PDF page", show=False),
+        Binding("left_square_bracket", "previous_pdf_page", "previous PDF page", show=False),
     ]
+
+    HORIZONTAL_BREAKPOINTS = [(0, "-narrow"), (100, "-wide")]
+    """Below a hundred columns the list goes above the block instead of beside it. Side by side, the block was pushed
+    past the edge of an eighty-column terminal, which is the width a terminal opens at."""
 
     def __init__(
         self,
@@ -310,31 +373,39 @@ class BrainBrowser(App[None]):
 
     def compose(self) -> ComposeResult:
         """Lay out the three panes."""
-        yield Header(show_clock=False)
-        with Horizontal():
-            yield ModuleTree("brain", id="modules")
-            with Vertical(id="middle"):
-                yield Input(placeholder="filter these rows (this is not a query)", id="filter")
-                yield BlockTable(id="blocks", cursor_type="row", zebra_stripes=True)
-            with Vertical(id="detail"), TabbedContent(id="tabs"):
-                with TabPane("preview", id="tab-preview"), VerticalScroll():
-                    yield Static(id="preview")
-                with TabPane("payload", id="tab-payload"), VerticalScroll():
-                    yield Static(id="payload")
-                with TabPane("links", id="tab-links"), VerticalScroll():
-                    yield Static(id="links")
-                with TabPane("authorship", id="tab-authorship"), VerticalScroll():
-                    yield Static(id="authorship")
-                with TabPane("proof", id="tab-proof"), VerticalScroll():
-                    yield Static(id="proof")
-        yield Footer()
+        yield Static(id="masthead")
+        with Horizontal(id="panes"):
+            modules = ModuleTree("brain", id="modules")
+            modules.show_root = False
+            modules.show_guides = False
+            modules.guide_depth = 2
+            yield modules
+            with Horizontal(id="reading"):
+                with Vertical(id="middle"):
+                    yield FilterInput(placeholder="/ to filter this list", id="filter")
+                    yield BlockTable(id="blocks", cursor_type="row")
+                with Vertical(id="detail"), TabbedContent(id="tabs"):
+                    with TabPane("preview", id="tab-preview"), VerticalScroll():
+                        yield Static(id="preview")
+                    with TabPane("payload", id="tab-payload"), VerticalScroll():
+                        yield Static(id="payload")
+                    with TabPane("links", id="tab-links"), VerticalScroll():
+                        yield Static(id="links")
+                    with TabPane("authorship", id="tab-authorship"), VerticalScroll():
+                        yield Static(id="authorship")
+                    with TabPane("proof", id="tab-proof"), VerticalScroll():
+                        yield Static(id="proof")
+            with Vertical(id="start"):
+                yield Static(Group(Text(empty.START, style="heading"), "", empty.START_BODY), id="start-text")
+                yield Button("Add files", id="start-add", variant="primary")
+                yield Button("Settings", id="start-settings")
+        yield Footer(show_command_palette=False)
 
     def on_mount(self) -> None:
         """Install the house theme, then populate the module tree and load the first module."""
         self.title = "vitruvio"
-        self.sub_title = self._where()
+        self._announce()
         table = self.query_one("#blocks", DataTable)
-        table.add_columns("block", "title", "creator", "identity", "type")
         # The blocks, not the sidebar. Browsing starts by reading what is in the module you opened on, so the
         # arrow keys should walk the evidence from the first keystroke. Focusing the tree instead -- which is what
         # composing it first made Textual do -- put the cursor in a five-item list of leaves where the arrows
@@ -378,6 +449,25 @@ class BrainBrowser(App[None]):
             label = self.brain_name or (f"{path.parent.name}/{path.name}" if path.parent.name else path.name)
         return f"{label} by {self.origin}" if self.origin else label
 
+    def _announce(self, reading: str = "") -> None:
+        """
+        Say which brain is open, and how much of what is on screen.
+
+        Args:
+            reading (str): The module or folder, and how many of its rows are shown.
+        """
+        where = self._where()
+        self.sub_title = f"{where}    {reading}" if reading else where
+        label, _, origin = where.partition(" by ") if self.service is not None else (where, "", "")
+        self.query_one("#masthead", Static).update(
+            Text.assemble(
+                ("vitruvio  ", "muted"),
+                (label, "heading"),
+                (f"  by {origin}" if origin else "", "muted"),
+                (f"    {reading}" if reading else "", "value"),
+            )
+        )
+
     # --- Loading --------------------------------------------------------------
 
     @work(thread=True, exclusive=True, group="modules")
@@ -406,7 +496,6 @@ class BrainBrowser(App[None]):
         tree = self.query_one("#modules", Tree)
         tree.clear()
         self.catalog = catalog
-        tree.root.label = Text(f"{sum(counts.values())} blocks")
         tree.root.expand()
         memory = tree.root.add(Text("memory", style="heading"), expand=True)
         for name in MODULES:
@@ -420,8 +509,23 @@ class BrainBrowser(App[None]):
             )
             memory.add_leaf(label, data=name)
 
+        nothing = not sum(counts.values())
+        self.query_one("#panes").set_class(nothing, "-empty")
+        if nothing:
+            self.rows, self.selected = [], None
+            self._announce()
+            self.query_one("#start-add", Button).focus()
+            return
+        if self.query_one("#start").has_focus_within:
+            self.query_one("#blocks", DataTable).focus()
+
+        schemes = catalog.get("schemes") or ()
+        if not schemes:
+            # With no scheme declared, "unclassified" is the canonical module under another name.
+            self.load_rows()
+            return
         catalog_branch = tree.root.add(Text("catalog", style="heading"), expand=True)
-        for scheme in catalog.get("schemes") or ():
+        for scheme in schemes:
             suffix = "exclusive" if scheme.get("exclusive") else "multi"
             scheme_branch = catalog_branch.add(
                 Text.assemble((str(scheme.get("name")), "semantic"), (f"  {suffix}", "muted")), expand=True
@@ -489,7 +593,78 @@ class BrainBrowser(App[None]):
             table = self.query_one("#blocks", DataTable)
         except NoMatches:
             return
-        table.clear()
+        self._draw_rows(table)
+        noun = "block" if result["matched"] == 1 else "blocks"
+        shown = f"{result['matched']} {noun}"
+        if len(self.rows) < result["matched"]:
+            shown = f"{self.offset + 1} to {self.offset + len(self.rows)} of {shown}"
+        location = self.catalog_context or self.kind
+        self._announce(f"{location}, {shown}")
+        if not self.rows:
+            self._show_nothing(result)
+            return
+        table.move_cursor(row=0)
+        self.select(self.rows[0])
+
+    def _show_nothing(self, result: dict[str, Any]) -> None:
+        """
+        Say why the list is empty, and clear what described the block that was there before.
+
+        Args:
+            result (dict[str, Any]): The empty page.
+        """
+        self.selected = None
+        if self.filter:
+            held = int(result.get("block_count") or self.counts.get(self.kind, 0))
+            self._set("preview", empty.filtered(self.filter, held))
+        else:
+            self._set("preview", empty.module(self.kind, self.kind in self.counts))
+        for tab in ("payload", "links", "authorship", "proof"):
+            self._set(tab, render.empty("No block is selected."))
+
+    def _columns(self, width: int) -> list[tuple[str, int]]:
+        """
+        The columns that fit, most useful first, with the title taking what is left.
+
+        A title is how a person recognises a block. It used to come after an identity nobody reads and lose its end to
+        a horizontal scrollbar, so now the others give way: who made it and its identity are in the detail pane too.
+
+        Args:
+            width (int): Cells the table has.
+
+        Returns:
+            list[tuple[str, int]]: Label and width.
+        """
+        room = width - 1  # the scrollbar
+        columns = [("type", 16)] if room >= 44 else []
+        if room >= 84:
+            columns.append(("creator", 32))
+        if room >= 110:
+            columns.append(("block", 19))
+        taken = sum(size + 2 for _, size in columns)
+        return [("title", max(12, room - taken - 2)), *columns]
+
+    def fit_rows(self) -> None:
+        """Lay the rows out again when the table's width changed, keeping the cursor where it was."""
+        table = self.query_one("#blocks", BlockTable)
+        if self.rows and self._columns(table.size.width) != table.laid_out:
+            row = table.cursor_row
+            self._draw_rows(table)
+            table.move_cursor(row=row)
+
+    def _draw_rows(self, table: DataTable[Any]) -> None:
+        """
+        Put the current rows in the table.
+
+        Args:
+            table (DataTable[Any]): The block list.
+        """
+        columns = self._columns(table.size.width)
+        if isinstance(table, BlockTable):
+            table.laid_out = columns
+        table.clear(columns=True)
+        for label, width in columns:
+            table.add_column(label, width=width)
         for row in self.rows:
             # Every interpreted cell comes from `BrowseRowView`, which is also what the CLI table reads. The type
             # column's fall-through to the content a derived block names used to live here alone: a semantic block
@@ -501,24 +676,14 @@ class BrainBrowser(App[None]):
             if view.state:
                 title.append(f"{view.state.upper()}  ", style="bad" if view.state == "unreadable" else "flag")
             title.append(view.title, style="muted" if view.state == "superseded" else "value")
-            table.add_row(
-                render.digest(row.get("block_id")),
-                title,
-                actor,
-                verified,
-                Text(view.media_label, style="muted"),
-                key=row["block_id"],
-            )
-        shown = f"{len(self.rows)} of {result['matched']}"
-        where = f"  offset {self.offset}" if self.offset else ""
-        location = self.catalog_context or self.kind
-        self.sub_title = f"{self._where()}    {location}  {shown}{where}"
-        if not self.rows:
-            self._set("preview", render.empty("Nothing in this module matches."))
-            self.selected = None
-            return
-        table.move_cursor(row=0)
-        self.select(self.rows[0])
+            title.no_wrap, title.overflow = True, "ellipsis"
+            cells = {
+                "title": title,
+                "type": Text(view.media_label, no_wrap=True, overflow="ellipsis"),
+                "creator": Text.assemble(actor, " ", verified, no_wrap=True, overflow="ellipsis"),
+                "block": render.digest(row.get("block_id")),
+            }
+            table.add_row(*(cells[label] for label, _ in columns), key=row["block_id"])
 
     def select(self, row: ProjectedRowResult) -> None:
         """
@@ -628,7 +793,14 @@ class BrainBrowser(App[None]):
         """
         identity = row["block_id"]
         tabs: tuple[tuple[str, Callable[[], RenderableType | list[RenderableType]]], ...] = (
-            ("payload", lambda: render.payload(self.opened.resolve(identity)["payload"])),
+            (
+                "payload",
+                lambda: [
+                    render.media.describe(row),
+                    Text(""),
+                    render.payload(self.opened.resolve(identity)["payload"]),
+                ],
+            ),
             ("links", lambda: render.records(self.opened.related(identity))),
             ("authorship", lambda: render.authorship(row.get("authorship"))),
             ("proof", lambda: self._proof(identity, row["memory_type"])),
@@ -676,12 +848,7 @@ class BrainBrowser(App[None]):
         """
         from rich.console import Group
 
-        head = render.media.describe(row)
-        state_view = BrowseRowView(row)
-        if state_view.state == "superseded":
-            head = Group(Text(f"SUPERSEDED by {render.short(row['superseded_by'])}", style="flag"), head)
-        elif state_view.state in ("drop record", "removal record"):
-            head = Group(Text(state_view.state.upper() + " · provenance history", style="flag"), head)
+        head = self._head(row)
         if not row.get("resolvable", True):
             return Group(head, "", Text(str(row.get("detail", "not resolvable")), style="bad"))
 
@@ -708,6 +875,44 @@ class BrainBrowser(App[None]):
             return self._content_preview(row, content, head=head, width=width)
 
         return Group(head, "", self._reading(row))
+
+    def _head(self, row: ProjectedRowResult) -> RenderableType:
+        """
+        What the block is called and one line about it, above the block itself.
+
+        The identity, the content addresses and the rest are in the payload tab. Above the preview they filled the
+        pane, and the thing being previewed started below the fold.
+
+        Args:
+            row (ProjectedRowResult): The selected row.
+
+        Returns:
+            RenderableType: The heading.
+        """
+        from rich.console import Group
+
+        view = BrowseRowView(row)
+        content: RowContentResult | dict[str, str] = row.get("content") or {}
+        size = view.size if view.size is not None else content.get("size")
+        actor, verified = render.creator(row.get("authorship"))
+        facts = [
+            view.media_label,
+            str(content.get("media_type") or "") if content.get("media_type") != view.media_label else "",
+            readable_size(size) if isinstance(size, int) else "",
+            "" if verified.plain == "not applicable" else f"by {actor.plain}, {verified.plain}",
+            str(row.get("occurred_at") or ""),
+            f"about {row['subject']}" if row.get("subject") else "",
+            ", ".join(str(tag) for tag in row.get("tags") or ()),
+        ]
+        lines: list[RenderableType] = [
+            Text(view.title, style="heading"),
+            Text(" · ".join(fact for fact in facts if fact), style="muted"),
+        ]
+        if view.state == "superseded":
+            lines.insert(0, Text(f"SUPERSEDED by {render.short(row['superseded_by'])}", style="flag"))
+        elif view.state in ("drop record", "removal record"):
+            lines.insert(0, Text(view.state.upper() + " · provenance history", style="flag"))
+        return Group(*lines)
 
     def _blob_preview(self, row: BrowseRowResult, blob: str, *, head: RenderableType, width: int) -> RenderableType:
         """
@@ -838,7 +1043,8 @@ class BrainBrowser(App[None]):
         parts: list[RenderableType] = []
         for name in fields:
             value = payload.get(name)
-            if isinstance(value, str) and value.strip():
+            # The title above is the block's own label, so printing the label again under it says nothing.
+            if isinstance(value, str) and value.strip() and value.strip() != row.get("title"):
                 parts += [Markdown(value.strip()), ""]
         if steps := payload.get("steps"):
             parts.append(
@@ -994,16 +1200,10 @@ class BrainBrowser(App[None]):
     def prepare_classification(self, pending: PendingClassification) -> None:
         """Resolve governance and eligible agent keys before a catalog write."""
         try:
-            governance = self.opened.auth_trust_root()
-            if not governance["governed"]:
+            eligible = signers(self.opened, ("commit",))
+            if eligible is None:
                 self._write_classification(pending)
                 return
-            offered = {item["fingerprint"] for item in self.opened.auth_keys()["keys"]}
-            eligible = [
-                key
-                for key in governance["keys"]
-                if key["fingerprint"] in offered and key["active"] and "commit" in key["scopes"]
-            ]
         except Exception as error:
             self.call_from_thread(self.notify, str(error), severity="error", timeout=10)
             return
@@ -1084,7 +1284,8 @@ class BrainBrowser(App[None]):
         # Textual lets the cursor go to row -1 on an empty table (up, page down, ctrl+end), and when rows arrive
         # it reports that row first, with no key, before the real one. There is nothing to follow there. Tested on
         # the row rather than the key because Textual types the key as never None.
-        if event.cursor_row < 0:
+        if event.cursor_row < 0 or event.cursor_row != event.data_table.cursor_row:
+            # The second is a report about a table that has been drawn again since.
             return
         key = event.row_key.value
         for row in self.rows:
@@ -1119,6 +1320,74 @@ class BrainBrowser(App[None]):
         self.query_one("#blocks", DataTable).focus()
 
     # --- Actions --------------------------------------------------------------
+
+    def check_action(self, action: str, parameters: tuple[object, ...]) -> bool | None:
+        """
+        Offer a key only where it does something.
+
+        The bindings are the application's, so without this they also fired inside every screen on top of it: ``s`` on
+        a search result opened a second search, and ``q`` in the middle of setup threw the answers away.
+        """
+        if action not in {binding.action for binding in self.BINDINGS if isinstance(binding, Binding)} - {"focus_next"}:
+            return True
+        if len(self.screen_stack) > 1:
+            return False
+        return self.service is not None or action in {"select_brain", "help_panel", "quit"}
+
+    def get_system_commands(self, screen: Screen[Any]) -> Iterable[SystemCommand]:
+        """The command palette: the same actions, for somebody who does not know the key."""
+        # The palette is on the stack by the time it asks, so what matters is the screen it was opened over.
+        if screen is self.screen_stack[0]:
+            yield SystemCommand("New brain", "Create a brain and choose its models", self.action_new_brain)
+            yield SystemCommand("Open another brain", "Choose a project and a brain", self.action_select_brain)
+            if self.service is not None:
+                yield SystemCommand("Add files", "Copy files into this brain", self.action_add_files)
+                yield SystemCommand("Search", "Ask this brain a question", self.action_search)
+                yield SystemCommand("Settings", "Models, recordings, rules and search", self.action_settings)
+                yield SystemCommand("Which brain is this", "Its path, version and writer", self.action_identify)
+        yield SystemCommand("Keys", "Show every key", self.action_help_panel)
+        yield SystemCommand("Quit", "Leave vitruvio", self.action_quit)
+
+    @on(Button.Pressed, "#start-add")
+    def action_add_files(self) -> None:
+        """Add files to this brain, then show them."""
+        from vitruvio.cli.tui.add import AddScreen
+
+        def done(changed: bool | None) -> None:
+            if changed:
+                self._switch("canonical")
+                self.load_modules()
+
+        self.push_screen(AddScreen(self.opened, self._where().partition(" by ")[0]), done)
+
+    @on(Button.Pressed, "#start-settings")
+    def action_settings(self) -> None:
+        """Change what this project searches with, and open the brain again so it applies."""
+        from vitruvio.cli.tui.setup import SetupScreen
+
+        if self.config_file is None:
+            self.notify("This brain has no vitruvio.toml, so there are no settings to change.", severity="warning")
+            return
+        config_file = Path(self.config_file)
+
+        def done(outcome: Outcome | None) -> None:
+            if outcome is not None:
+                # By its path when the file has no name for it: this project may have a brain of its own to open.
+                self.retarget(config_file, self.brain_name or self.brain)
+
+        self.push_screen(SetupScreen(config_file=config_file, layout=Path(self.brain), settings=True), done)
+
+    def action_new_brain(self) -> None:
+        """Create a brain, and open it."""
+        from vitruvio.cli.tui.setup import SetupScreen
+
+        def done(outcome: Outcome | None) -> None:
+            if outcome is not None and outcome.open:
+                self.retarget(outcome.config_file, outcome.brain or str(outcome.layout))
+            elif self.service is None:
+                self.exit()
+
+        self.push_screen(SetupScreen(config_file=Path(self.config_file) if self.config_file else None), done)
 
     def action_focus_filter(self) -> None:
         """Focus the filter box."""
@@ -1162,24 +1431,31 @@ class BrainBrowser(App[None]):
         Args:
             entries (list[dict[str, Any]]): The catalogue.
         """
+        if self.service is None and not any(brain["present"] for entry in entries for brain in entry["brains"]):
+            # A list of nothing is not a question. The only useful thing left is to make one.
+            self.action_new_brain()
+            return
         self.push_screen(
             SelectionScreen(entries, config_file=self.config_file, open_brain=self.brain or None),
             self._selected,
         )
 
-    def _selected(self, choice: tuple[Path, str | None] | None) -> None:
+    def _selected(self, choice: Choice | None) -> None:
         """
         Act on what the picker returned.
 
         Args:
-            choice (tuple[Path, str | None] | None): The project's configuration file and the brain's name, or
-                ``None`` when the screen was dismissed without choosing.
+            choice (Choice | None): The project's configuration file and the brain's
+                name, ``"new"`` to make one, or ``None`` when the screen was dismissed without choosing.
         """
         if choice is None:
             if self.service is None:
                 # Dismissing the picker that opened *instead of* a brain leaves nothing to look at, so the only
                 # honest thing to do is leave -- an empty interface would read as a brain that failed to load.
                 self.exit()
+            return
+        if choice == "new":
+            self.action_new_brain()
             return
         config_file, brain = choice
         self.retarget(config_file, brain)
@@ -1195,11 +1471,13 @@ class BrainBrowser(App[None]):
 
         Args:
             config_file (Path): The project's configuration file.
-            brain (str | None): The brain's name in that project, or ``None`` for a single-brain project's own.
+            brain (str | None): The brain's name in that project, its path, or ``None`` for a single-brain project's
+                own.
         """
         from vitruvio.cli.tui.selection import open_selection
 
-        self.call_from_thread(self.notify, f"opening {brain or config_file.parent.name}...")
+        label = config_file.parent.name if brain is None or Path(brain).is_absolute() else brain
+        self.call_from_thread(self.notify, f"opening {label}...")
         try:
             opened = open_selection(config_file, brain)
         except Exception as error:
@@ -1234,7 +1512,8 @@ class BrainBrowser(App[None]):
         self.pdf_page = 0
         self.normalized = False
         self.query_one("#filter", Input).value = ""
-        self.sub_title = self._where()
+        self._announce()
+        self.refresh_bindings()
         self.load_modules()
 
     def action_identify(self) -> None:

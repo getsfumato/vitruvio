@@ -22,7 +22,7 @@ the whole contract -- this screen never renders a block, so there is one place w
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from rich.text import Text
 from textual import on, work
@@ -30,14 +30,18 @@ from textual.app import ComposeResult
 from textual.binding import Binding
 from textual.containers import Horizontal, Vertical, VerticalScroll
 from textual.screen import ModalScreen, Screen
-from textual.widgets import DataTable, Footer, Header, Input, Label, SelectionList, Static, TabbedContent, TabPane
+from textual.widgets import DataTable, Footer, Input, Label, SelectionList, Static, TabbedContent, TabPane
 from textual.widgets.selection_list import Selection
 
 from vitruvio.cli import render
+from vitruvio.cli.tui import empty
 from vitruvio.cli.tui.query_views import btree_view, graph_view, plan_view, vector_view
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.browse_result import BrowseRowResult
 from vitruvio.runtime.retrieval_result import MatchResult, MatchView, SearchResult
+
+Choice = tuple[Path, str | None] | Literal["new"]
+"""What the picker answers: a project file with a brain's name, or a wish for a new brain."""
 
 LIMIT = 25
 """How many matches to ask the planner for."""
@@ -84,7 +88,7 @@ class ClassificationScreen(ModalScreen[list[str] | None]):
             )
             yield SelectionList(*options, id="classes")
             yield Static("ctrl+s validates and applies · escape leaves the brain unchanged", id="classify-help")
-        yield Footer()
+        yield Footer(show_command_palette=False)
 
     def on_mount(self) -> None:
         self.query_one("#classes", SelectionList).focus()
@@ -121,16 +125,17 @@ class SigningKeyScreen(ModalScreen[str | None]):
 
     BINDINGS = [Binding("escape", "cancel", "cancel")]
 
-    def __init__(self, keys: list[dict[str, Any]]) -> None:
+    def __init__(self, keys: list[dict[str, Any]], *, title: str = "Who signs this catalog change?") -> None:
         super().__init__()
         self.keys = keys
+        self.asked = title
 
     def compose(self) -> ComposeResult:
         with Vertical(id="key-panel"):
-            yield Label("sign governed catalog change", id="key-title")
+            yield Label(self.asked, id="key-title")
             yield DataTable(id="eligible-keys", cursor_type="row")
-            yield Static("enter chooses a key · escape leaves the brain unchanged", id="key-help")
-        yield Footer()
+            yield Static("enter chooses a key, escape leaves the brain unchanged", id="key-help")
+        yield Footer(show_command_palette=False)
 
     def on_mount(self) -> None:
         table = self.query_one("#eligible-keys", DataTable)
@@ -166,21 +171,27 @@ class SearchScreen(Screen[str | None]):
     SearchScreen { background: $background; }
 
     #query-workspace { height: 1fr; }
-    #query-head { height: auto; padding: 1 2 0 2; }
-    #query-title { width: 20; padding-top: 1; text-style: bold; }
-    #query { width: 1fr; border: none; background: $boost; }
-    #query-status { width: auto; min-width: 22; padding: 1 0 0 2; color: $text-muted; }
-    #query-options { height: 3; padding: 0 2; }
-    #query-since, #query-until { width: 1fr; border: none; background: $surface; }
-    #query-depth { width: 24; border: none; background: $surface; }
+    #query-title { padding: 1 2 0 2; text-style: bold; color: $primary; }
+    #query, #query-options Input { border: none; height: 1; padding: 0 1; background: $foreground 12%; }
+    #query:focus, #query-options Input:focus { background: $primary 40%; }
+    #query { margin: 0 2; }
+    #query-options { height: 1; margin: 1 2 0 2; }
+    #query-options Label { width: auto; padding-right: 1; color: $text-muted; }
+    #query-since, #query-until { width: 24; margin-right: 2; }
+    #query-depth { width: 6; }
+    #query-status { height: 1; margin: 1 2 0 2; color: $text-muted; }
 
-    #query-main { height: 1fr; margin-top: 1; }
-    #result-pane { width: 42%; min-width: 42; border-right: solid $panel; }
-    #result-heading { height: 2; padding: 0 1; text-style: bold; }
-    #results { height: 1fr; }
-    #analysis { width: 1fr; min-width: 52; }
-    .query-view { padding: 1 2; }
-    #note { height: 2; padding: 0 2; color: $text-muted; }
+    #query-main { width: 100%; height: 1fr; margin-top: 1; }
+    #result-pane { width: 42%; }
+    #results { height: 1fr; scrollbar-size-vertical: 1; }
+    #analysis { width: 1fr; border-left: solid $border; }
+    .query-view { padding: 0 2; scrollbar-size-vertical: 1; }
+    #note { height: 1; padding: 0 2; color: $text-muted; }
+
+    SearchScreen.-narrow #query-main { layout: vertical; }
+    SearchScreen.-narrow #result-pane { width: 100%; height: 2fr; }
+    SearchScreen.-narrow #analysis { height: 3fr; border-left: none; border-top: solid $border; }
+    SearchScreen.-narrow #query-since, SearchScreen.-narrow #query-until { width: 1fr; margin-right: 1; }
     """
 
     BINDINGS = [
@@ -200,38 +211,38 @@ class SearchScreen(Screen[str | None]):
 
     def compose(self) -> ComposeResult:
         """Lay out the persistent query workspace: results beside the plan and its visual evidence."""
-        yield Header(show_clock=False)
         with Vertical(id="query-workspace"):
-            with Horizontal(id="query-head"):
-                yield Label("query the brain", id="query-title")
-                yield Input(placeholder="natural language, terms, label, or sha256: identity", id="query")
-                yield Static("ready", id="query-status")
+            yield Label("Search", id="query-title")
+            yield Input(placeholder="Ask in your own words, then press enter", id="query")
             with Horizontal(id="query-options"):
-                yield Input(placeholder="since · RFC3339 (optional)", id="query-since")
-                yield Input(placeholder="until · RFC3339 (optional)", id="query-until")
-                yield Input(placeholder="graph depth · 1 default", id="query-depth", type="integer")
+                yield Label("From")
+                yield Input(placeholder="any time", id="query-since")
+                yield Label("To")
+                yield Input(placeholder="any time", id="query-until")
+                yield Label("Relations to follow")
+                yield Input(placeholder="1", id="query-depth", type="integer")
+            yield Static("A time is written as 2026-03-01T00:00:00Z.", id="query-status")
             with Horizontal(id="query-main"):
                 with Vertical(id="result-pane"):
-                    yield Label("results", id="result-heading")
                     yield DataTable(id="results", cursor_type="row")
                 with TabbedContent(id="analysis"):
                     with TabPane("plan", id="plan-tab"), VerticalScroll(classes="query-view"):
-                        yield Static(plan_view(None), id="query-plan")
+                        yield Static(empty.query(), id="query-plan")
                     with TabPane("graph", id="graph-tab"), VerticalScroll(classes="query-view"):
-                        yield Static(graph_view(None), id="query-graph")
+                        yield Static(empty.query(), id="query-graph")
                     with TabPane("vectors", id="vector-tab"), VerticalScroll(classes="query-view"):
-                        yield Static(vector_view(None), id="query-vector")
+                        yield Static(empty.query(), id="query-vector")
                     with TabPane("B-tree", id="btree-tab"), VerticalScroll(classes="query-view"):
-                        yield Static(btree_view(None), id="query-btree")
+                        yield Static(empty.query(), id="query-btree")
             yield Static(
-                "score is retrieval agreement, not probability · enter opens a result · escape returns to browsing",
+                "The score is agreement between search strategies, not a probability.",
                 id="note",
             )
-        yield Footer()
+        yield Footer(show_command_palette=False)
 
     def on_mount(self) -> None:
         """Focus the query box and label the results table."""
-        self.query_one("#results", DataTable).add_columns("score", "memory", "block", "identity")
+        self.query_one("#results", DataTable).add_columns("title", "memory", "score")
         self.query_one("#query", Input).focus()
 
     @on(Input.Submitted, "#query")
@@ -280,28 +291,59 @@ class SearchScreen(Screen[str | None]):
         except Exception as error:
             self.app.call_from_thread(self._failed, str(error))
             return
-        self.app.call_from_thread(self._fill, result)
+        self.app.call_from_thread(self._fill, result, self._titles(result))
+
+    def _titles(self, result: SearchResult) -> dict[str, str]:
+        """
+        What to call each match.
+
+        The bundle does not say which file a canonical block came from, so a list of notes read as "text/markdown"
+        over and over. Its registration does, and there are at most twenty-five to look up.
+
+        Args:
+            result (SearchResult): The bundle.
+
+        Returns:
+            dict[str, str]: Block identity to title.
+        """
+        from vitruvio.runtime.browse import identify
+
+        titles: dict[str, str] = {}
+        for match in result["matches"]:
+            identity = match["block_id"]
+            titles[identity] = MatchView(match).title
+            if match["memory_type"] != "canonical":
+                continue
+            try:
+                records = [item["record"] for item in self.service.related(identity)["records"]]
+            except Exception:
+                continue  # The media type is a poor name and still a true one.
+            origin = next((record["origin"] for record in records if record.get("origin")), None)
+            if origin:
+                titles[identity] = identify("canonical", match["content"], origin=str(origin))[0]
+        return titles
 
     def _loading(self, text: str) -> None:
         """Make the in-flight state explicit without hiding the previous result."""
         query = self.query_one("#query", Input)
         query.disabled = True
-        self.query_one("#query-status", Static).update(f"planning {text[:28]}…")
+        self.query_one("#query-status", Static).update(f"Searching for {text[:40]}")
 
     def _failed(self, message: str) -> None:
         """Return control to the query and name a recoverable failure."""
         query = self.query_one("#query", Input)
         query.disabled = False
         query.focus()
-        self.query_one("#query-status", Static).update("query failed")
+        self.query_one("#query-status", Static).update("The search failed.")
         self.app.notify(message, severity="error", timeout=10)
 
-    def _fill(self, result: SearchResult) -> None:
+    def _fill(self, result: SearchResult, titles: dict[str, str]) -> None:
         """
         Show the bundle.
 
         Args:
             result (SearchResult): What ``service.search`` produced.
+            titles (dict[str, str]): What to call each match.
         """
         self.matches = list(result["matches"])
         plan = result.get("plan")
@@ -314,10 +356,9 @@ class SearchScreen(Screen[str | None]):
         table.clear()
         for match in self.matches:
             table.add_row(
-                Text(match["score"], style="score"),
+                Text(titles[match["block_id"]]),
                 render.kind(match["memory_type"]),
-                render.digest(match["block_id"]),
-                Text(MatchView(match).title),
+                Text(match["score"], style="score"),
                 key=match["block_id"],
             )
         query = self.query_one("#query", Input)
@@ -325,11 +366,14 @@ class SearchScreen(Screen[str | None]):
         consulted = plan["indices_consulted"] if plan else {}
         indices = sorted({kind for kinds in consulted.values() for kind in kinds})
         selected = " + ".join(indices) if indices else "exhaustive scan"
-        more = " · more may exist" if result["truncated"] else ""
-        self.query_one("#query-status", Static).update(f"{len(self.matches)} results{more} · {selected}")
+        more = ", more may exist" if result["truncated"] else ""
+        count = f"{len(self.matches)} result" + ("" if len(self.matches) == 1 else "s")
+        self.query_one("#query-status", Static).update(f"{count}{more}, found with {selected}. enter opens one.")
         if not self.matches:
             query.focus()
-            self.app.notify("the brain holds nothing matching -- that is an answer, not an error")
+            self.query_one("#query-status", Static).update(
+                "Nothing in this brain matches. Try other words, or press esc and look through the modules."
+            )
             return
         table.focus()
         table.move_cursor(row=0)
@@ -344,7 +388,7 @@ class SearchScreen(Screen[str | None]):
         self.dismiss(None)
 
 
-class SelectionScreen(ModalScreen["tuple[Path, str | None] | None"]):
+class SelectionScreen(ModalScreen["Choice | None"]):
     """
     Choose which project, and which brain in it, the browser is about.
 
@@ -353,7 +397,7 @@ class SelectionScreen(ModalScreen["tuple[Path, str | None] | None"]):
     is the same rule the CLI enforces -- ``--brain algebra`` is resolved *within* whatever ``--project``
     selected -- expressed as a layout instead of as an error message.
 
-    Dismisses with the pair the browser needs, or ``None`` when nothing was chosen.
+    Dismisses with the pair the browser needs, ``"new"`` to create a brain, or ``None`` when nothing was chosen.
 
     Attributes:
         entries (list[dict[str, Any]]): The catalogue, as :func:`~vitruvio.cli.tui.selection.catalogue` built it.
@@ -370,13 +414,18 @@ class SelectionScreen(ModalScreen["tuple[Path, str | None] | None"]):
         padding: 1 2;
     }
 
-    #panes { height: 1fr; }
-    #projects { width: 34%; border-right: solid $panel; }
+    #picker-title { text-style: bold; color: $primary; margin-bottom: 1; }
+    #picker-panes { height: 1fr; }
+    #projects { width: 42%; border-right: solid $panel; }
     #brains { width: 1fr; }
-    #hint { color: $text-muted; }
+    #projects, #brains { scrollbar-size: 1 1; overflow-x: hidden; }
+    #hint { height: auto; margin-top: 1; color: $text-muted; }
+
+    SelectionScreen.-narrow #panel { width: 100%; height: 100%; }
     """
 
     BINDINGS = [
+        Binding("n", "new_brain", "new brain"),
         Binding("escape", "dismiss_screen", "close"),
     ]
 
@@ -409,13 +458,12 @@ class SelectionScreen(ModalScreen["tuple[Path, str | None] | None"]):
     def compose(self) -> ComposeResult:
         """Lay out the projects, their brains, and the sentence about what enter does."""
         with Vertical(id="panel"):
-            yield Label("open a brain -- a project on the left, its brains on the right")
-            with Horizontal(id="panes"):
+            yield Label("Open a brain", id="picker-title")
+            with Horizontal(id="picker-panes"):
                 yield DataTable(id="projects", cursor_type="row")
                 yield DataTable(id="brains", cursor_type="row")
             yield Static(
-                "* is the brain you have open. tab moves between the panes, enter opens the highlighted brain, "
-                "escape keeps the one you have",
+                "enter opens a brain, tab changes pane, n creates one, esc closes. * is the one you have open.",
                 id="hint",
             )
 
@@ -434,15 +482,13 @@ class SelectionScreen(ModalScreen["tuple[Path, str | None] | None"]):
                 # A project found through a remembered brain rather than through the registry can be opened here
                 # but *not* named on a command line, and that difference is worth seeing before you go looking
                 # for it in a CLI refusal.
-                Text("" if entry["registered"] else "unregistered", style="warn"),
+                Text("" if entry["registered"] else "not registered", style="warn"),
                 key=str(index),
             )
         if not self.entries:
-            self.app.notify(
-                "nothing to open: no project is registered, and this machine remembers no brain in one. "
-                "`vitruvio project register --path <dir>` makes one openable",
-                severity="warning",
-                timeout=12,
+            self.query_one("#hint", Static).update(
+                "No projects yet. n creates a brain. A project made elsewhere appears here after "
+                "vitruvio project register --path FOLDER."
             )
             return
 
@@ -521,6 +567,10 @@ class SelectionScreen(ModalScreen["tuple[Path, str | None] | None"]):
             )
             return
         self.dismiss((Path(str(entry["config_file"])), brain["name"]))
+
+    def action_new_brain(self) -> None:
+        """Ask the browser to make one."""
+        self.dismiss("new")
 
     def action_dismiss_screen(self) -> None:
         """Close without choosing."""

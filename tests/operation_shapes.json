@@ -2952,6 +2952,7 @@
       "unclassified[].authorship.claims[].provenance",
       "unclassified[].authorship.claims[].record_type",
       "unclassified[].authorship.claims[].signature_subjects",
+      "unclassified[].authorship.claims[].signature_subjects[]",
       "unclassified[].authorship.claims[].snapshot",
       "unclassified[].authorship.claims[].snapshot_authenticity",
       "unclassified[].authorship.claims[].snapshot_authorized",
@@ -3859,6 +3860,9 @@
       ],
       "unclassified[].authorship.claims[].signature_subjects": [
         "array"
+      ],
+      "unclassified[].authorship.claims[].signature_subjects[]": [
+        "str"
       ],
       "unclassified[].authorship.claims[].snapshot": [
         "str"
@@ -12352,7 +12356,14 @@
       "diagnostics.graph",
       "diagnostics.graph.edges",
       "diagnostics.graph.nodes",
+      "diagnostics.graph.nodes[]",
+      "diagnostics.graph.nodes[].id",
+      "diagnostics.graph.nodes[].label",
+      "diagnostics.graph.nodes[].memory_type",
+      "diagnostics.graph.nodes[].role",
+      "diagnostics.graph.nodes[].score",
       "diagnostics.graph.scopes",
+      "diagnostics.graph.scopes[]",
       "diagnostics.graph.selected",
       "diagnostics.vector",
       "diagnostics.vector.scopes",
@@ -12457,6 +12468,8 @@
       "plan.operators[].params.clauses",
       "plan.operators[].params.count",
       "plan.operators[].params.decode",
+      "plan.operators[].params.degree",
+      "plan.operators[].params.depth",
       "plan.operators[].params.dimensions",
       "plan.operators[].params.effort",
       "plan.operators[].params.exact",
@@ -12470,6 +12483,7 @@
       "plan.operators[].params.method",
       "plan.operators[].params.postings",
       "plan.operators[].params.predicate",
+      "plan.operators[].params.reach",
       "plan.operators[].params.recall",
       "plan.operators[].params.reserve",
       "plan.operators[].params.rows",
@@ -12582,8 +12596,29 @@
       "diagnostics.graph.nodes": [
         "array"
       ],
+      "diagnostics.graph.nodes[]": [
+        "object"
+      ],
+      "diagnostics.graph.nodes[].id": [
+        "str"
+      ],
+      "diagnostics.graph.nodes[].label": [
+        "str"
+      ],
+      "diagnostics.graph.nodes[].memory_type": [
+        "str"
+      ],
+      "diagnostics.graph.nodes[].role": [
+        "str"
+      ],
+      "diagnostics.graph.nodes[].score": [
+        "str"
+      ],
       "diagnostics.graph.scopes": [
         "array"
+      ],
+      "diagnostics.graph.scopes[]": [
+        "str"
       ],
       "diagnostics.graph.selected": [
         "bool"
@@ -12972,6 +13007,12 @@
       "plan.operators[].params.decode": [
         "bool"
       ],
+      "plan.operators[].params.degree": [
+        "float"
+      ],
+      "plan.operators[].params.depth": [
+        "int"
+      ],
       "plan.operators[].params.dimensions": [
         "int"
       ],
@@ -13011,6 +13052,9 @@
       ],
       "plan.operators[].params.predicate": [
         "str"
+      ],
+      "plan.operators[].params.reach": [
+        "float"
       ],
       "plan.operators[].params.recall": [
         "float"

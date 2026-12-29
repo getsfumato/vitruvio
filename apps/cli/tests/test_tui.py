@@ -729,7 +729,7 @@ class TestTheInterface:
             assert app.rows, [note.message for note in app._notifications]
             index = next(index for index, row in enumerate(app.rows) if row["block_id"] == old)
             table = app.query_one("#blocks", DataTable)
-            assert "SUPERSEDED" in str(table.get_row_at(index)[1])
+            assert "SUPERSEDED" in str(table.get_row_at(index)[0])
             table.move_cursor(row=index)
             await _settle(pilot)
             assert "SUPERSEDED by" in _pane(app, "preview")
@@ -1049,7 +1049,7 @@ class TestTheInterface:
             await _settle(pilot)
             results = app.screen.query_one("#results", DataTable)
             assert results.row_count == 2
-            assert str(results.get_row_at(1)[3]) == "registration", "one rule names a match, the browse row's"
+            assert str(results.get_row_at(1)[0]) == "registration", "one rule names a match, the browse row's"
             assert "graph + vector" in _screen_pane(app, "query-status")
             assert "VectorSearch" in _screen_pane(app, "query-plan")
             assert "descompone" in _screen_pane(app, "query-graph")

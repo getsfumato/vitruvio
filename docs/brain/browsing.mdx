@@ -42,32 +42,33 @@ catalog placement — is titled `Relation · <predicate>`, such as `Relation · 
 `(unnamed)`. These blocks remain visible because browsing a module is an inventory of its actual composition;
 the catalog tree is the higher-level view when you want those placement relations rendered as folders.
 
-The human `inspect blocks` table and the middle TUI pane both include `creator` and `identity`. Provenance rows say
+The human `inspect blocks` table includes `creator` and `identity`, and so does the interface when it is wide enough. Provenance rows say
 `not applicable`: they are the evidence used to attribute other blocks, so recursively asking for their own creation
 provenance would turn the absence of a second provenance layer into a false warning.
 
 ## The interface
 
 ```
-┌────────────┬─────────────────────────┬──────────────────────────┐
-│ memory     │ filter …                │ preview payload links    │
-│  canonical │ block title creator auth│ authorship          proof│
-│ catalog    │ sha…  notes… you…  ✓    │ notes.pdf                │
-│  discipline│                         │                          │
-│ …          │ sha256… diagra… png     │ [the page, drawn]        │
-└────────────┴─────────────────────────┴──────────────────────────┘
+ vitruvio  coursework/optics  by flag    canonical, 4 blocks
+              / to filter this list   │ preview payload links …
+ memory       title          type     │ refraction.md
+  canonical 4  refraction.md  markdown │ text/markdown · 230 bytes · by you@…
+  episodic  -  diffraction.md markdown │
+  …            lab-session.txt plain   │ [the note, drawn]
+ / filter  s search  a add files  p brains  , settings  ? keys  q quit
 ```
 
 Modules on the left — **every** module, including the ones this brain does not have, because a module absent from
 a selectively pulled brain is a fact about this brain rather than something to hide. What is in the selected
-module or catalog folder in the middle. Every row names the actor asserted by the block's creation provenance and
-whether that identity is verified by an accepted historical signature. The selected block is on the right, in five
-tabs:
+module or catalog folder in the middle, title first. A wider terminal adds who created each block and its identity.
+The selected block is on the right, or below the list in a terminal narrower than 100 columns. Under its title is one
+line with its type, its size, the actor its creation provenance names and whether that identity is verified by an
+accepted historical signature. It has five tabs:
 
 | tab | what it holds |
 |---|---|
 | preview | the bytes the block names, drawn if a terminal can draw them. Text is shown up to 64 KiB and 2,000 lines, and a footer says what was cut |
-| payload | the block's document, as JSON. What it *is*, exactly |
+| payload | its identity and content addresses in full, then the block's document, as JSON. What it *is*, exactly |
 | links | the provenance records naming it: registration, derivation, supersession, removal |
 | authorship | who created it, assistance, the introducing snapshot, signatures, trust root and consumer pin |
 | proof | its Merkle inclusion proof, already checked against the module root |
@@ -111,22 +112,35 @@ This is also what `vitruvio browse` does when **no** brain was selected at all: 
 flag names at somebody who is trying to look at something. It is the one command that does — every other one
 still refuses, because a non-interactive caller cannot answer a question.
 
+**Creating a brain.** `n` in the picker opens [guided setup](/onboarding/create-a-brain) and then the new brain. When
+this computer has no brain at all, `vitruvio browse` starts there. `,` opens the same screens for the project you are
+in, to change its models and rules.
+
+**Adding files.** `a` lists the files around you. `space` chooses one, or every file directly inside a folder, and a
+path can be typed. The files are copied, registered and indexed. One that fails is marked with the reason and the
+others go on. A governed brain asks which key signs before anything is written. Recordings are kept as they are:
+`vitruvio ingest run FILE` transcribes them.
+
+**When there is nothing to show,** the interface says which kind of nothing it is: a brain nobody has added to, a
+module with no blocks and what fills it, or a filter that hides everything.
+
 **Moving around.** The cursor starts in the blocks, because that is what you came to read: up and down walk the
 evidence. `left` (or `m`) goes to the sidebar, landing on the module you are already in; `right` or `enter` comes
 back into the blocks. In the sidebar, moving the cursor **opens** that module — there is no second keystroke to
 confirm. `tab` cycles the panes.
 
-The catalog appears below the memory modules as folders: scheme, class hierarchy and canonical source. A broad class
+The catalog appears below the memory modules once a scheme is declared, as folders: scheme, class hierarchy and canonical source. A broad class
 includes sources placed in descendants, while `unclassified` makes evidence outside every placement visible. On a
 canonical row, `c` opens an interactive class selector. Existing append-only placements are locked; exclusive schemes
 permit only one direct placement. The interface dry-runs every change first. For a governed brain it then requires an
 active `commit`-scoped key from `ssh-agent`, asks which eligible key to use and signs the new snapshot. If signing
 fails after the catalog commit, the alert prints the exact `vitruvio auth sign ... --snapshot ...` recovery command.
 
-Other keys: `/` filter, `s` search, `p` project and brain, `c` classify a canonical source, `t` swap between original bytes and their normalized
+The bottom line names the keys most sessions need. Under a block are the ones that act on it. `ctrl+p` lists the
+actions by name. Other keys: `c` classify a canonical source, `t` swap between original bytes and their normalized
 text view — an HTML block opens on the text view, and `t` shows its source — `]` and `[` turn PDF pages, `o` open in
 whatever the desktop uses, `e` export into the working directory, `y` copy the block id, `n` and `b` page through a
-large module, `r` re-read, `?` every binding.
+large module, `r` re-read, `esc` clear the filter, `?` every binding.
 
 `browse` needs a terminal and refuses `--json`. It has no output mode — the three `inspect` commands above are
 the same three reads with an envelope, which is what an agent should drive.
@@ -134,7 +148,7 @@ the same three reads with an envelope, which is what an agent should drive.
 ## Seeing how a query ran
 
 `s` opens a query workspace inside `browse`. The query and optional RFC3339 time window sit at the top;
-results stay on the left; the chosen physical plan and its visual evidence stay on the right. A graph expansion
+results, with the name of the file each came from, stay on the left; the chosen physical plan and its visual evidence stay on the right. A graph expansion
 depth is explicit because following one edge and following three are materially different queries. A blank depth
 means one hop, zero disables expansion, and the planner caps the request at the project's `graph_expand_max`.
 
