@@ -1,0 +1,241 @@
+"""Delegated Basic/Bearer headers, wildcard hosts, and the opt-in public-registry guard."""
+
+from __future__ import annotations
+
+import base64
+import logging
+import socket
+from typing import Any
+
+import httpx
+import pytest
+
+from vitruvio.runtime.registry import delegated_bearer, delegated_scheme
+from vitruvio.server import brain, query
+from vitruvio.server.auth import parse_registry_authorization
+
+GATEWAY = {"Authorization": "Bearer gateway"}
+BASIC = "Basic " + base64.b64encode(b"robot:s3cret-value").decode()
+
+
+@pytest.fixture(autouse=True)
+def hosted(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv("VITRUVIO_SERVER_INSECURE_LOCAL", raising=False)
+    monkeypatch.delenv("VITRUVIO_SERVER_LOCAL_REGISTRY", raising=False)
+    monkeypatch.delenv("VITRUVIO_SERVER_INSECURE", raising=False)
+    monkeypatch.delenv("VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES", raising=False)
+    monkeypatch.setenv("VITRUVIO_SERVER_AUTH_TOKEN", "gateway")
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", "registry.example")
+
+
+def _public_dns(monkeypatch: pytest.MonkeyPatch, address: str = "93.184.215.14") -> None:
+    def resolve(host: str, port: int, **_kwargs: Any) -> list[Any]:
+        return [(0, 0, 0, "", (address, port))]
+
+    monkeypatch.setattr(socket, "getaddrinfo", resolve)
+
+
+@pytest.mark.parametrize(
+    ("raw", "expected"),
+    [
+        ("Bearer tok_en", ("Bearer", "tok_en")),
+        (BASIC, ("Basic", BASIC.split(" ", 1)[1])),
+    ],
+)
+def test_bearer_and_basic_headers_are_accepted(raw: str, expected: tuple[str, str]) -> None:
+    assert parse_registry_authorization(raw) == expected
+
+
+@pytest.mark.parametrize(
+    "raw",
+    [
+        "Bearer ",
+        "Basic ",
+        "Basic not-base64",
+        "Basic " + base64.b64encode(b"nocolon").decode(),
+        "Basic " + base64.b64encode(b":password").decode(),
+        "Digest abc",
+        "Bearer tok en",
+        "bearer token",
+    ],
+)
+def test_malformed_and_unsupported_headers_are_rejected(raw: str) -> None:
+    assert parse_registry_authorization(raw) is None
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("header", ["Bearer source-secret", BASIC])
+async def test_source_and_output_headers_accept_bearer_and_basic(
+    header: str, monkeypatch: pytest.MonkeyPatch, caplog: pytest.LogCaptureFixture
+) -> None:
+    caplog.set_level(logging.DEBUG)
+    observed: dict[str, str] = {}
+
+    def resolve_private(request: Any) -> Any:
+        binding = delegated_bearer.get()
+        assert binding
+        observed["scheme"] = delegated_scheme.get()
+        observed["secret"] = binding[1].reveal()
+        raise brain.DestinationRefusedError("stop")
+
+    monkeypatch.setattr(query.cache, "_resolve", resolve_private)
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=query.app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/brain/state",
+            json={"brain": {"repository": "registry.example/alice/book", "tag": "v1"}},
+            headers={**GATEWAY, "X-Registry-Authorization": header},
+        )
+    secret = header.split(" ", 1)[1]
+    assert response.status_code == 403
+    assert secret not in response.text
+    assert secret not in caplog.text
+    assert observed["secret"] == secret
+    assert observed["scheme"] == header.split(" ", 1)[0]
+
+
+@pytest.mark.asyncio
+async def test_an_output_header_accepts_basic(monkeypatch: pytest.MonkeyPatch) -> None:
+    import fakeredis.aioredis
+
+    from vitruvio.server import ingest
+
+    monkeypatch.setattr(ingest.app.state, "redis", fakeredis.aioredis.FakeRedis(decode_responses=True), raising=False)
+
+    async def no_validate(*_args: Any, **_kwargs: Any) -> None:
+        return None
+
+    monkeypatch.setattr(ingest.asyncio, "to_thread", no_validate)
+    body = {
+        "brain": {"repository": "registry.example/alice/book", "tag": "v1"},
+        "output": {"repository": "registry.example/drafts/alice"},
+        "config": {"actor": {"id": "writer@example.org"}},
+        "items": [
+            {
+                "kind": "document",
+                "uri": "https://example.org/a",
+                "origin": "test:new",
+                "media_type": "text/markdown",
+            }
+        ],
+    }
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ingest.app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/ingestions",
+            json=body,
+            headers={
+                **GATEWAY,
+                "X-Registry-Authorization": BASIC,
+                "X-Registry-Output-Authorization": BASIC,
+            },
+        )
+    assert "s3cret-value" not in response.text
+    # Config validation may still refuse the fake registry; the header itself must not be the 400.
+    assert response.status_code != 400
+
+
+@pytest.mark.asyncio
+async def test_an_invalid_registry_header_is_rejected_without_echoing_it(caplog: pytest.LogCaptureFixture) -> None:
+    caplog.set_level(logging.DEBUG)
+    leaked = "super-secret-token-value"
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=query.app), base_url="http://test") as client:
+        response = await client.post(
+            "/v1/brain/state",
+            json={"brain": {"repository": "registry.example/alice/book", "tag": "v1"}},
+            headers={**GATEWAY, "X-Registry-Authorization": f"Digest {leaked}"},
+        )
+    assert response.status_code == 400
+    assert leaked not in response.text
+    assert leaked not in caplog.text
+
+
+def test_exact_hosts_still_match_without_dns(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", "GHCR.io, registry.example:5000")
+    brain.require_approved_registry("ghcr.io/team/brain")
+    brain.require_approved_registry("registry.example:5000/team/brain")
+
+
+@pytest.mark.parametrize(
+    ("host", "pattern", "matches"),
+    [
+        ("123.dkr.ecr.us-east-1.amazonaws.com", "*.dkr.ecr.*.amazonaws.com", True),
+        ("123.dkr.ecr.us-east-1.amazonaws.com", "*.dkr.ecr.us-west-2.amazonaws.com", False),
+        ("team.ghcr.io", "*.ghcr.io", True),
+        ("ghcr.io", "*.ghcr.io", False),
+        ("a.b.ghcr.io", "*.ghcr.io", False),
+        ("evil-ghcr.io", "*.ghcr.io", False),
+        ("harbor.example:5000", "*.example:5000", True),
+        ("harbor.example:5000", "*.example", False),
+    ],
+)
+def test_wildcard_patterns_match_only_the_intended_hosts(host: str, pattern: str, matches: bool) -> None:
+    assert brain.host_matches_pattern(host, pattern) is matches
+
+
+def test_a_wildcard_host_is_refused_when_it_resolves_privately(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", "*.harbor.example")
+    _public_dns(monkeypatch, "10.0.0.8")
+    with pytest.raises(brain.DestinationRefusedError, match="public address") as caught:
+        brain.require_approved_registry("team.harbor.example/org/brain")
+    assert "10.0.0.8" not in str(caught.value)
+
+
+def test_a_wildcard_host_requires_https(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", "*.harbor.example")
+    monkeypatch.setenv("VITRUVIO_SERVER_INSECURE", "1")
+    _public_dns(monkeypatch)
+    with pytest.raises(brain.DestinationRefusedError, match="HTTPS"):
+        brain.require_approved_registry("team.harbor.example/org/brain")
+
+
+def test_delegated_public_registries_are_off_by_default(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.kernel import Secret
+    from vitruvio.server.auth import credential
+
+    _public_dns(monkeypatch)
+    token = credential.set(Secret("caller", "test"))
+    try:
+        with pytest.raises(brain.DestinationRefusedError):
+            brain.require_approved_registry("harbor.customer.example/org/brain")
+    finally:
+        credential.reset(token)
+
+
+def test_delegated_public_registries_need_a_request_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES", "1")
+    _public_dns(monkeypatch)
+    with pytest.raises(brain.DestinationRefusedError):
+        brain.require_approved_registry("harbor.customer.example/org/brain")
+
+
+def test_a_delegated_public_registry_is_accepted_with_a_credential(monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.kernel import Secret
+    from vitruvio.runtime.registry_guard import host_is_guarded
+    from vitruvio.server.auth import credential
+
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES", "1")
+    monkeypatch.setenv("VITRUVIO_REGISTRY_USERNAME", "ambient")
+    monkeypatch.setenv("VITRUVIO_REGISTRY_TOKEN", "ambient-secret")
+    _public_dns(monkeypatch)
+    token = credential.set(Secret("caller", "test"))
+    try:
+        brain.require_approved_registry("harbor.customer.example/org/brain")
+        assert host_is_guarded("harbor.customer.example")
+    finally:
+        credential.reset(token)
+
+
+@pytest.mark.parametrize(
+    "url",
+    [
+        "http://harbor.example/token",
+        "https://127.0.0.1/token",
+        "https://169.254.169.254/latest/meta-data",
+        "https://[::1]/token",
+    ],
+)
+def test_unsafe_realms_and_redirects_are_refused(url: str, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.runtime.registry_guard import RegistryDestinationError, require_public_https_url
+
+    _public_dns(monkeypatch, "10.1.2.3")
+    with pytest.raises(RegistryDestinationError):
+        require_public_https_url(url)
