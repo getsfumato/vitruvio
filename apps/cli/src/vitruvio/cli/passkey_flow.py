@@ -70,7 +70,7 @@ class Flow:
                 hint=f"run vitruvio auth passkey resume {operation} on the same host",
             ) from None
 
-    def resume(self, ticket: UUID) -> str:
+    def resume(self, ticket: UUID) -> str | passkeys.Envelope:
         path = passkeys.directory() / f"{ticket}.json"
         if not path.is_file():
             raise CredentialError("no pending receipt")
@@ -81,12 +81,11 @@ class Flow:
         enrollment = payload["record_digest"] == "enroll"
         route = "bind" if enrollment else "confirm"
         self.post(f"/{ticket}/{route}", payload)
-        if enrollment:
-            passkeys.activate(ticket, data["key"], self.origin)
+        result = passkeys.activate(ticket, data["key"], self.origin) if enrollment else str(payload["record_digest"])
         path.unlink()
         if enrollment:
             (passkeys.directory() / f"{ticket}.pending").unlink(missing_ok=True)
-        return str(data["key"] if enrollment else payload["record_digest"])
+        return result
 
     @contextmanager
     def open(self, key: str, purpose: str, **fields: Any) -> Iterator[tuple[passkeys.LocalSigner, str]]:

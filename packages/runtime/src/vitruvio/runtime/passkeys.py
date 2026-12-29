@@ -141,7 +141,7 @@ def save_private(path: Path, data: bytes) -> None:
         path.hardlink_to(stream.name)
 
 
-def activate(ticket: UUID, key: str, origin: str) -> None:
+def activate(ticket: UUID, key: str, origin: str) -> Envelope:
     pending = directory() / f"{ticket}.pending"
     data = json.loads(pending.read_bytes())
     data.pop("ciphertext")
@@ -152,7 +152,7 @@ def activate(ticket: UUID, key: str, origin: str) -> None:
         entry.path.hardlink_to(pending)
     if not entry.path.samefile(pending):
         raise CredentialError("refusing to replace another key")
-    _read(entry.path, origin, key)
+    return _read(entry.path, origin, key)[0]
 
 
 class LocalSigner:

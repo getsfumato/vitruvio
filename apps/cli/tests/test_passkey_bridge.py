@@ -118,7 +118,7 @@ def test_device_enrollment_and_each_signing_window_need_browser_verification(tmp
 
 
 @pytest.mark.parametrize("existing", [False, True])
-def test_unacknowledged_registration_never_enters_unlock_options(tmp_path, monkeypatch, existing):
+def test_unacknowledged_registration_never_enters_unlock_options(tmp_path, monkeypatch, existing, capsys):
     from vitruvio.cli.commands import empireo
     from vitruvio.cli.passkey_flow import Flow
     from vitruvio.runtime import passkeys
@@ -147,7 +147,12 @@ def test_unacknowledged_registration_never_enters_unlock_options(tmp_path, monke
     with pytest.raises(CredentialError):
         flow.resume(ticket)
     monkeypatch.setattr(flow, "post", lambda path, payload: posts.append((path, payload)))
-    assert flow.resume(ticket) == key
+    from vitruvio.cli.main import main
+
+    monkeypatch.setattr(Flow, "post", lambda self, path, payload: posts.append((path, payload)))
+    assert main(["--json", "auth", "passkey", "resume", str(ticket), "--host", "Example.test:443"]) == 0
+    data = json.loads(capsys.readouterr().out)["data"]
+    assert data == {"fingerprint": key, "public_key": signer.public_key.authorized_key}
     assert posts[0] == posts[1] == posts[2]
     assert len(passkeys.entries(key, ORIGIN)) == int(existing) + 1
 
@@ -177,3 +182,13 @@ def test_confirmation_timeout_reports_the_persisted_digest_and_reuses_the_receip
         flow.commit(str(ticket), "key", payload)
     assert flow.resume(ticket) == digest
     assert attempts == [(f"/{ticket}/confirm", payload)] * 2
+
+
+@pytest.mark.parametrize(
+    ("host", "origin"),
+    [("Example.test:443", ORIGIN), ("LOCALHOST:80", "http://localhost"), ("Example.test:08443", ORIGIN + ":8443")],
+)
+def test_device_origins_match_the_browser_serialization(host, origin):
+    from vitruvio.cli.commands.empireo import _origin
+
+    assert _origin(host) == origin

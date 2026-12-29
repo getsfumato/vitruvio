@@ -30,8 +30,13 @@ def _origin(host: str | None) -> str:
     name = host or os.environ.get("VITRUVIO_EMPIREO_HOST", "empireo.sh")
     if not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", name):
         raise CredentialError("expected a host, optionally followed by a port")
-    scheme = "http" if name.split(":")[0] in ("localhost", "127.0.0.1") else "https"
-    return f"{scheme}://{name}"
+    domain, _, raw_port = name.lower().partition(":")
+    scheme = "http" if domain in ("localhost", "127.0.0.1") else "https"
+    default = 80 if scheme == "http" else 443
+    port = int(raw_port) if raw_port else default
+    if not 0 < port <= 65535:
+        raise CredentialError("invalid Empireo port")
+    return f"{scheme}://{domain}" + (f":{port}" if port != default else "")
 
 
 def _url(url: str) -> str:

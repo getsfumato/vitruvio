@@ -44,4 +44,6 @@ def add_passkey(key: str, *, host: str | None = None) -> ExitCode:
 def resume(ticket: UUID, *, host: str | None = None) -> ExitCode:
     """Retry a pending registration or confirmation without signing again."""
     identity = Flow(host).resume(ticket)
+    if isinstance(identity, passkeys.Envelope):
+        return _show("resume", identity)
     return current().console.emit("auth.passkey.resume", {"confirmed": identity}, lines=[identity])
