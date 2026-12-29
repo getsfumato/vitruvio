@@ -109,21 +109,30 @@ def _keep_delegated(_reference: str) -> None:
     """Nothing to exchange: the delegated token already carries what it may do."""
 
 
-def _authority(url: str) -> str:
-    """Host and port of a URL or registry host, with the scheme's default port omitted."""
+def _canonical_host(host: str) -> str:
+    """One ASCII spelling for a DNS name: IDNA, lowercase, no trailing dot."""
+    name = host.strip().rstrip(".").lower()
+    if name.startswith("[") and name.endswith("]"):
+        name = name[1:-1]
+    try:
+        return name.encode("idna").decode("ascii")
+    except UnicodeError:
+        return name
+
+
+def _origin(url: str, *, scheme: str) -> str:
+    """Scheme, host and port. Default ports are written out so HTTP and HTTPS never compare equal."""
     from vitruvio.runtime.registry_guard import split_host
 
     if "://" in url:
         parts = urlsplit(url)
-        host = (parts.hostname or "").lower()
-        port = parts.port
-        default = 443 if parts.scheme == "https" else 80
-    else:
-        host, port = split_host(url)
-        default = 443
-    if port and port != default:
-        return f"{host}:{port}"
-    return host
+        host = _canonical_host(parts.hostname or "")
+        port = parts.port or (443 if parts.scheme == "https" else 80)
+        return f"{parts.scheme}://{host}:{port}"
+    name, given = split_host(url)
+    host = _canonical_host(name)
+    port = given or (443 if scheme == "https" else 80)
+    return f"{scheme}://{host}:{port}"
 
 
 def _drop_authorization(request: Any) -> None:
@@ -132,10 +141,9 @@ def _drop_authorization(request: Any) -> None:
 
 
 def _scope_delegated_authorization(request: Any, registry: Any) -> None:
-    """Attach a delegated credential only when the request is for the registry host or a validated realm."""
-    allowed = {_authority(registry.credential_host)}
-    allowed.update(_authority(realm) for realm in getattr(registry, "credential_realms", ()))
-    if _authority(request.url) not in allowed:
+    """Attach a delegated credential only when scheme, host and port match the registry."""
+    expected = _origin(registry.credential_host, scheme=registry.credential_scheme)
+    if _origin(request.url, scheme=registry.credential_scheme) != expected:
         _drop_authorization(request)
         return
     header = getattr(registry, "delegated_authorization", None)
@@ -171,6 +179,7 @@ def delegated_client(reference: str, *, insecure: bool) -> Any:
     # Bind the credential to this registry host. An upload Location on another host is a new request, not a
     # redirect, so requests would otherwise forward Authorization there.
     registry.credential_host = host_of(reference)
+    registry.credential_scheme = "http" if insecure else "https"
     if basic:
         username, password = _basic_pair(delegated[1])
         registry.auth.set_basic_auth(username, password)
@@ -830,7 +839,7 @@ def _registry_type() -> Any:
             self.last_status: int | None = None
             self.ssrf = False
             self.credential_host: str | None = None
-            self.credential_realms: set[str] = set()
+            self.credential_scheme = "https"
             self.delegated_authorization: str | None = None
             for scheme in ("https://", "http://"):
                 adapter = Adapter(self.read, self)

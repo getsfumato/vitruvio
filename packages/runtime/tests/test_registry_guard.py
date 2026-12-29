@@ -213,6 +213,52 @@ def test_a_cross_host_upload_location_does_not_receive_the_delegated_credential(
     assert other_seen == [None]
 
 
+@pytest.mark.parametrize("scheme", ["Bearer", "Basic"])
+def test_an_https_to_http_downgrade_does_not_receive_the_delegated_credential(scheme: str) -> None:
+    import requests
+
+    from vitruvio.runtime.registry import _scope_delegated_authorization
+
+    secret = "bearer-secret" if scheme == "Bearer" else base64.b64encode(b"robot:pw").decode()
+    reference = "registry.example/team/brain"
+    scope = delegated_bearer.set((reference, Secret(secret, "test")))
+    scheme_scope = delegated_scheme.set(scheme)
+    try:
+        client = delegated_client(reference, insecure=False)
+        for url in ("http://registry.example/down", "http://registry.example/upload"):
+            request = requests.Request("GET", url).prepare()
+            request.headers["Authorization"] = client.registry.delegated_authorization
+            _scope_delegated_authorization(request, client.registry)
+            assert "Authorization" not in request.headers
+        kept = requests.Request("GET", "https://registry.example/v2/").prepare()
+        _scope_delegated_authorization(kept, client.registry)
+        assert kept.headers["Authorization"] == client.registry.delegated_authorization
+    finally:
+        delegated_scheme.reset(scheme_scope)
+        delegated_bearer.reset(scope)
+
+
+@pytest.mark.parametrize(
+    "host",
+    ["Registry.Example", "registry.example.", "bücher.example"],
+)
+def test_a_normalized_registry_host_still_receives_its_credential(host: str) -> None:
+    import requests
+
+    from vitruvio.runtime.registry import _canonical_host, _scope_delegated_authorization
+
+    reference = f"{host}/team/brain"
+    scope = delegated_bearer.set((reference, Secret("token", "test")))
+    try:
+        client = delegated_client(reference, insecure=False)
+        ascii_host = _canonical_host(host)
+        request = requests.Request("GET", f"https://{ascii_host}/v2/").prepare()
+        _scope_delegated_authorization(request, client.registry)
+        assert request.headers["Authorization"] == "Bearer token"
+    finally:
+        delegated_bearer.reset(scope)
+
+
 def test_a_malformed_delegated_basic_secret_is_refused_without_echoing_it() -> None:
     secret = "not-valid-base64!!!"
     reference = "registry.example/team/brain"
