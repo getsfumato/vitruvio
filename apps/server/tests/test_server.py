@@ -992,8 +992,12 @@ async def test_cache_reauthorizes_before_reusing_install(
     original = query.cache._resolve
     install = Mock(wraps=query.install)
     monkeypatch.setattr(query, "install", install)
+
     # A local OCI registry provides the bytes. Simulate its per-token authorization at resolution.
-    monkeypatch.setattr(query, "bind_repository", lambda *_: None)
+    async def _bound(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(query, "bind_repository_async", _bound)
     observed = []
 
     def authorize(request: SearchRequest) -> RemoteArtifact:
@@ -1054,7 +1058,11 @@ async def test_waiter_retries_after_installers_credential_expires(
 
     _, reference, _ = published
     request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
-    monkeypatch.setattr(query, "bind_repository", lambda *_: None)
+
+    async def _bound(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(query, "bind_repository_async", _bound)
     original = query.install
     started = threading.Event()
     release = threading.Event()

@@ -200,3 +200,49 @@ def bind_repository(repository: str, secret: Secret | None) -> None:
         require_approved_registry(repository, delegated=True)
         delegated_bearer.set((normalize_reference(repository)[1], secret))
         delegated_scheme.set(credential_scheme.get())
+
+
+async def bind_repository_async(repository: str, secret: Secret | None) -> None:
+    """Approve the repository off the event loop, then bind the credential on this context."""
+    import asyncio
+
+    from vitruvio.runtime.registry_guard import guard_registry_host
+    from vitruvio.server.brain import DestinationRefusedError, check_approved_registry, local_registry
+
+    if secret is None and not insecure_local():
+        raise DestinationRefusedError("a delegated registry credential is required")
+    if secret:
+        if local_registry() is not None:
+            raise DestinationRefusedError("registry credentials cannot target a filesystem")
+        guarded = await asyncio.to_thread(check_approved_registry, repository, delegated=True)
+        if guarded is not None:
+            guard_registry_host(guarded)
+        delegated_bearer.set((normalize_reference(repository)[1], secret))
+        delegated_scheme.set(credential_scheme.get())
+
+
+async def require_output_async(source: str, output: str | None) -> None:
+    """The async form of :func:`require_output`, with DNS approval off the event loop."""
+    import asyncio
+
+    from vitruvio.runtime.registry_guard import guard_registry_host
+    from vitruvio.server.brain import DestinationRefusedError, check_approved_registry
+
+    if output is not None:
+        delegated = output_credential.get() is not None or credential.get() is not None
+        guarded = await asyncio.to_thread(
+            check_approved_registry, output, field="output.repository", delegated=delegated
+        )
+        if guarded is not None:
+            guard_registry_host(guarded)
+    if credential.get() is None:
+        if output_credential.get() is not None:
+            raise UsageError(f"{OUTPUT_HEADER} needs {HEADER} as well")
+        return
+    if output is None or output_credential.get() is None:
+        raise DestinationRefusedError(
+            "a delegated ingestion needs output.repository and a credential to publish there",
+            hint=f"send the credential in {OUTPUT_HEADER}",
+        )
+    if normalize_reference(output)[1].lower() == normalize_reference(source)[1].lower():
+        raise DestinationRefusedError("output.repository must differ from the source repository")
