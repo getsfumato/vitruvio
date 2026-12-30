@@ -1034,6 +1034,7 @@ async def test_every_attempt_spends_from_the_same_pages(
         raise SourceError("the registry is unreachable")
 
     monkeypatch.setattr(BrainService, "push", unreachable)
+    monkeypatch.setattr(processing, "PUSH_WAITS", (0.0, 0.0))
     server = fakeredis.FakeServer()
     client = fakeredis.FakeRedis(server=server, decode_responses=True)
     key, message_id, fields = _queue(client, _scans(published[1], "scan.pdf", max_pages=2), "costly")
@@ -1049,6 +1050,27 @@ async def test_every_attempt_spends_from_the_same_pages(
     monkeypatch.setattr(ingest.app.state, "redis", shared, raising=False)
     told = (await ingest.status("costly"))["data"]
     assert (told["status"], told["pages_sent"], "result" in told) == ("failed", 2, False)
+
+
+@pytest.mark.asyncio
+async def test_a_push_that_fails_once_does_not_cost_the_pages(
+    published: tuple[Path, str, BrainService], reading: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    real, pushes = BrainService.push, []
+
+    def flaky(self: BrainService, *args: Any, **kwargs: Any) -> dict[str, Any]:
+        pushes.append(1)
+        if len(pushes) == 1:
+            raise SourceError("the registry is unreachable")
+        return real(self, *args, **kwargs)
+
+    monkeypatch.setattr(BrainService, "push", flaky)
+    monkeypatch.setattr(processing, "PUSH_WAITS", (0.0,))
+    request = _scans(published[1], "scan.pdf", max_pages=1)
+    result = await processing.process_job(request, "flaky", lambda *_: None, lambda *_: None)
+    assert result["status"] == "completed"
+    assert result["pages"] == {"total": 1, "unread": 0, "sent": 1, "read": 1}
+    assert (len(pushes), reading["calls"]) == (2, 1)
 
 
 @pytest.mark.asyncio

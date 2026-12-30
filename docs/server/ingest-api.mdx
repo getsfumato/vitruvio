@@ -118,9 +118,10 @@ after thirty minutes in a job, or 25 in one document. What does not fit stays un
 
 `total` and `unread` count the documents that succeeded, in pages for PDF and pictures for Word. A file that could not
 be opened adds nothing. `sent` is how many pages the provider was asked to read, failures included, and `read` how many
-it did. A page counts once even if the request was repeated after an error.
+it did in the last attempt, where a picture that repeats is sent once and read everywhere. A page counts once even if the request was repeated after an error.
 
-A job that is tried again starts from the input, so it sends its pages again. `sent` adds up every attempt, and what an
+A push that fails is repeated before the job is. A job that is tried again starts from the input, so it sends its pages
+again. `sent` adds up every attempt, and what an
 earlier one sent is taken from `max_pages`. After an interruption it may count up to eight pages that were not sent.
 `data.pages_sent` is the same number, also while the job runs and when it **fails**, which leaves no `result`. A job
 that an older worker prepared has neither.

@@ -24,6 +24,22 @@ logger = logging.getLogger(__name__)
 OCR_SECONDS = 1800.0
 """For all the documents of a job. The result is published with a token that lasts an hour, and OCR must not use it up."""
 
+PUSH_WAITS = (2.0, 8.0)
+"""Seconds before pushing again what was paid for. Another attempt at the job would have to pay for the pages again."""
+
+
+async def _publish(service: BrainService, repository: str, tag: str, waits: tuple[float, ...]) -> dict[str, Any]:
+    """Push, and once more after each wait while the registry's error may pass."""
+    for wait in waits:
+        try:
+            return await asyncio.to_thread(service.push, repository, tag=tag, local=local_registry())
+        except VitruvioError as error:
+            if not error.retryable:
+                raise
+            logger.warning("the push of %s failed; trying again in %s seconds", tag, wait)
+        await asyncio.sleep(wait)
+    return await asyncio.to_thread(service.push, repository, tag=tag, local=local_registry())
+
 
 def _error(error: Exception) -> dict[str, Any]:
     if not isinstance(error, VitruvioError):
@@ -208,7 +224,7 @@ async def process_job(
         result["output"] = {"repository": repository, "tag": output_tag, "digest": packed["digest"]}
         prepared(result, packed["digest"])
         with publishing(repository):
-            published = await asyncio.to_thread(service.push, repository, tag=output_tag, local=local_registry())
+            published = await _publish(service, repository, output_tag, PUSH_WAITS if spent.sent else ())
         result["output"] = {
             "repository": repository,
             "tag": output_tag,

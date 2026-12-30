@@ -224,6 +224,8 @@ operator wrote rather than to the request:
   is in `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS`.
 - **OCR**: the same variables, plus `OPENROUTER_API_KEY`, on the **worker**. A request may only name a pair in
   `VITRUVIO_SERVER_ALLOWED_OCR_MODELS`. Set that list on the ingest API and on the worker: both check it.
+  The list does not cover `items[].proposer`: with an OpenAI or Anthropic key on the worker, a job can name any of
+  their models to propose.
 - **S3 documents**: the standard AWS variables, plus `VITRUVIO_SERVER_S3_ENDPOINT` for a compatible store.
 - **Signing, for governed brains**: the worker needs an SSH agent. Mount the socket and point `SSH_AUTH_SOCK` at
   it. On Linux: `-v "$SSH_AUTH_SOCK:/ssh-agent" -e SSH_AUTH_SOCK=/ssh-agent`. On macOS Docker Desktop the host
