@@ -859,6 +859,10 @@ def _registry_type() -> Any:
                         raise DistributionError(f"registry request failed: {error}") from error
                 else:
                     self.last_status = response.status_code
+                    if method == "POST" and self.last_status in PASSING_STATUSES and (last or self.last_status != 500):
+                        # An upload starts here. The SDK looks for its address in the answer and not at the status, and
+                        # reports an address that is missing as an internal error.
+                        raise DistributionError(f"registry refused to start an upload: {self.last_status}")
                     if response.status_code != 500 or last:
                         return response
                     response.close()

@@ -1052,6 +1052,11 @@ async def test_every_attempt_spends_from_the_same_pages(
     assert (told["status"], told["pages_sent"], "result" in told) == ("failed", 2, False)
 
 
+def test_the_compose_file_in_the_docs_is_the_real_one() -> None:
+    root = Path(__file__).parents[3]
+    assert (root / "apps/server/compose.yaml").read_text() in (root / "docs/server/docker.mdx").read_text()
+
+
 @pytest.mark.asyncio
 async def test_a_push_that_fails_once_does_not_cost_the_pages(
     published: tuple[Path, str, BrainService], reading: dict[str, Any], monkeypatch: pytest.MonkeyPatch

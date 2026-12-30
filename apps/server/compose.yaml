@@ -82,7 +82,8 @@ services:
       VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
       VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
       # The key of whoever serves the approved OCR model. Add OPENAI_API_KEY or ANTHROPIC_API_KEY only if every caller may
-      # spend it: a job can also name any of their models as its proposer, and no list limits that yet.
+      # spend it: a job can also name any of their models as its proposer, and no list limits that yet. The same goes for this key and embedding models, so
+      # give it a spending limit.
       OPENROUTER_API_KEY:
       VITRUVIO_OPENAI_COMPATIBLE_API_KEY:
       # Governed brains need an SSH agent. Uncomment this and the volume line for your host.
