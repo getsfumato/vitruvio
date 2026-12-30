@@ -7,6 +7,7 @@ import io
 import re
 import subprocess
 import zipfile
+from collections.abc import Sequence
 
 import pytest
 
@@ -16,13 +17,13 @@ from vitruvio.ingest.documents import PDF, WORD, DocumentUnreadableError, extrac
 SCAN = b"q 200 0 0 200 50 50 cm /Im0 Do Q"
 
 
-def pdf(*pages: bytes, side: int = 8, notes: bytes = b"") -> bytes:
+def pdf(*pages: bytes, side: int = 8, notes: bytes = b"", form: bytes = b"", more: Sequence[bytes] = ()) -> bytes:
     """A PDF with one content stream per page, written by hand so its bytes never move with a library."""
     count = len(pages)
     kids = " ".join(f"{5 + 2 * index} 0 R" for index in range(count))
     image = b"\x80" * side * side
     objects = [
-        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Catalog /Pages 2 0 R %s >>" % form,
         f"<< /Type /Pages /Kids [{kids}] /Count {count} >>".encode(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 "
@@ -34,6 +35,7 @@ def pdf(*pages: bytes, side: int = 8, notes: bytes = b"") -> bytes:
             b"/Annots [%s] /Resources << /Font << /F1 3 0 R >> /XObject << /Im0 4 0 R >> >> >>" % (6 + 2 * index, notes)
         )
         objects.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content))
+    objects.extend(more)
     out, offsets = bytearray(b"%PDF-1.4\n"), []
     for number, body in enumerate(objects, 1):
         offsets.append(len(out))
@@ -151,14 +153,35 @@ class TestPdf:
         assert "Hidden line 7 of a scan" in found.text
         assert [(item.number, item.reason) for item in found.unread] == [(1, "picture")]
 
-    def test_what_a_person_filled_in_over_a_scan_is_kept(self) -> None:
-        place = b"/Rect [72 40 300 60]"
-        notes = b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Jane Applicant) %s >> " % place
-        notes += b"<< /Type /Annot /Subtype /FreeText /Contents (# Seen by Lee) %s >>" % place
-        layer = prose("Form").replace(b"BT ", b"BT 3 Tr ")
-        text = extract(pdf(b"q 612 0 0 792 0 0 cm /Im0 Do Q " + layer, side=1000, notes=notes), PDF).text
-        assert "name: Jane Applicant" in text
-        assert "\\# Seen by Lee" in text
+    @pytest.mark.parametrize("scanned", [True, False])
+    def test_what_a_person_wrote_on_a_page_is_kept(self, scanned: bool) -> None:
+        def field(entries: bytes) -> bytes:
+            return b"<< /Type /Annot /Subtype /Widget /Rect [72 40 300 60] %s >>" % entries
+
+        def typed(text: bytes) -> bytes:
+            return b"<< /Type /Annot /Subtype /FreeText /Rect [72 40 300 60] /Contents (%s) >>" % text
+
+        def option(name: bytes, state: bytes) -> bytes:
+            return field(b"/Parent 9 0 R /AS /%s /AP << /N << /%s 4 0 R /Off 4 0 R >> >>" % (state, name))
+
+        # One page takes the first six objects, so these are numbered from 7.
+        fields = [
+            field(b"/Parent 8 0 R"),
+            b"<< /FT /Tx /T (claimant) /V (Margaret Thornton) /Kids [7 0 R 10 0 R] >>",
+            b"<< /FT /Btn /Ff 49152 /T (children) /V /no /Kids [11 0 R 12 0 R] >>",
+            field(b"/Parent 8 0 R"),
+            option(b"yes", b"Off"),
+            option(b"no", b"no"),
+            field(b"/F 2 /FT /Tx /T (secret) /V (never shown)"),
+        ]
+        notes = b"7 0 R 10 0 R 11 0 R 12 0 R 13 0 R " + typed(b"No") + typed(b"1850") + typed(b"# Seen by Lee")
+        page = prose("Form")
+        if scanned:
+            page = b"q 612 0 0 792 0 0 cm /Im0 Do Q " + page.replace(b"BT ", b"BT 3 Tr ")
+        form = b"/AcroForm << /Fields [8 0 R 9 0 R 13 0 R] >>"
+        text = extract(pdf(page, side=1000, notes=notes, form=form, more=fields), PDF).text
+        assert text.endswith("\nclaimant: Margaret Thornton\nchildren: no\nNo\n1850\n\\# Seen by Lee\n")
+        assert "never shown" not in text
 
     @pytest.mark.parametrize(("place", "listed"), [("400 0 0 350 100 40", True), ("60 0 0 60 500 20", False)])
     def test_a_large_picture_below_the_text_is_listed(self, place: str, listed: bool) -> None:
@@ -265,6 +288,12 @@ class TestWord:
             "</w:ruby></w:r></w:p>"
         )
         assert extract(docx(body), WORD).text == "The customer is ACME\n\nright to left\n\nbase\n"
+
+    def test_a_style_without_a_type_does_not_cost_the_text(self) -> None:
+        names = 'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main"'
+        styles = f'<w:styles {names}><w:style w:styleId="H1"><w:name w:val="heading 1"/></w:style><w:style/></w:styles>'
+        body = '<w:p><w:pPr><w:pStyle w:val="H1"/></w:pPr><w:r><w:t>Protocol</w:t></w:r></w:p>'
+        assert extract(docx(body, {"word/styles.xml": styles.encode()}), WORD).text == "# Protocol\n"
 
     def test_a_drop_down_keeps_its_answer(self) -> None:
         choices = '<w:listEntry w:val="Spain"/><w:listEntry w:val="Italy"/>'

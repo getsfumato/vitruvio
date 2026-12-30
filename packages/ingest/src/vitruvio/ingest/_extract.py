@@ -68,9 +68,11 @@ def pdf(data: bytes) -> dict[str, Any]:
         if page.needs_ocr:
             unread.append({"number": number, "reason": page.ocr_reason or reasons.get(number) or NO_TEXT})
     reported = {item["number"]: item for item in unread}
-    for number, (text, picture) in _native(data, len(pages)).items():
+    for number, (text, picture, written) in _native(data, len(pages)).items():
         item = reported.get(number)
-        texts[number] = _completed(texts[number], text)
+        held = _completed(texts[number], text)
+        typed = "\n".join(line for line in written if ": " not in line or line not in held)
+        texts[number] = "\n\n".join(filter(None, [held, typed]))
         if item is not None and item["reason"] in {LAYER, NO_TEXT} and _letters(text) >= ENOUGH:
             unread.remove(item)
             item = None
@@ -119,9 +121,10 @@ def _symbols(text: str) -> int:
     return sum(unicodedata.category(character) in {"So", "Co", "Cn"} for character in text)
 
 
-def _native(data: bytes, count: int) -> dict[int, tuple[str, bool]]:
+def _native(data: bytes, count: int) -> dict[int, tuple[str, bool, list[str]]]:
     """
-    The characters PDFium finds on each page, invisible ones included, and whether it shows a large picture.
+    The characters PDFium finds on each page, invisible ones included, whether it shows a large picture, and what a
+    person wrote on it.
 
     It also counts the pages, and a file that two readers count differently is refused: the missing pages would go
     unnoticed.
@@ -132,23 +135,22 @@ def _native(data: bytes, count: int) -> dict[int, tuple[str, bool]]:
         document = pypdfium2.PdfDocument(data)
     except pypdfium2.PdfiumError:
         return {}
-    texts: dict[int, tuple[str, bool]] = {}
+    texts: dict[int, tuple[str, bool, list[str]]] = {}
     try:
         if len(document) != count:
             raise RefusedError(f"the PDF is damaged: it can be read as {count} pages or as {len(document)}")
+        document.init_forms()
         for number in range(1, count + 1):
             try:
                 page = document[number - 1]
                 found = page.get_textpage()
                 raw, picture = found.get_text_bounded(), _pictured(page, found)
-                written = _written(page)
+                written = _written(document, page)
             except pypdfium2.PdfiumError:
                 continue
             # PDFium marks a word cut at the end of a line with a control character. The word is whole again here.
             whole = re.sub(r"[\x02\ufffe](\r?\n)?", "", raw).strip()
-            whole = "\n".join(filter(None, [whole, *written]))
-            # Text is not markup, here as in a Word file.
-            texts[number] = (re.sub(r"^(#|```|~~~)", r"\\\1", whole, flags=re.MULTILINE), picture)
+            texts[number] = (_plain(whole), picture, [_plain(line) for line in written])
             found.close()
             page.close()
     finally:
@@ -156,30 +158,48 @@ def _native(data: bytes, count: int) -> dict[int, tuple[str, bool]]:
     return texts
 
 
-def _written(page: Any) -> list[str]:
+def _plain(text: str) -> str:
+    """Text is not markup, here as in a Word file."""
+    return re.sub(r"^(#|```|~~~)", r"\\\1", text, flags=re.MULTILINE)
+
+
+def _written(document: Any, page: Any) -> list[str]:
     """What a person filled in or typed over a page, which is not part of its text."""
     import ctypes
 
     from pypdfium2 import raw
 
-    def value(note: Any, key: bytes) -> str:
-        size = raw.FPDFAnnot_GetStringValue(note, key, None, 0)
+    def string(read: Callable[..., int], *given: Any) -> str:
+        size = read(*given, None, 0)
         buffer = ctypes.create_string_buffer(max(size, 2))
-        raw.FPDFAnnot_GetStringValue(note, key, ctypes.cast(buffer, ctypes.POINTER(raw.FPDF_WCHAR)), size)
+        read(*given, ctypes.cast(buffer, ctypes.POINTER(raw.FPDF_WCHAR)), size)
         return buffer.raw[: max(size - 2, 0)].decode("utf-16-le", "replace").strip()
+
+    def answer(note: Any) -> str:
+        form = document.formenv
+        if raw.FPDFAnnot_GetSubtype(note) == raw.FPDF_ANNOT_FREETEXT:
+            return string(raw.FPDFAnnot_GetStringValue, note, b"Contents")
+        if raw.FPDFAnnot_GetSubtype(note) != raw.FPDF_ANNOT_WIDGET or not form:
+            return ""
+        # The name and the value may be kept by a parent that several boxes share, so the form is asked for them.
+        if raw.FPDFAnnot_GetFormFieldType(form, note) in {raw.FPDF_FORMFIELD_CHECKBOX, raw.FPDF_FORMFIELD_RADIOBUTTON}:
+            if not raw.FPDFAnnot_IsChecked(form, note):
+                return ""
+            value = string(raw.FPDFAnnot_GetFormFieldExportValue, form, note)
+        else:
+            value = string(raw.FPDFAnnot_GetFormFieldValue, form, note)
+        name = string(raw.FPDFAnnot_GetFormFieldName, form, note)
+        return ": ".join(filter(None, [name, value])) if value else ""
 
     lines = []
     for index in range(raw.FPDFPage_GetAnnotCount(page)):
         note = raw.FPDFPage_GetAnnot(page, index)
-        if not note:
-            continue
-        kind = raw.FPDFAnnot_GetSubtype(note)
-        if kind == raw.FPDF_ANNOT_FREETEXT:
-            lines.append(value(note, b"Contents"))
-        elif kind == raw.FPDF_ANNOT_WIDGET and (filled := value(note, b"V")) and filled != "Off":
-            lines.append(": ".join(filter(None, [value(note, b"T"), filled])))
-        raw.FPDFPage_CloseAnnot(note)
-    return lines
+        if note:
+            if not raw.FPDFAnnot_GetFlags(note) & raw.FPDF_ANNOT_FLAG_HIDDEN:
+                lines.append(answer(note))
+            raw.FPDFPage_CloseAnnot(note)
+    # A field shown in two places has one answer.
+    return list(dict.fromkeys(filter(None, lines)))
 
 
 def _pictured(page: Any, text: Any) -> bool:
@@ -393,7 +413,12 @@ def _reachable(content: bytes, links: bytes, omitted: Counter[str], withheld: li
     except ET.ParseError:
         withheld.append("not a readable .docx file: it is damaged")
         return b""
-    if _name(root) not in BODIES:
+    if _name(root) == "styles":
+        for style in root:
+            # Both may be left out, and mammoth fails without them. A style without a type is one for paragraphs.
+            for key, value in (("type", "paragraph"), ("styleId", "")):
+                style.attrib.setdefault(root.tag.removesuffix("styles") + key, value)
+    elif _name(root) not in BODIES:
         return content
     if b"<!DOCTYPE" in links.replace(b"\0", b""):
         return b""
@@ -401,7 +426,8 @@ def _reachable(content: bytes, links: bytes, omitted: Counter[str], withheld: li
         held = list(ET.fromstring(links)) if links else []
     except ET.ParseError:
         held = []
-    _reach(root, {str(link.get("Id")) for link in held}, omitted)
+    if _name(root) in BODIES:
+        _reach(root, {str(link.get("Id")) for link in held}, omitted)
     return bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
 
 

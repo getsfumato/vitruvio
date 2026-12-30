@@ -14,7 +14,7 @@ honest baseline — every claim it makes is text that was in the source, so it c
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from cyclopts import App, Parameter
 from rich.text import Text
@@ -131,15 +131,21 @@ def run(
         if entry["status"] != "validated":
             for issue in entry.get("issues", []):
                 console.warn(f"{entry['status']}: {issue['code']}: {issue['detail']}")
-    unread = render.document_warnings(result["document"])
-    for line in unread:
+    document = result["document"]
+    for line in render.document_warnings(document):
         console.warn(line)
-    if result["proposed"] == 0 and not unread:
+    # A file without any text has just been explained.
+    if result["proposed"] == 0 and not (document and _without_text(document)):
         console.warn(
             "the proposer found nothing to propose. For `structure` that means the document has no Markdown "
             "headings with content under them; a model proposer would read it differently"
         )
     return console.emit("ingest.run", result, view=render.fields(pairs))
+
+
+def _without_text(document: dict[str, Any]) -> bool:
+    """Whether nothing of a document could be read. What a Word file counts are its pictures, so it says nothing."""
+    return bool(document["problem"]) or (document["unit"] == "page" and len(document["unread"]) == document["count"])
 
 
 @app.command(name="pipelines")

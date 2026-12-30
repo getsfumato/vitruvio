@@ -8,6 +8,7 @@ malformed proposal is exit 7 (repair it), and everything else is not the proposa
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 from typing import Any
 
@@ -410,6 +411,19 @@ class TestDocuments:
         assert payload["data"]["pipeline"] == "docx-markdown"
         assert payload["data"]["proposed"] == 1
         assert payload["data"]["document"]["unread"] == [{"number": 1, "reason": "picture"}]
+
+    def test_a_warning_does_not_hide_why_nothing_was_proposed(
+        self, capsys: pytest.CaptureFixture[str], brain: Path, tmp_path: Path
+    ) -> None:
+        plain = tmp_path / "plain.docx"
+        with zipfile.ZipFile(DOCUMENTS / "plan.docx") as held, zipfile.ZipFile(plain, "w") as out:
+            for name in held.namelist():
+                out.writestr(name, held.read(name).replace(b"pStyle", b"noStyle"))
+        code, payload = self.run(capsys, brain, plain)
+        assert code == ExitCode.OK
+        assert payload["data"]["proposed"] == 0
+        assert any("may hold text" in line for line in payload["warnings"])
+        assert any("no Markdown headings" in line for line in payload["warnings"])
 
     @pytest.mark.parametrize("case", UNREADABLE)
     def test_a_file_that_cannot_be_read_is_kept_without_a_view(
