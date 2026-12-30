@@ -72,12 +72,14 @@ def open_client(
 ) -> tuple[Any, str, list[str]]:
     """A registry client, the effective reference, and warnings. Needs no brain; see :meth:`RemoteOps._client`."""
     from vitruvio.runtime.registry import (
-        bearer_client,
         build_client,
         credential_for,
         delegated_bearer,
+        delegated_client,
+        host_of,
         normalize_reference,
     )
+    from vitruvio.runtime.registry_guard import host_is_guarded
 
     if local is not None:
         from vitruvio.runtime.distribution import local_registry
@@ -87,11 +89,18 @@ def open_client(
 
     _, effective = normalize_reference(reference)
     if delegated_bearer.get() is not None:
-        return bearer_client(reference, insecure=insecure), effective, []
-    credential = credential_for(
-        reference, username=username, token=token, anonymous=anonymous, allow_docker=allow_docker
-    )
-    client, warnings = build_client(reference, credential, insecure=insecure)
+        client = delegated_client(reference, insecure=insecure)
+        warnings: list[str] = []
+    else:
+        credential = credential_for(
+            reference, username=username, token=token, anonymous=anonymous, allow_docker=allow_docker
+        )
+        client, warnings = build_client(reference, credential, insecure=insecure)
+    if host_is_guarded(host_of(reference)):
+        client.registry.ssrf = True
+        client.registry.session.trust_env = False
+        if getattr(client.registry.auth, "session", None) is not None:
+            client.registry.auth.session.trust_env = False
     return client, effective, warnings
 
 

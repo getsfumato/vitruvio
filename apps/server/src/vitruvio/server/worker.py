@@ -148,9 +148,11 @@ def _delegation_expired(values: dict[str, str]) -> bool:
     token does not stop the job until the destination has answered that the output is not there.
     """
     source, output = values.get("registry_bearer", ""), values.get("output_bearer", "")
+    source_expired = values.get("registry_scheme", "Bearer") != "Basic" and _expired(source)
+    output_expired = values.get("output_scheme", "Bearer") != "Basic" and _expired(output)
     if output and "prepared" in values:
-        return _expired(output)
-    return _expired(source) or _expired(output)
+        return output_expired
+    return source_expired or output_expired
 
 
 class Lease:
@@ -231,7 +233,7 @@ class Worker:
         What a failed job prepared may still have to be recovered, so it stays.
         """
         fields["updated_at"] = _now()
-        spent = ["request", "registry_bearer", "output_bearer"]
+        spent = ["request", "registry_bearer", "output_bearer", "registry_scheme", "output_scheme"]
         if "result" in fields:
             spent += ["prepared", "prepared_digest"]
         now = time.time()
@@ -392,23 +394,41 @@ class Worker:
         values = cast(dict[str, str], self.client.hgetall(key))
         if not values or values["status"] in TERMINAL:
             return True
+        from vitruvio.server.job_secrets import JobCredentialError, reveal_fields
+
         try:
+            values = reveal_fields(values)
             attempts = _attempt_count(values.get("attempts", "0"))
             request = IngestionRequest.model_validate_json(values["request"])
         except Exception as error:
             # The request survives until a terminal state is recorded, so this is a hash somebody edited by hand.
-            # It must not wedge the stream.
-            self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
+            # It must not wedge the stream. An unreadable credential is the same outcome: fail the job, do not crash.
+            failure = (
+                {
+                    "code": "CREDENTIAL_UNREADABLE",
+                    "message": "the stored registry credential could not be read",
+                    "retryable": False,
+                    "hint": None,
+                }
+                if isinstance(error, JobCredentialError)
+                else _failure(error)
+            )
+            self._finish(key, lease, status="failed", error=json.dumps(failure))
             return True
 
         from vitruvio.kernel import Secret
-        from vitruvio.runtime.registry import delegated_bearer
-        from vitruvio.server.auth import bind_repository, output_credential
+        from vitruvio.runtime.registry import delegated_bearer, delegated_scheme
+        from vitruvio.runtime.registry_guard import guarded_registry_hosts
+        from vitruvio.server.auth import bind_repository, credential_scheme, output_credential, output_credential_scheme
 
         scope = delegated_bearer.set(None)
+        scheme_scope = delegated_scheme.set("Bearer")
+        guarded = guarded_registry_hosts.set(frozenset())
         expired = _delegation_expired(values)
         raw, output = values.get("registry_bearer"), values.get("output_bearer")
         output_scope = output_credential.set(Secret(output, "job") if output else None)
+        output_scheme_scope = output_credential_scheme.set(values.get("output_scheme", "Bearer"))
+        source_scheme_scope = credential_scheme.set(values.get("registry_scheme", "Bearer"))
         try:
             if expired:
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
@@ -427,7 +447,11 @@ class Worker:
             self._finish(key, lease, status="failed", error=json.dumps(_failure(error)))
             return True
         finally:
+            credential_scheme.reset(source_scheme_scope)
+            output_credential_scheme.reset(output_scheme_scope)
             output_credential.reset(output_scope)
+            guarded_registry_hosts.reset(guarded)
+            delegated_scheme.reset(scheme_scope)
             delegated_bearer.reset(scope)
 
     def _execute(self, job_id: str, lease: Lease, key: str, values: dict[str, str], request: IngestionRequest) -> bool:
@@ -444,7 +468,11 @@ class Worker:
         try:
             self._write(key, lease, status="running", attempt=lease.token, worker=self.name)
             recovered = self._recovered(values, request) if "prepared" in values else None
-            if recovered is None and _expired(values.get("registry_bearer", "")):
+            if (
+                recovered is None
+                and values.get("registry_scheme", "Bearer") != "Basic"
+                and _expired(values.get("registry_bearer", ""))
+            ):
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
             result = recovered or asyncio.run(process_job(request, job_id, prepared, progress))
             self._finish(key, lease, status=result["status"], result=_without_items(result))
@@ -470,8 +498,21 @@ class Worker:
         ran out fails at once, even if a repeated submission left a fresh one: waiting for the next claim would spend that one
         too, and submitting again starts the job right away.
         """
-        latest = cast(dict[str, str], self.client.hgetall(key))
-        latest.update({name: used[name] for name in ("registry_bearer", "output_bearer") if name in used})
+        from vitruvio.server.job_secrets import JobCredentialError, reveal_fields
+
+        try:
+            latest = reveal_fields(cast(dict[str, str], self.client.hgetall(key)))
+        except JobCredentialError:
+            latest = cast(dict[str, str], self.client.hgetall(key))
+            for name in ("registry_bearer", "output_bearer"):
+                latest.pop(name, None)
+        latest.update(
+            {
+                name: used[name]
+                for name in ("registry_bearer", "output_bearer", "registry_scheme", "output_scheme")
+                if name in used
+            }
+        )
 
         def retry() -> bool:
             if _delegation_expired(latest):
@@ -495,7 +536,7 @@ class Worker:
                 if recovered is not None:
                     self._finish(key, lease, status=recovered["status"], result=_without_items(recovered))
                     return True
-                if _expired(latest.get("registry_bearer", "")):
+                if latest.get("registry_scheme", "Bearer") != "Basic" and _expired(latest.get("registry_bearer", "")):
                     return self._stop(key, lease, "CREDENTIAL_EXPIRED")
         if isinstance(error, VitruvioError) and error.retryable:
             return retry()
@@ -689,6 +730,9 @@ def _connect() -> redis.Redis:
 
 
 def main(*, once: bool = False) -> int:
+    from vitruvio.server.job_secrets import validate_job_credential_key
+
+    validate_job_credential_key()
     worker = Worker(_connect())
     # One directory for everything this process writes, so that it can be removed without knowing what is in it.
     scratch = Path(tempfile.mkdtemp(prefix="vitruvio-worker-"))

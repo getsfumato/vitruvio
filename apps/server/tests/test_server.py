@@ -992,8 +992,12 @@ async def test_cache_reauthorizes_before_reusing_install(
     original = query.cache._resolve
     install = Mock(wraps=query.install)
     monkeypatch.setattr(query, "install", install)
+
     # A local OCI registry provides the bytes. Simulate its per-token authorization at resolution.
-    monkeypatch.setattr(query, "bind_repository", lambda *_: None)
+    async def _bound(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(query, "bind_repository_async", _bound)
     observed = []
 
     def authorize(request: SearchRequest) -> RemoteArtifact:
@@ -1054,7 +1058,11 @@ async def test_waiter_retries_after_installers_credential_expires(
 
     _, reference, _ = published
     request = SearchRequest.model_validate({"brain": {"repository": reference, "tag": "v1"}, "text": "Original"})
-    monkeypatch.setattr(query, "bind_repository", lambda *_: None)
+
+    async def _bound(*_args: object, **_kwargs: object) -> None:
+        return None
+
+    monkeypatch.setattr(query, "bind_repository_async", _bound)
     original = query.install
     started = threading.Event()
     release = threading.Event()
@@ -1847,11 +1855,19 @@ async def test_a_retry_renews_the_delegation_until_the_job_finishes() -> None:
     request = _document_request("example/brain")
 
     key, _ = await _submit_again(client, request, "first")
+    from vitruvio.server.job_secrets import reveal
+
     assert await _submit_again(client, request, "second") == (key, "queued")
-    assert await client.hget(key, "registry_bearer") == "second"
+    stored = await client.hget(key, "registry_bearer")
+    assert isinstance(stored, str)
+    assert stored != "second"
+    assert reveal(stored) == "second"
     await client.hset(key, "status", "running")
     assert await _submit_again(client, request, "third") == (key, "running")
-    assert await client.hmget(key, "registry_bearer", "output_bearer") == ["third", "third-output"]
+    source, output = await client.hmget(key, "registry_bearer", "output_bearer")
+    assert isinstance(source, str)
+    assert isinstance(output, str)
+    assert (reveal(source), reveal(output)) == ("third", "third-output")
     for error in ("{}", json.dumps({"code": "INTERNAL"})):
         await client.hset(key, mapping={"status": "failed", "error": error})
         await client.hdel(key, "registry_bearer")

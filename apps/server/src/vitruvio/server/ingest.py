@@ -23,10 +23,12 @@ from redis.exceptions import OutOfMemoryError, RedisError, ResponseError, WatchE
 from vitruvio.kernel import ConfigError, ExitCode, UsageError, VitruvioError
 from vitruvio.server.auth import (
     INGESTION_HEADER_DOC,
-    bind_repository,
+    bind_repository_async,
     credential,
+    credential_scheme,
     output_credential,
-    require_output,
+    output_credential_scheme,
+    require_output_async,
     validate_auth,
 )
 from vitruvio.server.brain import make_service
@@ -54,6 +56,9 @@ class IdempotencyKeyReusedError(VitruvioError):
 @asynccontextmanager
 async def lifespan(app: FastAPI) -> AsyncIterator[None]:
     validate_auth()
+    from vitruvio.server.job_secrets import validate_job_credential_key
+
+    validate_job_credential_key()
     client = redis.from_url(
         os.environ.get("VITRUVIO_SERVER_REDIS_URL", "redis://localhost:6379/0"), decode_responses=True
     )
@@ -107,8 +112,8 @@ async def submit(
     if request.config.actor is None:
         raise ConfigError("ingestion requires a declared actor in config.actor")
     secret = credential.get()
-    bind_repository(request.brain.repository, secret)
-    require_output(request.brain.repository, request.output.repository if request.output else None)
+    await bind_repository_async(request.brain.repository, secret)
+    await require_output_async(request.brain.repository, request.output.repository if request.output else None)
     # Older workers reject unknown fields, even when their value is null.
     absent: dict[str, Any] = {}
     if request.brain.expected_manifest_digest is None:
@@ -155,6 +160,18 @@ async def _require_room(client: Any) -> None:
         raise OutOfMemoryError("the job queue is full")
 
 
+def _held_credentials() -> dict[str, str]:
+    """The delegated secrets a queued job must keep until it finishes. Schemes travel with them."""
+    held: dict[str, str] = {}
+    if secret := credential.get():
+        held["registry_bearer"] = secret.reveal()
+        held["registry_scheme"] = credential_scheme.get()
+    if secret := output_credential.get():
+        held["output_bearer"] = secret.reveal()
+        held["output_scheme"] = output_credential_scheme.get()
+    return held
+
+
 async def _enqueue(
     client: Any, request: IngestionRequest, payload: str, idempotency_key: str | None
 ) -> tuple[str, str]:
@@ -171,8 +188,9 @@ async def _enqueue(
     fingerprint = hashlib.sha256(
         json.dumps(request.model_dump(mode="json", exclude_defaults=True), sort_keys=True).encode()
     ).hexdigest()
-    held_by_job = {"registry_bearer": credential.get(), "output_bearer": output_credential.get()}
-    bearer = {name: secret.reveal() for name, secret in held_by_job.items() if secret}
+    from vitruvio.server.job_secrets import seal_fields
+
+    bearer = seal_fields(_held_credentials())
     # Hashed because the caller chooses it, and nothing needs to read it back.
     claim = IDEMPOTENCY_PREFIX + hashlib.sha256(idempotency_key.encode()).hexdigest() if idempotency_key else None
     async with client.pipeline(transaction=True) as pipe:

@@ -85,8 +85,11 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 |---|---|---|
 | `VITRUVIO_SERVER_HOST` | `127.0.0.1`; `0.0.0.0` in the image | interface query and ingest bind |
 | `VITRUVIO_SERVER_PORT` | `8080` | port they bind |
-| `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub |
+| `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub. A `*` label matches one DNS label, e.g. `*.dkr.ecr.*.amazonaws.com` |
+| `VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES` | unset | `1` lets a request that brings `X-Registry-Authorization` name any public HTTPS registry. Off by default. Never falls back to the server's own registry credentials |
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url` |
+| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` | required on hosted ingest and worker | Fernet key that encrypts delegated job credentials in Redis. Generate one with `Fernet.generate_key()`. The gateway token is not used |
+| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS` | unset | comma-separated previous Fernet keys that may still decrypt during a rotation |
 | `VITRUVIO_SERVER_REDIS_URL` | `redis://localhost:6379/0` | the Redis the ingest API and worker share; query ignores it |
 | `VITRUVIO_SERVER_MAX_JOB_BYTES` | 8 MiB | ceiling on a job body; over it is 413 |
 | `VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS` | unset: any public host | comma-separated, exact hosts an `https://` document may come from. Listed or not, a host that resolves to a private, loopback or link-local address is refused |
@@ -114,8 +117,12 @@ The request chooses the registry and may choose an embedding endpoint, and the e
 for both. The server therefore only presents credentials to destinations the operator listed:
 
 - `VITRUVIO_SERVER_ALLOWED_REGISTRIES` — comma-separated registry hosts (`ghcr.io,registry.example:5000`;
-  `docker.io` covers Docker Hub). A `brain.repository` on any other host is refused with `DESTINATION_REFUSED`
-  (403) before a registry client is built. Unset, every remote registry is refused.
+  `docker.io` covers Docker Hub). A `*` is one DNS label (`*.dkr.ecr.*.amazonaws.com`). Wildcard matches, and
+  hosts allowed only by `VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES=1`, must be HTTPS DNS names whose
+  A/AAAA answers are all public; the same check applies to the token realm and to redirects, and the
+  connection uses the address that was checked. A `brain.repository` on any other host is refused with
+  `DESTINATION_REFUSED` (403) before a registry client is built. Unset, every remote registry is refused
+  unless delegated public registries are enabled and the request brings its own credential.
 - `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` — comma-separated endpoints a request may name in
   `config.embedding.<kind>.base_url`, compared exactly after trimming a trailing slash. A request that names no
   `base_url` uses the provider's own endpoint, which needs no listing. Any other endpoint is refused the same way.
@@ -220,20 +227,24 @@ container:
 
 Set `VITRUVIO_SERVER_AUTH_TOKEN` in both private services to require a matching
 `Authorization: Bearer ...` on every route except the two health probes.
-The gateway can delegate a short-lived OCI pull or draft token using
-`X-Registry-Authorization: Bearer ...`. Restrict the registry allowlist,
+The gateway can delegate a short-lived OCI pull or draft credential using
+`X-Registry-Authorization: Bearer ...` or `X-Registry-Authorization: Basic ...`. Restrict the registry allowlist,
 strip incoming client credentials at the gateway and use a private network.
 The delegated token is bound to the normalized request repository. Query
 installations reuse verified bytes only after resolving the manifest with the current credential on every call.
 Both APIs refuse startup without a gateway token. Delegation is mandatory for hosted registry operations and jobs.
-Drain older jobs before upgrading. For isolated development only, set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on
+Upgrade workers before ingest, and drain delegated jobs before rolling workers back. For isolated development only, set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on
 all roles (or use `--insecure-local` for a standalone API) to permit ambient credentials and unauthenticated
 access when no gateway token is configured. Workers deny S3 unless `VITRUVIO_SERVER_ALLOWED_S3_PREFIXES`
 lists approved comma-separated directory URIs such as `s3://data/docs/`.
 
 Redis is a secret-bearing service. Restrict access, protect transport and
-disable command logging. A queued job retains its token until terminal state
-or expiry. Never issue a real-repository write token to a draft worker.
+disable command logging. A queued job retains its delegated credential,
+encrypted with `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` until the job reaches a
+terminal state; the ciphertext is then removed. Ingest and worker must share
+that key. To rotate it, put the old key in
+`VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS` until queued jobs have finished.
+Never issue a real-repository write token to a draft worker.
 
 ### Where a delegated job publishes
 
@@ -248,7 +259,8 @@ X-Registry-Output-Authorization: Bearer <pull and push on output.repository>
 {"brain": {"repository": "registry.example/alice/book", "tag": "v1"}, "output": {"repository": "registry.example/drafts/alice"}}
 ```
 
-The worker reads the source with the first token, and publishes `ingest-<job_id>` to `output.repository` with the
+Either header may also be `Basic <base64(username:password)>` for a registry that has no token realm.
+The worker reads the source with the first credential, and publishes `ingest-<job_id>` to `output.repository` with the
 second. A delegated submission that names no output, sends no output token, or names its own source is refused with
 `403 DESTINATION_REFUSED` before anything is queued. Both tokens leave Redis when the job ends. The output token has to
 outlast the job, waiting time included: a job whose token expired ends as `CREDENTIAL_EXPIRED`.

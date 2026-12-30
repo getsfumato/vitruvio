@@ -55,6 +55,7 @@ x-env: &env
   VITRUVIO_SERVER_ALLOWED_S3_PREFIXES:
   VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS:
   VITRUVIO_SERVER_ALLOWED_REGISTRIES: ${VITRUVIO_SERVER_ALLOWED_REGISTRIES:-ghcr.io,docker.io}
+  VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES:
   # Read by ingest and worker; query ignores it.
   VITRUVIO_SERVER_REDIS_URL: redis://redis:6379/0
   # Registry credentials: the same variables the CLI reads (either pair; the VITRUVIO_* names win).
@@ -107,6 +108,8 @@ services:
     environment:
       <<: *env
       VITRUVIO_SERVER_AUTH_TOKEN:
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
     command: ["ingest"]
     mem_limit: ${VITRUVIO_INGEST_MEMORY:-512m}
     ports: ["127.0.0.1:${VITRUVIO_INGEST_PORT:-8081}:8080"]
@@ -117,16 +120,18 @@ services:
 
   worker:
     <<: *server
+    environment:
+      <<: *env
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
+      VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
+      # Governed brains need an SSH agent. Uncomment this and the volume line for your host.
+      # SSH_AUTH_SOCK: /ssh-agent
     command: ["worker"]
     mem_limit: ${VITRUVIO_WORKER_MEMORY:-2g}
     depends_on:
       redis: { condition: service_healthy }
     # No healthcheck: the worker has no port, and a Redis ping would say "can reach Redis", not "is making
     # progress". A wedged worker's deliveries are reclaimed through the job lease anyway.
-    #
-    # Governed brains need an SSH agent in the worker. Uncomment both, keeping `<<: *env` or the shared variables
-    # above are lost; pick the volume line for your host.
-    # environment: { <<: *env, SSH_AUTH_SOCK: /ssh-agent }
     # volumes: ["${SSH_AUTH_SOCK}:/ssh-agent"]                  # Linux
     # volumes: ["/run/host-services/ssh-auth.sock:/ssh-agent"]  # macOS Docker Desktop
 
@@ -184,9 +189,12 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 |---|---|---|
 | `VITRUVIO_SERVER_HOST` | `127.0.0.1`; `0.0.0.0` in the image | interface query and ingest bind |
 | `VITRUVIO_SERVER_PORT` | `8080` | port they bind |
-| `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub |
+| `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub. A `*` label matches one DNS label |
+| `VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES` | unset | `1` lets a request that brings its own registry credential name any public HTTPS registry |
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url`, compared exactly |
 | `VITRUVIO_SERVER_REDIS_URL` | `redis://localhost:6379/0` | the Redis the ingest API and worker share |
+| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` | required on hosted ingest and worker | Fernet key that encrypts delegated job credentials in Redis |
+| `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS` | unset | previous Fernet keys that may still decrypt during a rotation |
 | `VITRUVIO_SERVER_MAX_JOB_BYTES` | 8 MiB | ceiling on a job body; over it is 413 |
 | `VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS` | unset: any public host | comma-separated, exact hosts an `https://` document may come from. Listed or not, a host that resolves to a private, loopback or link-local address is refused |
 | `VITRUVIO_SERVER_MAX_DOCUMENT_BYTES` | 50 MiB | ceiling on one document download; a lower `config.ingest.max_bytes` also applies |
@@ -218,9 +226,9 @@ operator wrote rather than to the request:
   socket cannot be mounted; use `-v /run/host-services/ssh-auth.sock:/ssh-agent` instead.
 
 Hosted APIs require `VITRUVIO_SERVER_AUTH_TOKEN` and a matching `Authorization: Bearer ...` outside health probes.
-Supply `X-Registry-Authorization: Bearer ...` for each registry operation. Workers require this delegation on queued jobs too.
-A delegated ingestion also needs `output.repository` and `X-Registry-Output-Authorization: Bearer ...`, the token that publishes there.
-Drain legacy jobs before upgrading. Keep Redis and both APIs private. For isolated development only,
+Supply `X-Registry-Authorization: Bearer ...` or `X-Registry-Authorization: Basic ...` for each registry operation. Workers require this delegation on queued jobs too.
+A delegated ingestion also needs `output.repository` and `X-Registry-Output-Authorization` with a Bearer or Basic credential that publishes there.
+Upgrade workers before ingest, and drain delegated jobs before rolling workers back. Keep Redis and both APIs private. For isolated development only,
 set `VITRUVIO_SERVER_INSECURE_LOCAL=1` on all roles to allow ambient credentials.
 The query and ingest APIs also accept `--insecure-local`. The worker requires the environment variable.
 Filesystem registries (`VITRUVIO_SERVER_LOCAL_REGISTRY`) require explicit local mode without delegated credentials.
@@ -235,9 +243,15 @@ Pin the version on anything that is not a laptop:
 docker pull ghcr.io/getsfumato/vitruvio-server:<version>
 ```
 
+Upgrade every worker before ingest. New ingest encrypts delegated job credentials, and a worker from the
+previous release sends that ciphertext as the registry credential, so the job fails. A new worker still
+reads a legacy plaintext secret and can finish jobs queued before the upgrade.
+
 Upgrade all workers before enabling submissions with `brain.expected_manifest_digest`.
-Older workers reject pinned jobs. Unpinned jobs retain the previous queue format during a rolling upgrade.
-Before rolling workers back, stop pinned submissions and drain pinned jobs.
+Older workers reject pinned jobs.
+
+Before rolling workers back, stop delegated and pinned submissions and drain those jobs. An older worker
+cannot decrypt a job the new ingest queued.
 
 To build the image yourself, from a checkout of the repository:
 

@@ -23,10 +23,19 @@ from vitruvio.kernel import ConfigError, ExitCode, ProjectConfig, UsageError, Vi
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.ops.remote import RemoteArtifact, resolve_artifact
 from vitruvio.runtime.registry import host_of, normalize_reference, signatures_required
+from vitruvio.runtime.registry_guard import (
+    guard_registry_host,
+    is_ip_literal,
+    public_addresses,
+    split_host,
+)
 from vitruvio.server.models import BrainConfig, BrainRef
 
 ENV_ALLOWED_REGISTRIES = "VITRUVIO_SERVER_ALLOWED_REGISTRIES"
 """Registry hosts a request may name. The deployment's registry credentials are offered to these and to nothing else."""
+
+ENV_ALLOW_DELEGATED_PUBLIC_REGISTRIES = "VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES"
+"""When ``1``, a request that brings its own registry credential may name any public HTTPS registry."""
 
 ENV_ALLOWED_EMBEDDING_URLS = "VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS"
 """Embedding endpoints a request may select with ``embedding.<kind>.base_url``; the provider's API key goes with it."""
@@ -111,9 +120,64 @@ REPOSITORY_PATH = re.compile(
 """A repository name by the OCI grammar, in any case. An HTTP client would resolve ``.`` and ``..`` to another one."""
 
 
-def require_approved_registry(repository: str, *, field: str = "brain.repository") -> None:
+def _exact_hosts() -> set[str]:
+    """Listed hosts with no wildcard, normalized the way a request's host is."""
+    return {host_of(f"{item.lower()}/probe/probe") for item in _listed(ENV_ALLOWED_REGISTRIES) if "*" not in item}
+
+
+def _wildcard_patterns() -> list[str]:
+    return [item.lower() for item in _listed(ENV_ALLOWED_REGISTRIES) if "*" in item]
+
+
+def host_matches_pattern(host: str, pattern: str) -> bool:
     """
-    Refuse a repository whose host the deployment has not approved.
+    Whether ``host`` matches a wildcard allow-list entry.
+
+    Each ``*`` is one DNS label, so ``*.ghcr.io`` matches ``team.ghcr.io`` and not ``ghcr.io`` or
+    ``a.b.ghcr.io``. A port on the pattern, when present, must match too.
+    """
+    host_name, host_port = split_host(host)
+    pattern_name, pattern_port = split_host(pattern)
+    if pattern_port is not None and pattern_port != (host_port or 443):
+        return False
+    if pattern_port is None and host_port not in {None, 443}:
+        # A pattern without a port is the HTTPS default; an explicit non-default port is a different destination.
+        return False
+    host_labels = host_name.split(".")
+    pattern_labels = pattern_name.split(".")
+    if len(host_labels) != len(pattern_labels):
+        return False
+    return all(expected in {"*", actual} for actual, expected in zip(host_labels, pattern_labels, strict=True))
+
+
+def _delegated_public_enabled() -> bool:
+    return os.environ.get(ENV_ALLOW_DELEGATED_PUBLIC_REGISTRIES) == "1"
+
+
+def _require_public_registry(host: str) -> str:
+    """HTTPS, a DNS name, and only public addresses. Used for wildcards and delegated public hosts."""
+    from vitruvio.runtime.registry_guard import RegistryDestinationError
+
+    if _insecure():
+        raise DestinationRefusedError("a wildcard or delegated public registry requires HTTPS")
+    if is_ip_literal(host):
+        raise DestinationRefusedError("registry host does not resolve to a public address")
+    name, port = split_host(host)
+    try:
+        public_addresses(name, port or 443)
+    except RegistryDestinationError as error:
+        raise DestinationRefusedError(error.message) from error
+    return host
+
+
+def check_approved_registry(
+    repository: str, *, field: str = "brain.repository", delegated: bool | None = None
+) -> str | None:
+    """
+    Refuse a repository whose host the deployment has not approved, without recording the guard.
+
+    The DNS lookup is blocking, so an async handler runs this in a worker thread and records the returned
+    host on its own context afterwards.
 
     A filesystem registry (``VITRUVIO_SERVER_LOCAL_REGISTRY``) is exempt: it is addressed by path, carries no
     credentials, and the SDK refuses a path outside its root.
@@ -121,13 +185,15 @@ def require_approved_registry(repository: str, *, field: str = "brain.repository
     Args:
         repository (str): The requested repository.
         field (str): Where the request named it, for the error.
+        delegated (bool | None): Whether this request brought its own registry credential. ``None`` reads the
+            bound credential, which is what a later approval of the same request should see.
 
     Raises:
         UsageError: If the repository is not a well-formed reference.
         DestinationRefusedError: If its host is not listed in ``VITRUVIO_SERVER_ALLOWED_REGISTRIES``.
     """
     if local_registry() is not None:
-        return
+        return None
     try:
         host = host_of(repository)
     except VitruvioError as error:
@@ -136,12 +202,30 @@ def require_approved_registry(repository: str, *, field: str = "brain.repository
         raise UsageError(f"{field}: {repository!r} is not a valid repository name")
     # Each listed host goes through the same normalization as the request's, so `docker.io` in the list matches
     # the API host the client actually authenticates against.
-    allowed = {host_of(f"{item.lower()}/probe/probe") for item in _listed(ENV_ALLOWED_REGISTRIES)}
-    if host.lower() not in allowed:
-        raise DestinationRefusedError(
-            f"registry {host!r} is not an approved destination for this deployment",
-            hint=f"the operator lists the registries this service may present its credentials to in {ENV_ALLOWED_REGISTRIES}",
-        )
+    if host.lower() in _exact_hosts():
+        return None
+    if any(host_matches_pattern(host, pattern) for pattern in _wildcard_patterns()):
+        return _require_public_registry(host)
+    if delegated is None:
+        from vitruvio.runtime.registry import delegated_bearer
+        from vitruvio.server.auth import credential
+
+        delegated = credential.get() is not None or delegated_bearer.get() is not None
+    if _delegated_public_enabled() and delegated:
+        return _require_public_registry(host)
+    raise DestinationRefusedError(
+        f"registry {host!r} is not an approved destination for this deployment",
+        hint=f"the operator lists the registries this service may present its credentials to in {ENV_ALLOWED_REGISTRIES}",
+    )
+
+
+def require_approved_registry(
+    repository: str, *, field: str = "brain.repository", delegated: bool | None = None
+) -> None:
+    """Approve a repository and, when it needs the public-registry guard, remember that host on this context."""
+    guarded = check_approved_registry(repository, field=field, delegated=delegated)
+    if guarded is not None:
+        guard_registry_host(guarded)
 
 
 def require_approved_embedding(project: ProjectConfig) -> None:

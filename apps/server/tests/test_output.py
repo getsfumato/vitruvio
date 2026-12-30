@@ -111,6 +111,7 @@ def registry(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Regist
     for name in ("VITRUVIO_SERVER_INSECURE_LOCAL", "VITRUVIO_SERVER_LOCAL_REGISTRY"):
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setenv("VITRUVIO_SERVER_AUTH_TOKEN", "gateway")
+    monkeypatch.setenv("VITRUVIO_SERVER_JOB_CREDENTIAL_KEY", "v3q8RzUDyX7XuOeHQFO7rP0s0nELB2yGTvoy0A3bgAo=")
     monkeypatch.setenv("VITRUVIO_SERVER_INSECURE", "1")
     monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_REGISTRIES", server.host)
 
@@ -227,8 +228,11 @@ async def test_recovery_uses_the_output_token_even_after_the_source_one_expired(
     monkeypatch.setattr(BrainService, "push", lost)
     monkeypatch.setattr(worker, "resolve_remote", unreachable)
     state = _work(client)
+    from vitruvio.server.job_secrets import reveal
+
     assert state["status"] == "running"
-    assert state["output_bearer"] == "drafter"
+    assert state["output_bearer"] != "drafter"
+    assert reveal(state["output_bearer"]) == "drafter"
 
     monkeypatch.setattr(BrainService, "push", push)
     monkeypatch.setattr(worker, "resolve_remote", find)

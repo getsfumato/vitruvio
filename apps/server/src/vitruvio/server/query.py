@@ -20,7 +20,7 @@ from fastapi import FastAPI
 
 from vitruvio.kernel import ConfigError, ExitCode, VitruvioError
 from vitruvio.runtime.ops.remote import RemoteArtifact
-from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository, credential, validate_auth
+from vitruvio.server.auth import REGISTRY_HEADER_DOC, bind_repository_async, credential, validate_auth
 from vitruvio.server.brain import (
     InstalledBrain,
     explain_with_model,
@@ -137,7 +137,7 @@ class QueryCache:
         return hashlib.sha256(identity.encode()).hexdigest()
 
     async def acquire(self, request: BrainRequest) -> CacheEntry:
-        bind_repository(request.brain.repository, credential.get())
+        await bind_repository_async(request.brain.repository, credential.get())
         # On every call: it detects a moved tag, and it is what authorizes this caller to read cached bytes.
         remote = await _registry_call(lambda: self._resolve(request))
         key = self._key(request, remote.digest)
