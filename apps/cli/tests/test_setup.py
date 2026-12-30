@@ -540,6 +540,21 @@ class TestTheScreens:
             assert "Not ready" not in said()
             assert screen._reader_words() == "Read by reader, on this computer"
 
+    async def test_an_address_can_be_typed_one_character_at_a_time(self) -> None:
+        app = SetupApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            await screen.go("documents")
+            screen.query_one("#ingest-ocr-provider", Select).value = "openai-compatible"
+            await settle(pilot)
+            address = screen.query_one("#ingest-ocr-base_url", Input)
+            address.focus()
+            for character in "http://[::1]:1/v1":
+                await pilot.press(character)
+            await settle(pilot)
+            assert address.value == "http://[::1]:1/v1"
+
     async def test_where_scans_go_is_on_screen_before_the_switch(self) -> None:
         app = SetupApp()
         async with app.run_test(size=(80, 24)) as pilot:

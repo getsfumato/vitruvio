@@ -147,10 +147,15 @@ def pages_go(provider: str, *, model: str | None = None, base_url: str | None = 
     """
     from urllib.parse import urlsplit
 
-    if provider == "ollama" and (model or "").rpartition(":")[2].endswith("cloud"):
+    if provider == "ollama" and (model or "").lower().rpartition(":")[2].endswith("cloud"):
         return "ollama.com"
     if base_url:
-        return None if urlsplit(base_url).hostname in {"localhost", "127.0.0.1", "::1"} else base_url
+        try:
+            host = urlsplit(base_url).hostname
+        except ValueError:
+            # Half an IPv6 address, while it is being typed.
+            return base_url
+        return None if host in {"localhost", "127.0.0.1", "::1"} else base_url
     return None if provider == "ollama" else provider
 
 

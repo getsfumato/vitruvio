@@ -85,9 +85,10 @@ vitruvio config set ingest.ocr.enabled true
 ```
 
 With a hosted provider **those pages leave your machine**. With `ollama` they do not, except to a model tagged `cloud`, which
-runs on ollama.com, or to an address elsewhere. To use `openai-compatible`, set `ingest.ocr.base_url` before the provider, and unset it
-after moving away. Set the key in the environment, such
-as `OPENROUTER_API_KEY`. `vitruvio inspect doctor` says whether the model can be asked. More in
+runs on ollama.com, or to an address elsewhere. For `openai-compatible`, set `ingest.ocr.base_url` right after the
+provider. To change the provider later, set `ingest.ocr.enabled false` first, and `ingest.ocr.base_url null` if there was
+an address. Set the key in the environment, such as `OPENROUTER_API_KEY`. `vitruvio inspect doctor` says whether the model
+can be asked. More in
 [Reading scans with a model](/brain/ingest#reading-scans-with-a-model).
 
 ## Four recipes

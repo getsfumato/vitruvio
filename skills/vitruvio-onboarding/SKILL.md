@@ -143,7 +143,9 @@ listed as unread, which is a good default for someone with no scans.
 If they want a model, the provider and the model are theirs to name; there is no default. Unless the model runs on this
 machine, say that **those pages are sent to** whoever runs it and wait for a yes before enabling it. That covers
 `openrouter`, `openai`, `anthropic`, any `ingest.ocr.base_url` on another host, and an Ollama model tagged `cloud`, which
-runs on ollama.com. For `openai-compatible`, set `ingest.ocr.base_url` first. After creating the brain:
+runs on ollama.com. For `openai-compatible`, set `ingest.ocr.base_url` right after the provider. To change a provider that is
+already enabled, set `ingest.ocr.enabled false` first, and `ingest.ocr.base_url null` if there was an address. After
+creating the brain:
 
 ```bash
 vitruvio --json --brain PATH config set ingest.ocr.provider PROVIDER

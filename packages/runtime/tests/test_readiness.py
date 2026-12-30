@@ -105,6 +105,8 @@ def test_a_reading_model_needs_its_key_or_its_daemon(monkeypatch: pytest.MonkeyP
         ("openrouter", "m", None, "openrouter"),
         ("ollama", "reader:7b", None, None),
         ("ollama", "reader:235b-cloud", None, "ollama.com"),
+        ("ollama", "reader:235b-CLOUD", None, "ollama.com"),
+        ("openai-compatible", "m", "http://[", "http://["),
         ("ollama", "reader:cloud", "http://localhost:11434/v1", "ollama.com"),
         ("ollama", "reader", "http://box:1/v1", "http://box:1/v1"),
         ("openai-compatible", "m", "http://127.0.0.1:1234/v1", None),
