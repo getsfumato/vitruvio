@@ -135,6 +135,59 @@ def provider_statuses(providers: Sequence[str]) -> dict[str, ProviderStatus]:
     return {provider: provider_status(provider) for provider in providers}
 
 
+OCR_PROVIDERS = ("openrouter", "openai", "anthropic", "ollama", "openai-compatible")
+"""Who can read a scanned page, in the order a menu offers them."""
+
+
+def pages_go(provider: str, *, model: str | None = None, base_url: str | None = None) -> str | None:
+    """
+    Who receives a scanned page: a provider, an address or ``ollama.com``. ``None`` when it stays on this machine.
+
+    The daemon on this machine also serves models that run on ollama.com, and their tag says ``cloud``.
+    """
+    from urllib.parse import urlsplit
+
+    if provider == "ollama" and (model or "").lower().rpartition(":")[2].endswith("cloud"):
+        return "ollama.com"
+    if base_url:
+        try:
+            host = urlsplit(base_url).hostname
+        except ValueError:
+            # Half an IPv6 address, while it is being typed.
+            return base_url
+        return None if host in {"localhost", "127.0.0.1", "::1"} else base_url
+    return None if provider == "ollama" else provider
+
+
+def ocr_status(provider: str, *, model: str | None = None, base_url: str | None = None) -> ProviderStatus:
+    """
+    Whether one provider can read scanned pages from this machine.
+
+    Apart from :func:`provider_status`, which asks about embeddings: Anthropic has none, and reading pages needs no
+    extra.
+
+    Args:
+        provider (str): One of :data:`OCR_PROVIDERS`.
+        model (str | None): The model, to ask whether Ollama holds it.
+        base_url (str | None): Where it listens, when that is not the provider's own address.
+
+    Returns:
+        ProviderStatus: The state, and the fix when it is not ready.
+    """
+    from vitruvio.kernel import PROVIDER_VARIABLES, provider_key
+
+    if provider == "ollama":
+        models = ollama_models(base_url or OLLAMA)
+        if models is None:
+            return ProviderStatus(provider, State.NOT_RUNNING, "start it with `ollama serve`")
+        if model and model.removesuffix(":latest") not in models:
+            return ProviderStatus(provider, State.NOT_INSTALLED, f"get it with `ollama pull {model}`", models)
+        return ProviderStatus(provider, State.READY, installed=models)
+    if provider != "openai-compatible" and provider_key(provider) is None:
+        return ProviderStatus(provider, State.NO_KEY, f"set {PROVIDER_VARIABLES[provider][-1]} in your shell")
+    return ProviderStatus(provider, State.READY)
+
+
 def audio_checks() -> tuple[Check, ...]:
     """
     What local transcription needs on this machine: the worker image, and weights the person supplied.
@@ -189,12 +242,15 @@ def signing_keys() -> list[str]:
 
 __all__ = [
     "AUDIO_IMAGE",
+    "OCR_PROVIDERS",
     "Check",
     "ProviderStatus",
     "State",
     "audio_checks",
+    "ocr_status",
     "ollama_models",
     "ollama_width",
+    "pages_go",
     "provider_status",
     "provider_statuses",
     "signing_keys",

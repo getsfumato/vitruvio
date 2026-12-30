@@ -47,12 +47,20 @@ STEPS = {
     "brain": ("Brain", "What it is called, where it lives and who writes into it."),
     "text": ("Text search", "How a question finds a passage."),
     "images": ("Images", "Whether a description can find a picture."),
+    "documents": (
+        "Documents",
+        "The text of PDF and Word files is always read on this computer. Scans are pictures of text.",
+    ),
     "audio": ("Recordings", "Whether speech becomes text you can search."),
     "rules": ("Rules", "What may be deleted, whose versions to trust and where it is published."),
     "search": ("Search tuning", "The defaults were measured. Change one when you know what you want from it."),
     "review": ("Review", "Nothing has been written yet."),
 }
 """Step id to its name and the sentence under it."""
+
+SAID_APART = {"ingest.audio.enabled", "ingest.ocr.enabled"}
+SAID_WITH_THE_READER = {"ingest.ocr.provider", "ingest.ocr.model", "ingest.ocr.base_url"}
+"""Settings the review puts in a line of its own instead of listing. The second kind only when a model reads scans."""
 
 
 def model_words(spec: EmbedderSpec | None) -> str:
@@ -91,6 +99,7 @@ class SetupScreen(Screen["Outcome | None"]):
     #key-row { margin-top: 1; }
     #signing-key { width: 1fr; max-width: 56; }
     .checks { height: auto; margin-top: 1; }
+    #documents-about { height: auto; margin-bottom: 1; }
     #actions { height: 3; padding: 0 2; background: $surface; align-vertical: middle; }
     #actions Button { margin-right: 1; }
     #gap { width: 1fr; }
@@ -152,6 +161,7 @@ class SetupScreen(Screen["Outcome | None"]):
         self.built: set[str] = set()
         self.statuses: dict[str, ProviderStatus] = {}
         self.checks: tuple[Check, ...] | None = None
+        self.readers: dict[str, ProviderStatus] = {}
         self.keys: list[str] | None = None
         self.unreadable: dict[str, str] = {}
         self.outcome: Outcome | None = None
@@ -186,18 +196,31 @@ class SetupScreen(Screen["Outcome | None"]):
     @work(thread=True, exclusive=True, group="look")
     def _look_around(self) -> None:
         """Ask, and hand the answers over through this screen's own queue, so they never arrive half way into a step."""
-        from vitruvio.runtime.readiness import audio_checks, provider_statuses, signing_keys
+        from vitruvio.runtime.readiness import (
+            OCR_PROVIDERS,
+            audio_checks,
+            ocr_status,
+            provider_statuses,
+            signing_keys,
+        )
 
         providers = [name for name in TEXT_PROVIDERS if name != "hashing"]
         keys = signing_keys()
         found = provider_statuses([*providers, "local-siglip"])
         checks = audio_checks()
-        self.app.call_from_thread(self.call_later, self._looked, found, keys, checks)
+        readers = {name: ocr_status(name) for name in OCR_PROVIDERS}
+        self.app.call_from_thread(self.call_later, self._looked, found, keys, checks, readers)
 
-    def _looked(self, statuses: dict[str, ProviderStatus], keys: list[str], checks: tuple[Check, ...]) -> None:
+    def _looked(
+        self,
+        statuses: dict[str, ProviderStatus],
+        keys: list[str],
+        checks: tuple[Check, ...],
+        readers: dict[str, ProviderStatus],
+    ) -> None:
         if not self.is_attached:
             return
-        self.statuses, self.keys, self.checks = statuses, keys, checks
+        self.statuses, self.keys, self.checks, self.readers = statuses, keys, checks, readers
         for form in self.query(ModelForm):
             form.know(statuses)
         self._offer_keys()
@@ -222,7 +245,7 @@ class SetupScreen(Screen["Outcome | None"]):
             await page.mount(*getattr(self, f"_{step}_step")())
             if step == "brain":
                 self._offer_keys()
-        elif step in {"brain", "text", "images", "audio"}:
+        elif step in {"brain", "text", "images", "documents", "audio"}:
             self._look_around()  # Somebody sent to another terminal to fix something comes back to see it fixed.
         self.query_one("#pages", ContentSwitcher).current = f"step-{step}"
         self.refresh_bindings()
@@ -376,6 +399,10 @@ class SetupScreen(Screen["Outcome | None"]):
         shown: list[Any] = [fields[item.key] for item in mine if not item.advanced]
         return [*shown, Collapsible(*folded, title="More", collapsed=True)] if folded else shown
 
+    def _documents_step(self) -> list[Any]:
+        # First, so that nobody turns it on without having read where the pages go, however short the terminal.
+        return [Static(id="documents-about"), *self._settings_of("documents")]
+
     def _audio_step(self) -> list[Any]:
         self.call_after_refresh(self._show_checks)
         return [*self._settings_of("audio"), Static(id="audio-checks", classes="checks")]
@@ -516,6 +543,7 @@ class SetupScreen(Screen["Outcome | None"]):
         self._show_problems(found)
         self._show_steps(found)
         self._show_place()
+        self._show_reader()
         last = self.step == "review"
         go_on = self.query_one("#next", Button)
         go_on.label = ("Create brain" if self.draft.creating else "Save") if last else "Next"
@@ -598,6 +626,49 @@ class SetupScreen(Screen["Outcome | None"]):
             else "ssh-agent offers no Ed25519 key. Add one with `ssh-add ~/.ssh/id_ed25519`, then leave this step and come back."
         )
 
+    def _reader_missing(self) -> str | None:
+        """What the chosen reading model still needs on this computer, when that can be known from here."""
+        values = self.draft.values
+        provider, model = values["ingest.ocr.provider"], values["ingest.ocr.model"]
+        status = self.readers.get(provider)
+        if not values["ingest.ocr.enabled"] or status is None or values["ingest.ocr.base_url"]:
+            return None
+        if provider == "ollama" and status.ready and model and model.removesuffix(":latest") not in status.installed:
+            return f"get it with `ollama pull {model}`"
+        return status.fix
+
+    def _pages_go(self) -> str | None:
+        """Who receives a scanned page, or ``None`` when it stays here."""
+        from vitruvio.runtime.readiness import pages_go
+
+        values = self.draft.values
+        provider, elsewhere = values["ingest.ocr.provider"], values["ingest.ocr.base_url"]
+        found = pages_go(provider, model=values["ingest.ocr.model"], base_url=elsewhere)
+        return setup.OCR_PROVIDERS.get(found, found) if found else None
+
+    def _reader_words(self) -> str:
+        """What happens to a scanned page, and where it goes."""
+        values = self.draft.values
+        if not values["ingest.ocr.enabled"]:
+            return "Not read. Kept and listed"
+        goes = self._pages_go()
+        where = f"sent to {goes}" if goes else "on this computer"
+        return f"Read by {values['ingest.ocr.model'] or '(no model)'}, {where}"
+
+    def _show_reader(self) -> None:
+        """Say where the pages go before anybody turns it on, and what is still missing after."""
+        if "documents" not in self.built:
+            return
+        lines: list[RenderableType] = []
+        if name := self._pages_go():
+            lines.append(Text(f"Scanned pages and pictures are sent to {name}.", style="warn"))
+        else:
+            lines.append(Text("This model runs on this computer, so no page leaves it.", style="muted"))
+        lines.append(Text("Nobody checks what the model reads. Each passage says which model read it.", style="muted"))
+        if missing := self._reader_missing():
+            lines.append(Text(f"Not ready: {missing}.", style="warn"))
+        self.query_one("#documents-about", Static).update(Group(*lines))
+
     def _show_checks(self) -> None:
         if "audio" not in self.built:
             return
@@ -631,6 +702,8 @@ class SetupScreen(Screen["Outcome | None"]):
                 said.append(f"{model_words(spec)} cannot run yet: {status.fix}.")
         if draft.values["ingest.audio.enabled"] and self.checks and not all(check.ok for check in self.checks):
             said.append("Recordings cannot be transcribed yet. The Recordings step lists what is missing.")
+        if missing := self._reader_missing():
+            said.append(f"Scanned pages cannot be read yet: {missing}.")
         if setup.loses_comments(draft):
             said.append(f"Comments in {draft.destination.name} will be lost.")
         originals = draft.base.policy.canonical_drop_allowed
@@ -661,10 +734,12 @@ class SetupScreen(Screen["Outcome | None"]):
         rows += [
             ("Text search", model_words(draft.text)),
             ("Images", model_words(draft.vision)),
+            ("Scanned pages", self._reader_words()),
             ("Recordings", "Transcribed" if draft.values["ingest.audio.enabled"] else "Kept, not transcribed"),
         ]
         changed = setup.changes(draft)
-        others = {key: value for key, value in changed.items() if key != "ingest.audio.enabled"}
+        apart = SAID_APART | (SAID_WITH_THE_READER if draft.values["ingest.ocr.enabled"] else set())
+        others = {key: value for key, value in changed.items() if key not in apart}
         rows += [*setup.described(others)]
         if "index" in changed:
             rows.append(("Index precision", next(label for label, value in setup.PRECISIONS if value == draft.dtype)))

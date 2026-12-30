@@ -70,7 +70,8 @@ model = "MODEL_NAME"        # as the provider names it; it must accept images
 max_pages = 100             # the most one command may send for a document
 ```
 
-**Those pages leave this machine** unless the provider is `ollama` or a server of yours. The key comes from the
+**Those pages leave this machine** unless `ollama` or a server of yours runs the model here. An Ollama model tagged `cloud`
+runs on ollama.com. The key comes from the
 environment, such as `VITRUVIO_OPENROUTER_API_KEY`, and never from the file. `openai-compatible` needs a `base_url`;
 `ollama` accepts one.
 

@@ -97,6 +97,7 @@ The checks are declared once, in the runtime, and this table is tested against t
 | `indices.model_mismatch` | fail | a vector sidecar was built with an embedder other than the configured one, read from its header | configure that embedder, or `vitruvio index build --force` |
 | `embedder.unavailable` | fail | the configured embedder cannot be constructed on this machine, or its provider cannot send the configured prompt | install the extra that `vitruvio config embedder list` names, or correct `[embedding.text]` |
 | `embedder.semantic` | warn | the configured embedder is `hashing` or `fake`: it ranks, and carries no meaning | set a real model under `[embedding.text]` |
+| `documents.ocr` | warn | the model configured to read scanned pages has no key, or Ollama is not running or does not hold it. Shown only when `[ingest.ocr]` is enabled | do what the row says, or `vitruvio config set ingest.ocr.enabled false` |
 | `registry.reference` | warn | no registry is configured | set `[registry].reference` or `namespace` |
 | `registry.credentials` | warn | no credentials for the registry host; resolved offline, as `registry whoami` does | `vitruvio registry login HOST` |
 | `registry.reachable` | skip, or ok / fail with `--registry` | whether one manifest resolves | check host and network; `--insecure` for plain HTTP |

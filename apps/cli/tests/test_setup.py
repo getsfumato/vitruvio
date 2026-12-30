@@ -12,6 +12,7 @@ from typing import Any
 
 import pytest
 from pydantic import BaseModel
+from rich.console import Console
 from textual.widgets import Button, Input, RadioButton, Select, Static, Switch
 
 from vitruvio.cli import setup
@@ -47,6 +48,9 @@ def machine(monkeypatch: pytest.MonkeyPatch) -> dict[str, ProviderStatus]:
     monkeypatch.setattr(readiness, "provider_statuses", lambda _names: statuses)
     monkeypatch.setattr(readiness, "signing_keys", list)
     monkeypatch.setattr(readiness, "audio_checks", lambda: (Check("Whisper weights", False, "export IT"),))
+    readers = {"ollama": ProviderStatus("ollama", State.READY, installed=("reader",))}
+    no_key = ProviderStatus("openrouter", State.NO_KEY, "set A_KEY in your shell")
+    monkeypatch.setattr(readiness, "ocr_status", lambda name: readers.get(name, no_key))
     monkeypatch.setattr(readiness, "ollama_width", lambda _model: 512)
     monkeypatch.setattr(setup, "guess_actor", lambda: "")
     return statuses
@@ -276,6 +280,28 @@ class TestWhatIsRefused:
         made.values["ingest.audio.max_seconds"] = 999_999
         assert "ingest.audio.max_seconds" in setup.problems(made)
 
+    @pytest.mark.parametrize(
+        ("answers", "field"),
+        [
+            ({"enabled": True}, "model"),
+            ({"enabled": True, "model": "m", "provider": "openai-compatible"}, "base_url"),
+            ({"model": "m", "provider": "openai", "base_url": "https://elsewhere.example/v1"}, "base_url"),
+            ({"max_pages": 0}, "max_pages"),
+        ],
+    )
+    def test_an_incomplete_reading_model_is_named_by_its_field(
+        self, tmp_path: Path, answers: dict[str, Any], field: str
+    ) -> None:
+        made = draft(tmp_path)
+        made.values.update({f"ingest.ocr.{name}": value for name, value in answers.items()})
+        assert list(setup.problems(made)) == [f"ingest.ocr.{field}"]
+
+    def test_a_reading_model_is_written_as_the_file_states_it(self, tmp_path: Path) -> None:
+        made = draft(tmp_path)
+        made.values.update({"ingest.ocr.enabled": True, "ingest.ocr.model": "m", "ingest.ocr.provider": "anthropic"})
+        spec = load_project(setup.apply(made).config_file).ingest.ocr
+        assert (spec.enabled, spec.provider, spec.model) == (True, "anthropic", "m")
+
     def test_a_folder_nobody_may_look_into_is_a_problem_and_not_a_crash(
         self, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
     ) -> None:
@@ -484,6 +510,67 @@ class TestTheScreens:
             await screen.go("images")
             await settle(pilot)
             assert screen.query_one("#vision-form", ModelForm).spec() is None
+
+    async def test_the_documents_step_says_where_scans_go(self) -> None:
+        app = SetupApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            await screen.go("documents")
+            await settle(pilot)
+
+            def said() -> str:
+                console = Console(width=200)
+                with console.capture() as out:
+                    console.print(screen.query_one("#documents-about", Static).content)
+                return out.get()
+
+            assert "sent to OpenRouter" in said(), "before it is turned on"
+            assert screen._reader_words() == "Not read. Kept and listed"
+            screen.query_one("#ingest-ocr-enabled", Switch).value = True
+            screen.query_one("#ingest-ocr-model", Input).value = "some/model"
+            await settle(pilot)
+            assert "set A_KEY" in said()
+            screen.query_one("#ingest-ocr-provider", Select).value = "ollama"
+            await settle(pilot)
+            assert "no page leaves it" in said()
+            assert "ollama pull some/model" in said()
+            screen.query_one("#ingest-ocr-model", Input).value = "reader"
+            await settle(pilot)
+            assert "Not ready" not in said()
+            assert screen._reader_words() == "Read by reader, on this computer"
+
+    async def test_an_address_can_be_typed_one_character_at_a_time(self) -> None:
+        app = SetupApp()
+        async with app.run_test(size=(120, 40)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            await screen.go("documents")
+            screen.query_one("#ingest-ocr-provider", Select).value = "openai-compatible"
+            await settle(pilot)
+            address = screen.query_one("#ingest-ocr-base_url", Input)
+            address.focus()
+            for character in "http://[::1]:1/v1":
+                await pilot.press(character)
+            await settle(pilot)
+            assert address.value == "http://[::1]:1/v1"
+
+    async def test_where_scans_go_is_on_screen_before_the_switch(self) -> None:
+        app = SetupApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            await screen.go("documents")
+            await settle(pilot)
+            note = screen.query_one("#documents-about", Static)
+            assert note.region.height
+            assert note.region.bottom <= screen.query_one("#ingest-ocr-enabled", Switch).region.y
+            assert screen.region.contains_region(note.region)
+            screen.query_one("#ingest-ocr-provider", Select).value = "ollama"
+            screen.query_one("#ingest-ocr-model", Input).value = "reader:235b-cloud"
+            screen.query_one("#ingest-ocr-enabled", Switch).value = True
+            await settle(pilot)
+            assert screen._reader_words() == "Read by reader:235b-cloud, sent to ollama.com"
 
     async def test_a_number_that_is_not_one_is_said_beside_its_field(self, tmp_path: Path) -> None:
         app = SetupApp()

@@ -17,7 +17,7 @@ Everything below assumes the habits of the `vitruvio` skill: pass `--json`, bran
 read `warnings` even when `ok` is true.
 
 If the user would rather do this themselves, tell them to run `vitruvio setup` in their own terminal. It asks the same
-questions on screen and also covers image search, recordings and index settings. You cannot run it: it needs a terminal
+questions on screen and also covers image search, scanned documents, recordings and index settings. You cannot run it: it needs a terminal
 and has no `--json`. `vitruvio setup --settings` changes those settings later.
 
 ## 1. Look before asking
@@ -134,6 +134,28 @@ Use `--runtime-model` when the endpoint's model alias differs and `--base-url` f
 For a local model, install `vitruvio[local]` and use provider `local-st`; weights load only when retrieval needs
 them and remain in RAM for later calls. If the user chooses no model, say that `hashing/bow` will be used.
 
+## 4b. Ask about scanned documents
+
+Ask whether the user will add PDF or Word files with scanned pages or pictures of text. Say both halves: the text of
+those files is always read on this machine, and scans are not, unless a model reads them. Without one they are kept and
+listed as unread, which is a good default for someone with no scans.
+
+If they want a model, the provider and the model are theirs to name; there is no default. Unless the model runs on this
+machine, say that **those pages are sent to** whoever runs it and wait for a yes before enabling it. That covers
+`openrouter`, `openai`, `anthropic`, any `ingest.ocr.base_url` on another host, and an Ollama model tagged `cloud`, which
+runs on ollama.com. For `openai-compatible`, set `ingest.ocr.base_url` right after the provider. To change a provider that is
+already enabled, set `ingest.ocr.enabled false` first, and `ingest.ocr.base_url null` if there was an address. After
+creating the brain:
+
+```bash
+vitruvio --json --brain PATH config set ingest.ocr.provider PROVIDER
+vitruvio --json --brain PATH config set ingest.ocr.model MODEL
+vitruvio --json --brain PATH config set ingest.ocr.enabled true
+```
+
+In that order: enabling it without a model is refused. The setting is shared by every brain of a project. The key goes in
+the environment, never in the file. The `documents.ocr` row of `inspect doctor` says whether the model can be asked.
+
 ## 5. Create — four recipes
 
 Always with `--json` and `--actor ACTOR`, and with one `--assisted-by AGENT` per declared agent on the command that
@@ -222,6 +244,7 @@ with citations only to block ids the brain returned.
 - Pass `--actor` to any command other than `brain init`, `project init` or `brain migrate` once `vitruvio.toml`
   declares one; it is refused, and the declaration is the thing to change.
 - Pass `--assisted-by` for an agent the brain has not declared. Stop and ask the user to declare it instead.
+- Enable `ingest.ocr` with a model that runs elsewhere before the user agreed to send it their scanned pages.
 - Choose the governance, or rename the two choices into friendlier categories.
 - Ask for, read, or pass a private key. Only fingerprints from `auth keys` and public keys ever appear.
 - Run `brain use`; pass `--project` and `--brain` instead.
