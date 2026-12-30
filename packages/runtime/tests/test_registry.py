@@ -1048,11 +1048,12 @@ def test_a_quick_registry_failure_is_retried_and_a_persistent_one_is_reported(mo
     outcomes[:] = [ConnectionError("reset")] * 3
     with pytest.raises(DistributionError, match="reset"):
         client.registry.do_request(url)
-    for refused in ([429], [503], [500] * 3):
-        outcomes[:] = [*refused, 202]
-        with pytest.raises(DistributionError, match="start an upload"):
-            client.registry.do_request(url, "POST")
-        assert outcomes == [202]
+    for method in ("POST", "PATCH"):
+        for refused in ([429], [503], [500] * 3):
+            outcomes[:] = [*refused, 202]
+            with pytest.raises(DistributionError, match="refused an upload"):
+                client.registry.do_request(url, method, data=b"x")
+            assert outcomes == [202]
     outcomes[:] = [ReadTimeout("silent"), 200]
     with pytest.raises(DistributionError, match="silent"):
         client.registry.do_request(url)
