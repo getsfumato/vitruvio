@@ -153,6 +153,15 @@ class TestPdf:
         assert "Hidden line 7 of a scan" in found.text
         assert [(item.number, item.reason) for item in found.unread] == [(1, "picture")]
 
+    @pytest.mark.parametrize(
+        ("label", "number"), [("Final score", b"72 300 Td (87)"), ("Total due in euro", b"400 700 Td (1850)")]
+    )
+    def test_a_short_number_that_stands_alone_is_kept(self, label: str, number: bytes) -> None:
+        """The library takes it for the number of the page."""
+        title = b"BT /F1 11 Tf 72 700 Td (%s) Tj ET " % label.encode()
+        text = extract(pdf(title + b"BT /F1 11 Tf " + number + b" Tj ET"), PDF).text
+        assert text.count(number.split(b"(")[1].decode().rstrip(")")) == 1
+
     @pytest.mark.parametrize("whole", [True, False])
     def test_a_form_keeps_what_a_person_saw(self, whole: bool) -> None:
         """Also a page taken out of a form, which has the boxes and not the form."""

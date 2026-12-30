@@ -40,9 +40,9 @@ ENOUGH = 20
 
 WORD = r"[^\W_]{3,}"
 FEW = 5
-PASSWORD = 1 << 13
-"""The flag of a form field that shows dots instead of what was typed."""
 """Letters. A shorter difference is a symbol of a formula."""
+NUMBER = r"(?<![\w.,])\d{1,4}(?![\w]|[.,]\d)"
+"""The library takes a short number that stands alone for the number of the page, wherever it is."""
 
 
 class RefusedError(Exception):
@@ -114,8 +114,15 @@ def _completed(markdown: str, native: str) -> str:
     lost, whole = missing(native)
     if not words or lost > whole / 2 or _symbols(markdown) - _symbols(native) >= ENOUGH:
         return native or markdown
-    lines = [line.strip() for line in native.splitlines()]
-    lines = [line for line in lines for lost, whole in [missing(line)] if lost >= FEW and lost >= whole / 3]
+    numbers = Counter(re.findall(NUMBER, native)) - Counter(re.findall(NUMBER, markdown))
+    lines = []
+    for line in map(str.strip, native.splitlines()):
+        lost, whole = missing(line)
+        # A number at the end of a line comes back with its label. One inside a formula says nothing by itself.
+        number = re.fullmatch(rf"(?:.*{WORD}\W*\s)?({NUMBER})", line)
+        if (lost >= FEW and lost >= whole / 3) or (number and numbers[number[1]] > 0):
+            lines.append(line)
+            numbers.subtract(re.findall(NUMBER, line))
     return "\n\n".join(filter(None, [markdown, "\n".join(lines)]))
 
 
@@ -200,8 +207,6 @@ def _written(document: Any, page: Any) -> list[str]:
             name, value = (string(raw.FPDFAnnot_GetStringValue, note, key) for key in (b"T", b"V"))
             return ": ".join(filter(None, [name, value])) if value not in {"", "Off"} else ""
         # The name and the value may be kept by a parent that several boxes share, so the form is asked for them.
-        if kind == raw.FPDF_FORMFIELD_TEXTFIELD and raw.FPDFAnnot_GetFormFieldFlags(form, note) & PASSWORD:
-            return ""
         if kind in {raw.FPDF_FORMFIELD_CHECKBOX, raw.FPDF_FORMFIELD_RADIOBUTTON}:
             if not raw.FPDFAnnot_IsChecked(form, note):
                 return ""
