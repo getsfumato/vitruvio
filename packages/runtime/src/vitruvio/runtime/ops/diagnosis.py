@@ -106,6 +106,7 @@ CHECKS: tuple[Check, ...] = (
         "embedder",
         "set a real model under [embedding.text]; `vitruvio config embedder list` shows what this build can run",
     ),
+    Check("documents.ocr", "scanned pages", "do what the row says, or `vitruvio config set ingest.ocr.enabled false`"),
     Check("registry.reference", "registry", "set [registry].reference or namespace in vitruvio.toml"),
     Check("registry.credentials", "registry", "run `vitruvio registry login HOST`"),
     Check(
@@ -250,6 +251,7 @@ class DiagnosisOps:
             for code, probe in probes:
                 rows.extend(self._guarded(code, probe))
         rows.extend(self._guarded("embedder.unavailable", self._embedders))
+        rows.extend(self._guarded("documents.ocr", self._ocr))
         rows.extend(self._registry(registry=registry, local=local, anonymous=anonymous))
         rows.extend(self._cache())
 
@@ -572,6 +574,18 @@ class DiagnosisOps:
         if not semantic:
             detail += " ranks by hashed features, which carry no meaning: a synonym will never match"
         return [row("embedder.semantic", OK if semantic else WARN, detail, data={"text": text, "semantic": semantic})]
+
+    def _ocr(self) -> list[dict[str, Any]]:
+        """Whether the model configured to read scanned pages can be asked. No row when none is configured."""
+        from vitruvio.runtime.readiness import ocr_status
+
+        spec = self.config.project.ingest.ocr
+        if not spec.enabled:
+            return []
+        status = ocr_status(spec.provider, model=spec.model, base_url=spec.base_url)
+        name = f"{spec.provider}/{spec.model}"
+        detail = name if status.fix is None else f"{name} cannot read pages yet: {status.fix}"
+        return [row("documents.ocr", OK if status.ready else WARN, detail)]
 
     def _registry(self, *, registry: bool, local: Path | None, anonymous: bool) -> list[dict[str, Any]]:
         """

@@ -48,6 +48,7 @@ from vitruvio.kernel import (
 from vitruvio.kernel import (
     resolve as resolve_config,
 )
+from vitruvio.kernel.config import OcrSpec
 
 MIB = 1 << 20
 LONGEST_NAME = 64
@@ -102,7 +103,49 @@ class Setting:
     advanced: bool = False
 
 
+OCR_PROVIDERS = {
+    "openrouter": "OpenRouter",
+    "openai": "OpenAI",
+    "anthropic": "Anthropic",
+    "ollama": "Ollama",
+    "openai-compatible": "Another server",
+}
+"""Who can read a scanned page, and the name a person knows them by."""
+
 SETTINGS = (
+    Setting(
+        "ingest.ocr.enabled",
+        "documents",
+        "Read scans with a model",
+        "Off keeps scanned pages and pictures, and lists the ones search cannot read.",
+        Kind.SWITCH,
+    ),
+    Setting(
+        "ingest.ocr.provider",
+        "documents",
+        "Who runs it",
+        "",
+        Kind.CHOICE,
+        tuple((label, provider) for provider, label in OCR_PROVIDERS.items()),
+    ),
+    Setting(
+        "ingest.ocr.model", "documents", "Model", "As the provider names it. It must accept images.", optional=True
+    ),
+    Setting(
+        "ingest.ocr.base_url",
+        "documents",
+        "Address",
+        "Only for Ollama elsewhere, or another server. Ends in /v1.",
+        optional=True,
+    ),
+    Setting(
+        "ingest.ocr.max_pages",
+        "documents",
+        "Most pages per file",
+        "A page beyond this one is not sent.",
+        Kind.INTEGER,
+        advanced=True,
+    ),
     Setting(
         "ingest.audio.enabled",
         "audio",
@@ -281,11 +324,6 @@ ELSEWHERE = {
     "ingest.default_pipeline": "chosen per media type; naming one applies it to every file",
     "ingest.proposer": "one value ships",
     "ingest.allowed_memory_types": "narrowed per task",
-    "ingest.ocr.enabled": "set with `config set`; see the documentation on PDF and Word",
-    "ingest.ocr.provider": "set with `config set`; see the documentation on PDF and Word",
-    "ingest.ocr.model": "set with `config set`; see the documentation on PDF and Word",
-    "ingest.ocr.base_url": "set with `config set`; see the documentation on PDF and Word",
-    "ingest.ocr.max_pages": "set with `config set`; see the documentation on PDF and Word",
     "ingest.audio.backend": "one value ships",
     "ingest.audio.device": "one value ships",
     "source": "not a key of the file",
@@ -569,6 +607,23 @@ def _brain_problems(draft: Draft) -> dict[str, str]:
     return found
 
 
+def _ocr_problems(draft: Draft) -> dict[str, str]:
+    """What is wrong with the reading model. Its answers depend on each other, so they are checked together."""
+    prefix = "ingest.ocr."
+    values = {key.removeprefix(prefix): value for key, value in draft.values.items() if key.startswith(prefix)}
+    if values["enabled"] and not values["model"]:
+        return {prefix + "model": "Name the model."}
+    if values["enabled"] and values["provider"] == "openai-compatible" and not values["base_url"]:
+        return {prefix + "base_url": "Give the server's address."}
+    try:
+        OcrSpec(**values)
+    except ValidationError as error:
+        at, message = error.errors()[0]["loc"], _message(error)
+        name = str(at[0]) if at else "base_url"
+        return {prefix + name: message}
+    return {}
+
+
 def problems(draft: Draft) -> dict[str, str]:
     """
     Everything that stops this draft from being written, by the field to fix.
@@ -587,7 +642,10 @@ def problems(draft: Draft) -> dict[str, str]:
     for identity in draft.collaborators:
         if not is_actor_id(identity):
             found["assisted_by"] = f"{identity} is not an agent's name. Use a form such as anthropic/claude-code."
+    found |= _ocr_problems(draft)
     for setting in SETTINGS:
+        if setting.key.startswith("ingest.ocr."):
+            continue
         changed: dict[str, Any] = {}
         cursor = changed
         *parents, leaf = setting.key.split(".")
@@ -869,6 +927,7 @@ def described(values: Mapping[str, Any]) -> list[tuple[str, str]]:
 
 __all__ = [
     "ELSEWHERE",
+    "OCR_PROVIDERS",
     "PRECISIONS",
     "SETTINGS",
     "Draft",

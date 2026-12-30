@@ -12,7 +12,7 @@ vitruvio setup
 ```
 
 It asks what the brain is called, who writes into it and whether its versions are signed. Then it shows what it would
-use for text search, images, recordings, retention and publishing, each with a default you can keep. It says which
+use for text search, images, documents, recordings, retention and publishing, each with a default you can keep. It says which
 models this computer can run, and how to get the ones it cannot. Nothing is written until you confirm the review.
 
 Press `ctrl+r` to keep the remaining defaults and go to the review. Inside a project, the new brain can join it.
@@ -71,6 +71,22 @@ vitruvio --brain ./brain config embedder use hashing bow --json
 OpenAI, OpenRouter, Ollama, Cohere, Voyage and compatible gateways use the common embeddings transport.
 `local-st` loads a Sentence Transformers model into RAM when needed. Keep credentials in environment variables;
 the per-brain runtime choice is saved in local XDG state without secrets.
+
+## Scanned documents
+
+The text of PDF and Word files is always read on your machine, with nothing to install. A scanned page is a picture of
+text: without a model it is kept, listed as unread and not found by search. If your files have scans, choose a model that
+accepts images:
+
+```bash
+vitruvio config set ingest.ocr.provider openrouter   # openai, anthropic, ollama or openai-compatible
+vitruvio config set ingest.ocr.model MODEL_NAME
+vitruvio config set ingest.ocr.enabled true
+```
+
+With a hosted provider **those pages leave your machine**. With `ollama` they do not. Set the key in the environment, such
+as `OPENROUTER_API_KEY`. `vitruvio inspect doctor` says whether the model can be asked. More in
+[Reading scans with a model](/brain/ingest#reading-scans-with-a-model).
 
 ## Four recipes
 

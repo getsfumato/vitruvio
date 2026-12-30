@@ -18,6 +18,7 @@ import pytest
 from vitruvio.embeddings import ModelTag
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.kernel import ConfigError, EmbedderSpec, resolve
+from vitruvio.kernel.config import OcrSpec
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.ops.diagnosis import CHECKS, SEVERITIES, _tag_differences, row
 
@@ -256,3 +257,18 @@ def test_a_local_choice_that_cannot_send_the_prompt_is_refused(service: BrainSer
 
     with pytest.raises(ConfigError, match="cohere-input-type"):
         shared.use_embedder("openrouter", "cohere/embed-v4.0")
+
+
+def test_a_reading_model_that_cannot_be_asked_is_a_warning(
+    service: BrainService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert by_code(service.doctor(), "documents.ocr") == [], "nothing to say when none is configured"
+    for name in ("VITRUVIO_OPENAI_API_KEY", "OPENAI_API_KEY"):
+        monkeypatch.delenv(name, raising=False)
+    project = service.config.project
+    ocr = OcrSpec(enabled=True, provider="openai", model="reader")
+    ingest = project.ingest.model_copy(update={"ocr": ocr})
+    config = service.config.model_copy(update={"project": project.model_copy(update={"ingest": ingest})})
+    [found] = by_code(BrainService(config).doctor(), "documents.ocr")
+    assert found["severity"] == "warn"
+    assert "OPENAI_API_KEY" in found["detail"]
