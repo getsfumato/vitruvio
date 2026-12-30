@@ -402,7 +402,7 @@ class PdfTextPipeline:
             import pypdfium2
         except ImportError as error:  # pragma: no cover - depends on the installed extras
             raise RuntimeError(
-                "the pdf-text pipeline needs pypdfium2; install the [vision] extra, or register the PDF without "
+                "the pdf-text pipeline needs pypdfium2; reinstall vitruvio-ingest, or register the PDF without "
                 "--normalize-with and let a proposer read the original"
             ) from error
 

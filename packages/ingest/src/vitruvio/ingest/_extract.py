@@ -13,6 +13,7 @@ import re
 import sys
 import zipfile
 from collections import Counter
+from collections.abc import Callable
 from html.parser import HTMLParser
 from typing import Any
 from xml.etree import ElementTree as ET
@@ -22,10 +23,16 @@ MAX_ENTRIES = 10_000
 MAX_EXPANDED = 512 * 1024 * 1024
 MAX_XML = 24 * 1024 * 1024
 """Mammoth takes about 60 times the size of the text it reads, so this is what bounds memory."""
-MAX_SPAN = 64
+MAX_COLUMNS = 63
+"""What Word allows. A cell may claim to cover more."""
+MAX_REPEATED = 4_000_000
+"""Characters that merged cells may add to one document. A small file could otherwise ask for gigabytes."""
+MAX_TEXT = 64 * 1024 * 1024
 MAX_MEMORY = 2 * 1024 * 1024 * 1024
 """Address space, on Linux."""
 LAYER = "invisible_text_layer"
+NO_TEXT = "no-text"
+LARGE = 1 / 8
 ENOUGH = 20
 """Letters and digits. Fewer is a page number or a stamp, not a page that was read."""
 
@@ -53,15 +60,22 @@ def pdf(data: bytes) -> dict[str, Any]:
         number = page.page + 1
         texts[number] = page.markdown.strip()
         if page.needs_ocr:
-            unread.append({"number": number, "reason": page.ocr_reason or reasons.get(number) or "no-text"})
-    # The library empties a page where pictures outweigh text, and drops the text layer of a searchable scan. Both
+            unread.append({"number": number, "reason": page.ocr_reason or reasons.get(number) or NO_TEXT})
+    # The library empties a page where pictures outweigh text, and ignores the text layer of a searchable scan. Both
     # are text the file really holds. With any other reason its characters are not to be trusted.
-    wanted = [item for item in unread if item["reason"] in {"scanned", LAYER} and not texts[item["number"]]]
-    native = _native(data, {item["number"] for item in wanted}, len(pages))
-    for item in wanted:
-        texts[item["number"]] = text = native.get(item["number"], "")
-        if item["reason"] == LAYER and sum(map(str.isalnum, text)) >= ENOUGH:
-            unread.remove(item)
+    reported = {item["number"]: item for item in unread}
+    for number, (text, picture) in _native(data, len(pages)).items():
+        item = reported.get(number)
+        found_letters, letters = _letters(texts[number]), _letters(text)
+        if item is None and letters > 2 * found_letters + ENOUGH:
+            texts[number] = text
+        elif item is not None and item["reason"] in {"scanned", LAYER, NO_TEXT} and not found_letters:
+            texts[number] = text
+            if item["reason"] != "scanned" and letters >= ENOUGH:
+                unread.remove(item)
+        elif item is None and picture:
+            unread.append({"number": number, "reason": "picture"})
+    unread.sort(key=lambda item: int(item["number"]))
     return {
         "unit": "page",
         "count": len(pages),
@@ -71,9 +85,13 @@ def pdf(data: bytes) -> dict[str, Any]:
     }
 
 
-def _native(data: bytes, wanted: set[int], count: int) -> dict[int, str]:
+def _letters(text: str) -> int:
+    return sum(map(str.isalnum, text))
+
+
+def _native(data: bytes, count: int) -> dict[int, tuple[str, bool]]:
     """
-    The characters PDFium finds on each page named, invisible ones included, without headings or tables.
+    The characters PDFium finds on each page, invisible ones included, and whether it shows a large picture.
 
     It also counts the pages, and a file that two readers count differently is refused: the missing pages would go
     unnoticed.
@@ -84,12 +102,45 @@ def _native(data: bytes, wanted: set[int], count: int) -> dict[int, str]:
         document = pypdfium2.PdfDocument(data)
     except pypdfium2.PdfiumError:
         return {}
+    texts: dict[int, tuple[str, bool]] = {}
     try:
         if len(document) != count:
             raise RefusedError(f"the PDF is damaged: it can be read as {count} pages or as {len(document)}")
-        return {number: document[number - 1].get_textpage().get_text_bounded().strip() for number in sorted(wanted)}
+        for number in range(1, count + 1):
+            try:
+                page = document[number - 1]
+                found = page.get_textpage()
+                raw, picture = found.get_text_bounded(), _pictured(page, found)
+            except pypdfium2.PdfiumError:
+                continue
+            # PDFium marks a word cut at the end of a line with a control character. The word is whole again here.
+            texts[number] = (re.sub(r"[\x02\ufffe](\r?\n)?", "", raw).strip(), picture)
+            found.close()
+            page.close()
     finally:
         document.close()
+    return texts
+
+
+def _pictured(page: Any, text: Any) -> bool:
+    """Whether a picture takes an eighth of the page or more with no text over it. A background has text over it."""
+    from pypdfium2 import raw
+
+    left, bottom, right, top = page.get_cropbox()
+    enough = (right - left) * (top - bottom) * LARGE
+    for item in page.get_objects(max_depth=1):
+        # Coordinates inside a form are its own, so a form that holds a picture is measured whole.
+        if item.type == raw.FPDF_PAGEOBJ_FORM:
+            if not any(True for _ in page.get_objects(filter=[raw.FPDF_PAGEOBJ_IMAGE], form=item, level=1)):
+                continue
+        elif item.type != raw.FPDF_PAGEOBJ_IMAGE:
+            continue
+        west, south, east, north = item.get_bounds()
+        box = (max(west, left), max(south, bottom), min(east, right), min(north, top))
+        wide, high = box[2] - box[0], box[3] - box[1]
+        if min(wide, high) > 0 and wide * high >= enough and _letters(text.get_text_bounded(*box)) < ENOUGH:
+            return True
+    return False
 
 
 class Markdown(HTMLParser):
@@ -106,8 +157,9 @@ class Markdown(HTMLParser):
         self.lists = 0
         self.prefix = ""
         self.rows: list[dict[int, str]] = []
-        self.below: dict[int, dict[int, str]] = {}
+        self.covering: dict[int, tuple[int, str]] = {}
         self.span = (1, 1)
+        self.repeated = 0
         self.tables = 0
         self.images = 0
 
@@ -145,14 +197,16 @@ class Markdown(HTMLParser):
             self.flush()
             self.tables += 1
             if self.tables == 1:
-                self.rows, self.below = [], {}
+                self.rows, self.covering = [], {}
         elif tag == "tr" and self.tables == 1:
-            self.rows.append(self.below.pop(len(self.rows), {}))
+            self.rows.append({column: text for column, (_, text) in self.covering.items()})
+            self.repeated += sum(len(text) for _, text in self.covering.values())
+            self.covering = {column: (left - 1, text) for column, (left, text) in self.covering.items() if left > 1}
+            self.within_limit()
         elif tag in {"td", "th"} and self.tables == 1:
             self.line = []
             sizes = dict(attrs)
-            wide, tall = (min(int(sizes.get(name) or 1), MAX_SPAN) for name in ("colspan", "rowspan"))
-            self.span = (wide, tall)
+            self.span = (min(int(sizes.get("colspan") or 1), MAX_COLUMNS), int(sizes.get("rowspan") or 1))
         elif tag == "br":
             self.line.append(" " if self.tables else "\n")
         elif tag == "img":
@@ -183,56 +237,156 @@ class Markdown(HTMLParser):
         column = next(place for place in range(len(row) + 1) if place not in row)
         for place in range(column, column + wide):
             row[place] = text
-            for offset in range(tall - 1):
-                self.below.setdefault(len(self.rows) + offset, {})[place] = text
+            if tall > 1:
+                self.covering[place] = (tall - 1, text)
+        self.repeated += len(text) * (wide - 1)
+        self.within_limit()
+
+    def within_limit(self) -> None:
+        if self.repeated > MAX_REPEATED:
+            raise RefusedError("the document repeats merged table cells beyond the limit")
 
     def table(self) -> None:
         """One pipe table, its first row as the header."""
         rows = [row for row in self.rows if any(row.values())]
         self.line = []
         if rows:
-            width = max(max(row) for row in rows if row) + 1
-            lines = ["| " + " | ".join(row.get(place, "") for place in range(width)) + " |" for row in rows]
-            lines.insert(1, "|" + " --- |" * width)
+            # A short row is not padded: one very wide row would otherwise be paid for by every other.
+            lines = ["| " + " | ".join(row.get(place, "") for place in range(max(row) + 1)) + " |" for row in rows]
+            lines.insert(1, "|" + " --- |" * (max(rows[0]) + 1))
             self.blocks.append("\n".join(lines))
+
+
+# Local names throughout: the strict form of the format has the same elements in other namespaces.
+BODIES = frozenset({"document", "footnotes", "endnotes"})
+UNWRAPPED = frozenset({"fldSimple", "bdo", "dir", "ruby", "rubyBase"})
+DROPPED = frozenset({"rt", "rubyPr"})
+LEFT_ALONE = frozenset({"del", "moveFrom"})
+COUNTED = {"oMath": "equation", "altChunk": "embedded document"}
+
+
+def _name(node: ET.Element) -> str:
+    return node.tag.rpartition("}")[2]
+
+
+def _value(node: ET.Element | None, default: str = "") -> str:
+    """The ``val`` of a property, in whichever namespace."""
+    found = node.attrib if node is not None else {}
+    return next((value for key, value in found.items() if key.rpartition("}")[2] == "val"), default)
+
+
+def _prepared(data: bytes, omitted: Counter[str]) -> bytes:
+    """
+    The same document with what mammoth would drop in silence put within its reach, or counted.
+
+    Every XML part is checked, whatever its name: relationships and not names say which one is the text.
+    """
+    out = io.BytesIO()
+    with zipfile.ZipFile(io.BytesIO(data)) as archive, zipfile.ZipFile(out, "w") as copy:
+        entries = archive.infolist()
+        if len(entries) > MAX_ENTRIES or sum(entry.file_size for entry in entries) > MAX_EXPANDED:
+            raise RefusedError("the document expands beyond the limit")
+        names = {entry.filename for entry in entries}
+        size = 0
+        for entry in entries:
+            content = archive.read(entry)
+            head = content[:512].lstrip(b"\xef\xbb\xbf\xff\xfe\0 \t\r\n")
+            if head.startswith(b"<"):
+                size += len(content)
+                if size > MAX_XML:
+                    raise RefusedError("the document has more text than can be read safely; split it")
+                # Without its null bytes, UTF-16 reads the same. Word never writes a DTD, and an entity that expands
+                # into others is the one use a stranger has for it.
+                if b"<!DOCTYPE" in content.replace(b"\0", b""):
+                    raise RefusedError("the document declares a DTD")
+                if not entry.filename.endswith(".rels"):
+                    root = ET.fromstring(content)
+                    if _name(root) in BODIES:
+                        folder, _, name = entry.filename.rpartition("/")
+                        links = f"{folder}/_rels/{name}.rels".lstrip("/")
+                        held = list(ET.fromstring(archive.read(links))) if links in names else []
+                        _reach(root, {str(link.get("Id")) for link in held}, omitted)
+                        content = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+            copy.writestr(entry.filename, content)
+    return out.getvalue()
+
+
+def _reach(root: ET.Element, links: set[str], omitted: Counter[str]) -> None:
+    """Walk the parts of the tree that mammoth walks, unwrapping, repairing and counting."""
+    pending = [root]
+    while pending:
+        node = pending.pop()
+        name = _name(node)
+        if name in LEFT_ALONE:
+            continue
+        if name in COUNTED:
+            omitted[COUNTED[name]] += 1
+            continue
+        _unwrap(node)
+        if name == "AlternateContent":
+            fallback = [child for child in node if _name(child) == "Fallback"]
+            omitted["drawing"] += not fallback
+            pending.extend(fallback[:1])
+            continue
+        _repair(node, name, links, omitted)
+        pending.extend(node)
+
+
+def _unwrap(node: ET.Element) -> None:
+    """Replace the wrappers mammoth does not open with what is inside them."""
+    children: list[ET.Element] = []
+    queue = list(node)[::-1]
+    while queue:
+        child = queue.pop()
+        if _name(child) in UNWRAPPED:
+            queue.extend(list(child)[::-1])
+        elif _name(child) not in DROPPED:
+            children.append(child)
+    node[:] = children
+
+
+def _repair(node: ET.Element, name: str, links: set[str], omitted: Counter[str]) -> None:
+    """Undo what would make mammoth misplace a cell, lose its text or fail."""
+    if name == "tr":
+        _shift(node)
+    elif name == "gridSpan" and _value(node) == "0":
+        node.attrib.clear()
+    elif name == "drawing":
+        # Only a picture directly inside leaves a mark.
+        held = [_name(child) for data in node.iter() if _name(data) == "graphicData" for child in data]
+        if "pic" not in held:
+            omitted["chart" if "chart" in held else "drawing"] += 1
+    elif name in {"blip", "imagedata"}:
+        broken = [key for key, value in node.attrib.items() if "relationships}" in key and value not in links]
+        for key in broken:
+            del node.attrib[key]
+        omitted["picture"] += bool(broken)
+
+
+def _shift(row: ET.Element) -> None:
+    """Give a row that starts further right the empty cells mammoth does not know about."""
+    cells = [index for index, child in enumerate(row) if _name(child) == "tc"]
+    before = next((item for part in row if _name(part) == "trPr" for item in part if _name(item) == "gridBefore"), None)
+    count = _value(before, "0")
+    if cells and count.isdecimal():
+        for _ in range(min(int(count), MAX_COLUMNS)):
+            row.insert(cells[0], ET.Element(row[cells[0]].tag))
 
 
 def word(data: bytes) -> dict[str, Any]:
     """Markdown of a ``.docx``, with a numbered marker where each picture stands."""
+    omitted: Counter[str] = Counter()
     try:
-        with zipfile.ZipFile(io.BytesIO(data)) as archive:
-            entries = archive.infolist()
-            if len(entries) > MAX_ENTRIES or sum(entry.file_size for entry in entries) > MAX_EXPANDED:
-                raise RefusedError("the document expands beyond the limit")
-            if sum(entry.file_size for entry in entries if entry.filename.endswith((".xml", ".rels"))) > MAX_XML:
-                raise RefusedError("the document has more text than can be read safely; split it")
-            if "word/document.xml" not in archive.namelist():
-                raise RefusedError("not a Word document: word/document.xml is missing")
-            for entry in entries:
-                # Word never writes a DTD, and an entity that expands into others is the one use a stranger has for it.
-                # Without its null bytes, UTF-16 reads the same.
-                if entry.filename.endswith((".xml", ".rels")) and b"<!DOCTYPE" in archive.read(entry).replace(
-                    b"\0", b""
-                ):
-                    raise RefusedError("the document declares a DTD")
-            omitted: Counter[str] = Counter()
-            for name in ("document", "footnotes", "endnotes"):
-                if f"word/{name}.xml" in archive.namelist():
-                    _omitted(ET.fromstring(archive.read(f"word/{name}.xml")), omitted)
+        prepared = _prepared(data, omitted)
+        parser = Markdown()
+        converted = _html(prepared, lambda _image: {"src": ""})
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, ET.ParseError) as error:
         raise RefusedError("not a readable .docx file: it is damaged or protected by a password") from error
-
-    import mammoth
-
-    converted = mammoth.convert_to_html(
-        io.BytesIO(data),
-        style_map="p[style-name='Title'] => h1:fresh",
-        # A file may carry a map of its own, and with it hide paragraphs that Word shows.
-        include_embedded_style_map=False,
-        convert_image=mammoth.images.img_element(lambda _image: {"src": ""}),
-    )
-    parser = Markdown()
-    parser.feed(converted.value)
+    except OSError as error:
+        raise RefusedError("not a Word document: it has no text part") from error
+    # Mammoth knows most symbols, and says which ones it did not.
+    omitted["symbol"] = sum("w:sym" in message for message in converted[1])
+    parser.feed(converted[0])
     parser.close()
     parser.flush()
     return {
@@ -240,36 +394,22 @@ def word(data: bytes) -> dict[str, Any]:
         "count": parser.images,
         "text": "\n\n".join(parser.blocks),
         "unread": [{"number": number, "reason": "picture"} for number in range(1, parser.images + 1)],
-        "omitted": dict(sorted(omitted.items())),
+        "omitted": {kind: count for kind, count in sorted(omitted.items()) if count},
     }
 
 
-def _omitted(element: ET.Element, found: Counter[str]) -> None:
-    """Count what mammoth leaves out without a mark, walking the parts of the tree that it walks."""
-    pending = [element]
-    while pending:
-        node = pending.pop()
-        name = node.tag.rpartition("}")[2]
-        if name == "AlternateContent":
-            fallback = next((child for child in node if child.tag.endswith("}Fallback")), None)
-            if fallback is None:
-                found["drawing"] += 1
-            else:
-                pending.append(fallback)
-        elif name == "oMath":
-            found["equation"] += 1
-        elif name == "drawing":
-            inside = {child.tag.rpartition("}")[2] for child in node.iter()}
-            direct = any(
-                child.tag.endswith("}pic")
-                for data in node.iter()
-                if data.tag.endswith("}graphicData")
-                for child in data
-            )
-            if not direct:
-                found["chart" if "chart" in inside else "drawing"] += 1
-        elif name not in {"del", "moveFrom"}:
-            pending.extend(node)
+def _html(prepared: bytes, picture: Callable[[Any], dict[str, str]]) -> tuple[str, list[str]]:
+    """The document as HTML, and what mammoth had to say about it."""
+    import mammoth
+
+    converted = mammoth.convert_to_html(
+        io.BytesIO(prepared),
+        style_map="p[style-name='Title'] => h1:fresh",
+        # A file may carry a map of its own, and with it hide paragraphs that Word shows.
+        include_embedded_style_map=False,
+        convert_image=mammoth.images.img_element(picture),
+    )
+    return converted.value, [message.message for message in converted.messages]
 
 
 def main() -> None:
@@ -283,6 +423,8 @@ def main() -> None:
     data = sys.stdin.buffer.read()
     try:
         answer = {"pdf": pdf, "word": word}[sys.argv[1]](data)
+        if len(answer["text"]) > MAX_TEXT:
+            answer = {"refused": "the document has more text than can be kept as one view"}
     except RefusedError as error:
         answer = {"refused": str(error)}
     sys.stdout.buffer.write(json.dumps(answer).encode())

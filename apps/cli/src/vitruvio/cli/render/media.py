@@ -284,6 +284,7 @@ def pdf_page(data: bytes, *, page: int = 0, width: int = 80, scale: float = 2.0)
         PDF. Bytes that do not parse are reported rather than raised on, for the reason :func:`image` gives.
     """
     try:
+        import PIL.Image  # noqa: F401 -- pypdfium2 is always there, and draws only with Pillow
         import pypdfium2
     except ImportError:
         return _absent("application/pdf", "vitruvio[vision]")

@@ -192,7 +192,10 @@ class FetchOps:
             return None
         if pipeline is None:
             name = "pdf-markdown" if kind == documents.PDF else "docx-markdown"
-            return documents.unread_account(f'the source declares no pipeline; set normalize_with = "{name}"')
+            return documents.unread_account(
+                f'the source declares no pipeline; normalize_with = "{name}" reads this file, in a source that '
+                "matches no other type, because it applies to every file of the source"
+            )
         if pipeline not in documents.PIPELINES:
             return None
         return documents.extract(data, media_type).report()

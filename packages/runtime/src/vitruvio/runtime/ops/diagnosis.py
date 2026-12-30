@@ -124,7 +124,7 @@ EXTRAS: tuple[tuple[str, str, str, str], ...] = (
     ("env.extra.usearch", "usearch", FAIL, "vitruvio-indices, which depends on it"),
     ("env.extra.pyroaring", "pyroaring", FAIL, "vitruvio-indices, which depends on it"),
     ("env.extra.sentence_transformers", "sentence_transformers", WARN, "vitruvio[local]"),
-    ("env.extra.pypdfium2", "pypdfium2", WARN, "vitruvio[vision]"),
+    ("env.extra.pypdfium2", "PIL", WARN, "vitruvio[vision]"),
     ("env.extra.keyring", "keyring", WARN, "vitruvio[keyring]"),
 )
 """The importable modules doctor probes: code, import name, severity when absent, and what installs it.

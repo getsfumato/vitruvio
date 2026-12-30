@@ -126,6 +126,31 @@ class TestPdf:
         assert "Sentence 7 of the body" in found.text
         assert found.unread == ()
 
+    def test_a_visible_stamp_does_not_hide_the_text_layer(self) -> None:
+        layer = prose("Scanned letter").replace(b"BT ", b"BT 3 Tr ")
+        stamp = b" BT 0 Tr /F1 12 Tf 72 40 Td (Received 12 May 2024) Tj ET"
+        found = extract(pdf(b"q 612 0 0 792 0 0 cm /Im0 Do Q " + layer + stamp, side=1000), PDF)
+        assert "Sentence 7 of the body" in found.text
+        assert "Received 12 May 2024" in found.text
+
+    @pytest.mark.parametrize(("place", "listed"), [("400 0 0 350 100 40", True), ("60 0 0 60 500 20", False)])
+    def test_a_large_picture_below_the_text_is_listed(self, place: str, listed: bool) -> None:
+        page = f"q {place} cm /Im0 Do Q ".encode() + prose("A page with a table pasted as a picture")
+        found = extract(pdf(page, side=50), PDF)
+        assert "Sentence 7 of the body" in found.text
+        assert [item.number for item in found.unread] == ([1] if listed else [])
+
+    def test_a_word_cut_at_the_end_of_a_line_is_whole(self) -> None:
+        page = b"q 612 0 0 792 0 0 cm /Im0 Do Q BT 3 Tr /F1 11 Tf 72 700 Td (This is an exam-) Tj 0 -14 Td (ple of it) Tj ET"
+        text = extract(pdf(page, side=1000), PDF).text
+        assert not re.search(r"[\x00-\x08\ufffe]", text)
+        assert re.search("exam-?\\s?ple", text)
+
+    def test_the_text_pdfium_supplies_never_moves(self) -> None:
+        page = b"q 612 0 0 792 0 0 cm /Im0 Do Q " + prose("Layer").replace(b"BT ", b"BT 3 Tr ")
+        view = documents.PdfMarkdownPipeline().normalize(pdf(page, side=1000))
+        assert hashlib.sha256(view).hexdigest() == "12b0fdf5d6186b6b493b1891ac41dd4f21f4a030007a53efbfe8dc296b2e3488"
+
     def test_a_damaged_file_that_would_lose_pages_is_refused(self) -> None:
         whole = pdf(prose("One"), prose("Two"), prose("Three"))
         offsets = list(re.finditer(rb"\d{10} 00000 n", whole))
@@ -183,6 +208,65 @@ class TestWord:
         assert extract(docx(f"<w:tbl>{table}</w:tbl>"), WORD).text == (
             "| Region | Sales | Sales |\n| --- | --- | --- |\n| North | Q1 | 10 |\n| North | Q2 | 20 |\n"
         )
+
+    def test_a_long_merged_cell_and_a_shifted_row_stay_in_their_columns(self) -> None:
+        def row(first: str, second: str, before: str = "") -> str:
+            return f"<w:tr><w:trPr>{before}</w:trPr>{first}<w:tc>{paragraph(second)}</w:tc></w:tr>"
+
+        merged = "<w:tc><w:tcPr><w:vMerge{}/></w:tcPr>{}</w:tc>"
+        rows = row(merged.format(' w:val="restart"', paragraph("Cat")), "r0")
+        rows += "".join(row(merged.format("", paragraph("")), f"r{number}") for number in range(1, 100))
+        rows += row("", "late", '<w:gridBefore w:val="1"/>')
+        text = extract(docx(f"<w:tbl>{rows}</w:tbl>"), WORD).text
+        assert "| Cat | r99 |" in text
+        assert "|  | late |" in text
+
+    def test_a_small_file_cannot_ask_for_a_huge_view(self) -> None:
+        cell = '<w:tc><w:tcPr><w:gridSpan w:val="64"/><w:vMerge{}/></w:tcPr>{}</w:tc>'
+        first = cell.format(' w:val="restart"', paragraph("x" * 20_000))
+        rows = f"<w:tr>{first}</w:tr>"
+        rows += f"<w:tr>{cell.format('', paragraph(''))}</w:tr>" * 63
+        with pytest.raises(DocumentUnreadableError, match="merged table cells"):
+            extract(docx(f"<w:tbl>{rows}</w:tbl>"), WORD)
+
+    def test_text_inside_a_field_a_reading_aid_or_a_direction_is_kept(self) -> None:
+        run = "<w:r><w:t>{}</w:t></w:r>"
+        body = (
+            f'<w:p>{run.format("The customer is ")}<w:fldSimple w:instr="MERGEFIELD x">{run.format("ACME")}</w:fldSimple></w:p>'
+            f"<w:p><w:bdo>{run.format('right to left')}</w:bdo></w:p>"
+            f"<w:p><w:r><w:ruby><w:rubyPr/><w:rt>{run.format('aid')}</w:rt><w:rubyBase>{run.format('base')}</w:rubyBase>"
+            "</w:ruby></w:r></w:p>"
+        )
+        assert extract(docx(body), WORD).text == "The customer is ACME\n\nright to left\n\nbase\n"
+
+    def test_what_was_deleted_stays_deleted(self) -> None:
+        gone = "<w:tr><w:trPr><w:del/></w:trPr><w:tc><w:p><w:r><w:t>gone</w:t></w:r></w:p></w:tc></w:tr>"
+        kept = f"<w:tr><w:tc>{paragraph('kept')}</w:tc></w:tr>"
+        text = extract(docx(f"<w:tbl>{kept}{gone}</w:tbl>"), WORD).text
+        assert "kept" in text
+        assert "gone" not in text
+
+    @pytest.mark.parametrize("name", ["word/document2.xml", "word/media/x.bin"])
+    def test_the_text_part_is_the_one_the_file_names_and_it_is_checked(self, name: str) -> None:
+        package = "http://schemas.openxmlformats.org/package/2006/relationships"
+        office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument"
+        links = (
+            f'<Relationships xmlns="{package}"><Relationship Id="r" Type="{office}" Target="{name}"/></Relationships>'
+        )
+        space = "http://schemas.openxmlformats.org/wordprocessingml/2006/main"
+        body = f'<w:document xmlns:w="{space}"><w:body>{paragraph("The real text")}</w:body></w:document>'
+
+        def built(text: str) -> bytes:
+            return docx(paragraph("decoy"), {"_rels/.rels": links.encode(), name: text.encode()})
+
+        assert extract(built(body), WORD).text == "The real text\n"
+        with pytest.raises(DocumentUnreadableError, match="DTD"):
+            extract(built("<!DOCTYPE x>" + body), WORD)
+
+    def test_a_picture_the_file_does_not_hold_costs_only_itself(self) -> None:
+        found = extract(docx(paragraph("Text") + PICTURE.replace('r:embed="i"', 'r:embed="gone"')), WORD)
+        assert found.text == "Text\n"
+        assert found.omitted == {"picture": 1}
 
     def test_what_the_view_leaves_out_is_counted(self) -> None:
         math = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'

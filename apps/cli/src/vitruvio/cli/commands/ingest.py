@@ -151,7 +151,7 @@ def pipelines() -> ExitCode:
     pipeline for raster images: a re-encode is not reproducible across library versions, and vision embeddings read
     the original blob instead.
 
-    `pdf-text`, which `pdf-markdown` replaced, is listed as unavailable rather than hidden when the `[vision]` extra is not installed.
+    `pdf-text` runs only when named: `pdf-markdown` replaced it.
     """
     console = current().console
     result = current().service().pipelines()

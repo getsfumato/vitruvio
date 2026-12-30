@@ -19,8 +19,9 @@ view, `ingest run` handed the proposer the bytes of a container. Nothing said th
 - **The parsers run in a child process** without credentials, with a time limit and, on Linux, a memory limit. A file
   that crashes a parser costs that file.
 - **What was not read is reported by number.** Never guessed, and never left out silently. PDFium supplies the text of
-  pages the first library empties, and counts the pages again: a file two readers count differently is refused. Charts,
-  drawings and equations in a Word file are counted.
+  pages the first library empties or reads only in part, and counts the pages again: a file two readers count differently is
+  refused. A page is listed for a picture when it takes an eighth of the page with no text over it. What a Word file
+  shows and the view cannot hold, such as a chart, is counted.
 - **A Word file does not configure its own reading.** The style map mammoth accepts inside a file is ignored.
 - **`pdf-text` stays registered**, so the views it made can be reproduced. It is no longer suggested.
 

@@ -74,7 +74,7 @@ vitruvio ingest pipelines
 | `json-canonical` | application/json and the `+json` family |
 | `pdf-markdown` | application/pdf |
 | `docx-markdown` | Word `.docx` |
-| `pdf-text` | application/pdf — needs `[vision]`, and only when named: `pdf-markdown` replaced it |
+| `pdf-text` | application/pdf, only when named: `pdf-markdown` replaced it |
 
 ### PDF and Word
 
@@ -82,14 +82,15 @@ vitruvio ingest pipelines
 and leaves `[image N]` where a picture stands. A merged cell is repeated in every place it covers. Headers, footers and
 list numbers are left out. The original file is always the evidence; the view is only its text.
 
-Neither reads pictures of text. A page that mixes text and pictures keeps its text and is still listed. The result says
+Neither reads pictures of text. A page that also holds a large picture keeps its text and is still listed. A
+small picture, or one with text over it, may not be. The result says
 what may be missing, in `document`:
 
 ```json
 {"unit": "page", "count": 12, "unread": [{"number": 7, "reason": "scanned"}], "omitted": [], "problem": null}
 ```
 
-`omitted` counts what a Word file shows and the view cannot hold: charts, drawings and equations.
+`omitted` counts what a Word file shows and the view cannot hold: charts, drawings, equations, symbols and embedded documents.
 
 A file that cannot be read at all, because it is damaged, encrypted, an old `.doc` or has over 24 MiB of XML, is registered without a view, and
 `problem` says why. If you named the pipeline, the command fails instead. A declared source always names
