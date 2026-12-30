@@ -269,6 +269,8 @@ async def status(job_id: str) -> dict[str, Any]:
         "updated_at": values["updated_at"],
         "items": items,
     }
+    if "pages_sent" in values:
+        data["pages_sent"] = int(values["pages_sent"])
     if result is not None:
         data["result"] = result
     if "error" in values:

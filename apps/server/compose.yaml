@@ -11,7 +11,9 @@ x-env: &env
   VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS:
   VITRUVIO_SERVER_ALLOWED_REGISTRIES: ${VITRUVIO_SERVER_ALLOWED_REGISTRIES:-ghcr.io,docker.io}
   VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES:
-  # Read by ingest and worker; query ignores it.
+  # Read by ingest and worker; query ignores them.
+  VITRUVIO_SERVER_ALLOWED_OCR_MODELS:
+  VITRUVIO_SERVER_ALLOWED_OCR_URLS:
   VITRUVIO_SERVER_REDIS_URL: redis://redis:6379/0
   # Registry credentials: the same variables the CLI reads (either pair; the VITRUVIO_* names win).
   VITRUVIO_REGISTRY_USERNAME:
@@ -79,6 +81,11 @@ services:
       <<: *env
       VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
       VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
+      # The key of whoever serves the approved OCR model. Add OPENAI_API_KEY or ANTHROPIC_API_KEY only if every caller may
+      # spend it: a job can also name any of their models as its proposer, and no list limits that yet. The same goes for this key and embedding models, so
+      # give it a spending limit.
+      OPENROUTER_API_KEY:
+      VITRUVIO_OPENAI_COMPATIBLE_API_KEY:
       # Governed brains need an SSH agent. Uncomment this and the volume line for your host.
       # SSH_AUTH_SOCK: /ssh-agent
     command: ["worker"]

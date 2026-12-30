@@ -40,6 +40,12 @@ ENV_ALLOW_DELEGATED_PUBLIC_REGISTRIES = "VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_
 ENV_ALLOWED_EMBEDDING_URLS = "VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS"
 """Embedding endpoints a request may select with ``embedding.<kind>.base_url``; the provider's API key goes with it."""
 
+ENV_ALLOWED_OCR_MODELS = "VITRUVIO_SERVER_ALLOWED_OCR_MODELS"
+"""``provider:model`` pairs a request may name in ``ingest.ocr``. Unset, no request can use OCR."""
+
+ENV_ALLOWED_OCR_URLS = "VITRUVIO_SERVER_ALLOWED_OCR_URLS"
+"""Endpoints a request may select with ``ingest.ocr.base_url``; the provider's API key goes with it."""
+
 REF_NAME_ANNOTATION = "org.opencontainers.image.ref.name"
 """The OCI annotation a layout's ``index.json`` tags a manifest with -- how a pull records which manifest it installed."""
 
@@ -258,15 +264,27 @@ def require_approved_embedding(project: ProjectConfig) -> None:
             )
 
 
-def refuse_ocr(project: ProjectConfig) -> None:
+def require_approved_ocr(project: ProjectConfig) -> None:
     """
-    Refuse a request that turns OCR on: the key that would pay for it is the operator's.
+    Refuse a model that reads pages unless the deployment has approved it: the key that pays for it is the operator's.
 
     Raises:
-        DestinationRefusedError: If the request enables ``ingest.ocr``.
+        DestinationRefusedError: If the request enables ``ingest.ocr`` with a provider and model outside
+            ``VITRUVIO_SERVER_ALLOWED_OCR_MODELS``, or an endpoint outside ``VITRUVIO_SERVER_ALLOWED_OCR_URLS``.
     """
-    if project.ingest.ocr.enabled:
-        raise DestinationRefusedError("this deployment does not offer OCR", hint="leave ingest.ocr out of the request")
+    ocr = project.ingest.ocr
+    if not ocr.enabled:
+        return
+    if f"{ocr.provider}:{ocr.model}" not in _listed(ENV_ALLOWED_OCR_MODELS):
+        raise DestinationRefusedError(
+            f"{ocr.provider}:{ocr.model} is not approved to read pages in this deployment",
+            hint=f"leave ingest.ocr out of the request, or ask the operator to list it in {ENV_ALLOWED_OCR_MODELS}",
+        )
+    if ocr.base_url is not None and _endpoint(ocr.base_url) not in map(_endpoint, _listed(ENV_ALLOWED_OCR_URLS)):
+        raise DestinationRefusedError(
+            f"ingest.ocr.base_url {ocr.base_url!r} is not an approved endpoint for this deployment",
+            hint=f"ask the operator to list it in {ENV_ALLOWED_OCR_URLS}",
+        )
 
 
 def _without_none(value: Any, *, path: str) -> Any:
@@ -314,7 +332,7 @@ def make_service(
     # the caller's error rather than the serializer's.
     project = load_project(config_path)
     require_approved_embedding(project)
-    refuse_ocr(project)
+    require_approved_ocr(project)
     selected = resolve(
         brain=layout,
         config=config_path,

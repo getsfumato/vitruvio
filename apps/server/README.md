@@ -88,6 +88,8 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub. A `*` label matches one DNS label, e.g. `*.dkr.ecr.*.amazonaws.com` |
 | `VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES` | unset | `1` lets a request that brings `X-Registry-Authorization` name any public HTTPS registry. Off by default. Never falls back to the server's own registry credentials |
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url` |
+| `VITRUVIO_SERVER_ALLOWED_OCR_MODELS` | unset: **no request can use OCR** | comma-separated `provider:model` pairs a request may name in `config.ingest.ocr`, compared exactly. The provider's key is the deployment's |
+| `VITRUVIO_SERVER_ALLOWED_OCR_URLS` | unset | endpoints a request may name in `config.ingest.ocr.base_url`, compared exactly |
 | `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` | required on hosted ingest and worker | Fernet key that encrypts delegated job credentials in Redis. Generate one with `Fernet.generate_key()`. The gateway token is not used |
 | `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS` | unset | comma-separated previous Fernet keys that may still decrypt during a rotation |
 | `VITRUVIO_SERVER_REDIS_URL` | `redis://localhost:6379/0` | the Redis the ingest API and worker share; query ignores it |
@@ -126,6 +128,10 @@ for both. The server therefore only presents credentials to destinations the ope
 - `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` — comma-separated endpoints a request may name in
   `config.embedding.<kind>.base_url`, compared exactly after trimming a trailing slash. A request that names no
   `base_url` uses the provider's own endpoint, which needs no listing. Any other endpoint is refused the same way.
+
+- `VITRUVIO_SERVER_ALLOWED_OCR_MODELS` — comma-separated `provider:model` pairs (`openrouter:some/model`) a request
+  may name in `config.ingest.ocr`. Unset, OCR is off, because the key that pays for it is the deployment's. A
+  `base_url` must also be in `VITRUVIO_SERVER_ALLOWED_OCR_URLS`. Set both on ingest and on the worker.
 
 Keep both APIs on a private network. See Gateway credentials below before upgrading.
 

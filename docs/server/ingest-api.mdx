@@ -96,6 +96,36 @@ Only when Redis is over its limit are
 the items removed altogether. The status and the output always stay. Results live seven days; after that, and for an id that never existed, the answer is
 `404 NOT_FOUND`.
 
+## Scanned pages
+
+The text of PDF and Word files is extracted by the worker, as [the CLI does](/sources/registering-evidence#pdf-and-word).
+Scanned pages stay unread unless the job turns OCR on with a model the operator approved:
+
+```json
+{"config": {"actor": {"id": "you@example.org"}, "ingest": {"ocr": {"enabled": true, "provider": "openrouter", "model": "MODEL_NAME", "max_pages": 40}}}}
+```
+
+A model that is not in `VITRUVIO_SERVER_ALLOWED_OCR_MODELS` is refused with `403 DESTINATION_REFUSED` before anything is
+queued. Here `max_pages` limits the **whole job**, not each document, with every attempt at it. Reading also stops
+after thirty minutes in a job, or 25 in one document. What does not fit stays unread, and the job goes on. Provider and model are explained in
+[Reading scans with a model](/brain/ingest#reading-scans-with-a-model).
+
+`data.result.pages` adds up the job, and stays when the items are dropped:
+
+```json
+{"total": 52, "unread": 3, "sent": 12, "read": 9}
+```
+
+`total` and `unread` count the documents that succeeded, in pages for PDF and pictures for Word. A file that could not
+be opened adds nothing. `sent` is how many pages the provider was asked to read, failures included, and `read` how many
+it did in the last attempt, where a picture that repeats is sent once and read everywhere. A page counts once even if the request was repeated after an error.
+
+A push that fails is repeated before the job is. A job that is tried again starts from the input, so it sends its pages
+again. `sent` adds up every attempt, and what an
+earlier one sent is taken from `max_pages`. After an interruption it may count up to eight pages that were not sent.
+`data.pages_sent` is the same number, also while the job runs and when it **fails**, which leaves no `result`. A job
+that an older worker prepared has neither.
+
 ## Where the result goes
 
 ```bash

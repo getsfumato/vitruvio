@@ -859,6 +859,11 @@ def _registry_type() -> Any:
                         raise DistributionError(f"registry request failed: {error}") from error
                 else:
                     self.last_status = response.status_code
+                    uploading = method in {"POST", "PATCH"}
+                    if uploading and self.last_status in PASSING_STATUSES and (last or self.last_status != 500):
+                        # An upload starts with one and a large layer goes on with the other. The SDK looks for the next
+                        # address in the answer and not at the status, and reports a missing one as an internal error.
+                        raise DistributionError(f"registry refused an upload: {self.last_status}")
                     if response.status_code != 500 or last:
                         return response
                     response.close()

@@ -56,7 +56,9 @@ x-env: &env
   VITRUVIO_SERVER_ALLOWED_DOCUMENT_HOSTS:
   VITRUVIO_SERVER_ALLOWED_REGISTRIES: ${VITRUVIO_SERVER_ALLOWED_REGISTRIES:-ghcr.io,docker.io}
   VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES:
-  # Read by ingest and worker; query ignores it.
+  # Read by ingest and worker; query ignores them.
+  VITRUVIO_SERVER_ALLOWED_OCR_MODELS:
+  VITRUVIO_SERVER_ALLOWED_OCR_URLS:
   VITRUVIO_SERVER_REDIS_URL: redis://redis:6379/0
   # Registry credentials: the same variables the CLI reads (either pair; the VITRUVIO_* names win).
   VITRUVIO_REGISTRY_USERNAME:
@@ -124,6 +126,11 @@ services:
       <<: *env
       VITRUVIO_SERVER_JOB_CREDENTIAL_KEY:
       VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS:
+      # The key of whoever serves the approved OCR model. Add OPENAI_API_KEY or ANTHROPIC_API_KEY only if every caller may
+      # spend it: a job can also name any of their models as its proposer, and no list limits that yet. The same goes for this key and embedding models, so
+      # give it a spending limit.
+      OPENROUTER_API_KEY:
+      VITRUVIO_OPENAI_COMPATIBLE_API_KEY:
       # Governed brains need an SSH agent. Uncomment this and the volume line for your host.
       # SSH_AUTH_SOCK: /ssh-agent
     command: ["worker"]
@@ -192,6 +199,8 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub. A `*` label matches one DNS label |
 | `VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES` | unset | `1` lets a request that brings its own registry credential name any public HTTPS registry |
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url`, compared exactly |
+| `VITRUVIO_SERVER_ALLOWED_OCR_MODELS` | unset: **no request can use OCR** | comma-separated `provider:model` pairs a request may name in `config.ingest.ocr`, compared exactly. The provider's key is the deployment's |
+| `VITRUVIO_SERVER_ALLOWED_OCR_URLS` | unset | endpoints a request may name in `config.ingest.ocr.base_url`, compared exactly |
 | `VITRUVIO_SERVER_REDIS_URL` | `redis://localhost:6379/0` | the Redis the ingest API and worker share |
 | `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` | required on hosted ingest and worker | Fernet key that encrypts delegated job credentials in Redis |
 | `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY_PREVIOUS` | unset | previous Fernet keys that may still decrypt during a rotation |
@@ -220,6 +229,10 @@ operator wrote rather than to the request:
 - **Embedding providers**: the provider's own variable — `OPENAI_API_KEY`, `VOYAGE_API_KEY`, `COHERE_API_KEY`,
   `ANTHROPIC_API_KEY`, `HF_TOKEN` — or its `VITRUVIO_`-prefixed form. A request may name a `base_url` only when it
   is in `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS`.
+- **OCR**: the same variables, plus `OPENROUTER_API_KEY`, on the **worker**. A request may only name a pair in
+  `VITRUVIO_SERVER_ALLOWED_OCR_MODELS`. Set that list on the ingest API and on the worker: both check it.
+  The list covers nothing else: with an OpenAI or Anthropic key on the worker, a job can name any of their models to
+  propose, and with any provider's key, any of its embedding models. Use a separate key with a spending limit.
 - **S3 documents**: the standard AWS variables, plus `VITRUVIO_SERVER_S3_ENDPOINT` for a compatible store.
 - **Signing, for governed brains**: the worker needs an SSH agent. Mount the socket and point `SSH_AUTH_SOCK` at
   it. On Linux: `-v "$SSH_AUTH_SOCK:/ssh-agent" -e SSH_AUTH_SOCK=/ssh-agent`. On macOS Docker Desktop the host

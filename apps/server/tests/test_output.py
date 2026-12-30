@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import random
 import re
 import threading
 from collections.abc import Iterator
@@ -37,6 +38,8 @@ class Registry(ThreadingHTTPServer):
         self.blobs: dict[tuple[str, str], bytes] = {}
         self.manifests: dict[tuple[str, str], bytes] = {}
         self.uploads: dict[str, bytes] = {}
+        self.failing: list[str] = []
+        """The methods to refuse once with a 503, when an upload uses them."""
         self.writes: list[tuple[str, str]] = []
         """Every accepted write, as (repository, token)."""
 
@@ -70,6 +73,9 @@ class Handler(BaseHTTPRequestHandler):
             realm = f'Bearer realm="http://{self.server.host}/token",service="r",scope="repository:{repository}:pull"'
             return self._reply(401, Www_Authenticate=realm)
         assert match
+        if self.command in self.server.failing:
+            self.server.failing.remove(self.command)
+            return self._reply(503)
         if action == "push":
             self.server.writes.append((repository, token))
         kind, name = match[2], match[3]
@@ -289,6 +295,35 @@ async def test_a_malformed_output_repository_is_refused_by_name(
     assert response.status_code == 400
     assert response.json()["error"]["message"].startswith("output.repository: ")
     assert client.keys("*") == []
+
+
+@pytest.mark.parametrize("method", ["POST", "PATCH"])
+def test_an_upload_the_registry_refuses_for_a_moment_can_be_repeated(
+    registry: Registry, tmp_path: Path, method: str
+) -> None:
+    from vitruvio.kernel import Secret, VitruvioError
+    from vitruvio.runtime.registry import delegated_bearer
+
+    brain = BrainService(resolve(brain=tmp_path / "other", actor_id="other@example.org", require_layout=False))
+    brain.init(write_config=False)
+    brain.register(
+        Evidence.from_bytes(
+            b"# Other\n" + random.Random(1).randbytes(3 << 20).hex().encode(),
+            origin="test:other",
+            media_type="text/markdown",
+        )
+    )
+    target = f"{registry.host}/drafts/alice"
+    scope = delegated_bearer.set((target, Secret("drafter", "test")))
+    registry.failing = [method]
+    try:
+        with pytest.raises(VitruvioError) as caught:
+            brain.push(target, tag="v1", insecure=True)
+        assert caught.value.retryable
+        assert registry.failing == []
+        brain.push(target, tag="v1", insecure=True)
+    finally:
+        delegated_bearer.reset(scope)
 
 
 def test_an_expired_output_token_stops_the_job_before_its_work() -> None:
