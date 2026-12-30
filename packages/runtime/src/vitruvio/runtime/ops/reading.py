@@ -29,6 +29,7 @@ BATCH = 8
 """Pages drawn, read and kept at a time. An interruption costs one batch, and no more than this is held as pictures."""
 
 BEYOND = "over-max-pages"
+NO_TEXT_NOW = "Read again, and no text was found"
 REMOVED = "removed"
 """Somebody dropped or redacted what was read from the page. Reading it again would bring it back."""
 
@@ -44,6 +45,8 @@ class Passage:
     standing: bool
     dropped: bool
     redacted: bool
+    withdrawn: bool = False
+    """Out of force by somebody's decision, and not because the place was read again."""
 
     @property
     def by_model(self) -> bool:
@@ -70,6 +73,23 @@ class Batch:
     problem: str | None = None
 
 
+def _originals(brain: Any, source: str) -> tuple[str, list[Any]]:
+    """The digest of a document, and every canonical block that holds it: another view of the same file is another."""
+    canonical = brain.module(coerce_memory_type("canonical"))
+    blob = str(getattr(canonical.get(block_id(source)), "blob", ""))
+    readable = (identity for identity in canonical.block_ids if brain.store.is_resolvable(identity))
+    return blob, [identity for identity in readable if str(getattr(canonical.get(identity), "blob", "")) == blob]
+
+
+def _emptied(brain: Any) -> set[Any]:
+    """The blocks demoted because their place was read again and held no text."""
+    provenance = brain.module(coerce_memory_type("provenance"))
+    records = [
+        provenance.get(identity).record for identity in provenance.block_ids if brain.store.is_resolvable(identity)
+    ]
+    return {record.block for record in records if getattr(record, "reason", None) == NO_TEXT_NOW}
+
+
 def passages_of(session: BrainSession, source: str) -> dict[str, list[Passage]]:
     """Every passage that cites a document, by locator, those no longer in force included."""
     from boltzmann.module.ledger import Ledger
@@ -77,9 +97,9 @@ def passages_of(session: BrainSession, source: str) -> dict[str, list[Passage]]:
     brain = session.brain(Capability.RETRIEVE)
     modules = brain.modules()
     ledger = Ledger.of(modules)
-    blob = ""
+    blob, originals = _originals(brain, source)
     found: dict[str, list[Passage]] = {}
-    for identity in ledger.dependents.get(block_id(source), set()):
+    for identity in set().union(*(ledger.dependents.get(original, set()) for original in originals)):
         producer = ledger.producers.get(identity)
         redacted = brain.store.has(identity) and not brain.store.is_resolvable(identity)
         module = next((item for item in modules.values() if identity in item), None)
@@ -89,12 +109,11 @@ def passages_of(session: BrainSession, source: str) -> dict[str, list[Passage]]:
         # Whatever was redacted at a place counts, because its content no longer says what it was.
         if producer is not None and producer.id != "vitruvio.passages" and not redacted:
             continue
-        if producer is None and not redacted:
-            # A record with a collaborator names no producer. The subject of a passage is computed from its text and
-            # its original, so it says what this is.
-            blob = blob or str(getattr(brain.module(coerce_memory_type("canonical")).get(block_id(source)), "blob", ""))
-            if payload.get("subject") != passage_subject(blob, str(payload.get("statement"))):
-                continue
+        # A record with a collaborator names no producer. The subject of a passage is computed from its text and its
+        # original, so it says what this is.
+        subject = passage_subject(blob, str(payload.get("statement")))
+        if producer is None and not redacted and payload.get("subject") != subject:
+            continue
         found.setdefault(ledger.locators.get(identity, ""), []).append(
             Passage(
                 identity=identity,
@@ -105,6 +124,12 @@ def passages_of(session: BrainSession, source: str) -> dict[str, list[Passage]]:
                 redacted=redacted,
             )
         )
+    passages = {item.identity: item for items in found.values() for item in items}
+    demoted = passages.keys() & ledger.demoted
+    emptied = _emptied(brain) if demoted else set()
+    for identity, item in passages.items():
+        successors = ledger.successors_of(identity)
+        item.withdrawn = bool(successors - passages.keys()) or identity in demoted - emptied
     return found
 
 
@@ -113,7 +138,8 @@ def relabelled(held: dict[str, list[Passage]], item: dict[str, Any]) -> dict[str
     The same passage under a label that lets it be in force.
 
     A block is its content, and one that lost its precedence never recovers it. Words that come back after another
-    reading replaced them, and words a person confirms after a model read them, need a block of their own.
+    reading replaced them, and words a person confirms after a model read them, need a block of their own. Words that
+    somebody corrected or demoted stay as that person left them.
 
     Args:
         held (dict[str, list[Passage]]): From :func:`passages_of`, before anything is committed.
@@ -137,7 +163,11 @@ def relabelled(held: dict[str, list[Passage]], item: dict[str, Any]) -> dict[str
             return {**item, "payload": {**payload, "label": passage.payload["label"]}}
     if not same:
         return item
-    return {**item, "payload": {**payload, "label": f"{label}, reading {len(same) + 1}"}}
+    for passage in same:
+        if passage.withdrawn:
+            return {**item, "payload": {**payload, "label": passage.payload["label"]}}
+    # Counting what was dropped too, so a number is never used twice.
+    return {**item, "payload": {**payload, "label": f"{label}, reading {len(held[item['locator']]) + 1}"}}
 
 
 def _fingerprint(texts: Iterable[str]) -> str:
@@ -178,7 +208,7 @@ def retire(session: BrainSession, source: str, readings: Iterable[tuple[str, str
                     str(successor.identity), superseded=str(old.identity), memory_type=kind, reason="Updated rendition"
                 )
             else:
-                retention.demote(str(old.identity), memory_type=kind, reason="Read again, and no text was found")
+                retention.demote(str(old.identity), memory_type=kind, reason=NO_TEXT_NOW)
             count += 1
     return count
 
@@ -254,10 +284,17 @@ class PageReader:
             return "held"
         if seen is None:
             return None
-        if standing:
-            # The note is shared by the branches of a brain, so it only counts while the words it speaks of are here.
-            return "held" if _fingerprint(str(item.payload["statement"]) for item in standing) == seen else None
-        return REMOVED if any(item.dropped for item in items) else None
+        # The note is shared by the branches of a brain, so it only counts while the words it speaks of are here, in
+        # force or not, or were here until somebody dropped them.
+        if any(item.dropped for item in items):
+            return "held" if standing else REMOVED
+        readings: dict[tuple[str | None, str], list[Passage]] = {}
+        for item in sorted(items, key=lambda item: item.part):
+            reading = str(item.payload.get("label")).partition(", reading ")[2]
+            readings.setdefault((item.producer, reading), []).append(item)
+        found = [standing, *readings.values()]
+        same = any(_fingerprint(str(item.payload["statement"]) for item in items) == seen for items in found)
+        return "held" if same else None
 
     def _repaired(self, standing: list[Passage]) -> list[Passage]:
         """Finish what an interruption left between keeping a reading and retiring the one before it."""

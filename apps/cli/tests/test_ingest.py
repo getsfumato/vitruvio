@@ -426,7 +426,7 @@ class TestDocuments:
         pictured = {"problem": None, "count": 1, "unread": [{"number": 1, "reason": "picture"}]}
         assert not _without_text(pictured)
         assert _without_text({**pictured, "unread": [{"number": 1, "reason": "no-text"}]})
-        assert any("may hold text" in line for line in payload["warnings"])
+        assert any("may hold" in line for line in payload["warnings"])
         assert any("no Markdown headings" in line for line in payload["warnings"])
 
     @pytest.mark.parametrize("case", UNREADABLE)

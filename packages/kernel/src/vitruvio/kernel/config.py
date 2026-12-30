@@ -496,8 +496,13 @@ class OcrSpec(BaseModel):
         if self.base_url is not None:
             if self.provider not in {"ollama", "openai-compatible"}:
                 raise ValueError(f"base_url does not apply to {self.provider}; use provider openai-compatible")
-            parts = urlsplit(self.base_url)
-            if parts.scheme not in {"http", "https"} or not parts.hostname:
+            try:
+                parts = urlsplit(self.base_url)
+                # A port that is no number and a name with an empty label only fail once they are asked for.
+                usable = bool(parts.hostname and parts.hostname.encode("idna")) and parts.port != 0
+            except ValueError:
+                usable = False
+            if not usable or parts.scheme not in {"http", "https"} or re.search(r"[\s\x00-\x1f\x7f]", self.base_url):
                 raise ValueError("base_url must be an http or https address")
             if parts.username or parts.password or parts.query or parts.fragment:
                 raise ValueError("base_url must not contain credentials, query parameters or a fragment")

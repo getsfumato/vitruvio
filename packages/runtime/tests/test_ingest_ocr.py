@@ -347,6 +347,82 @@ def test_words_that_come_back_are_in_force_again(service: Callable[..., BrainSer
         assert text in str(hit)
 
 
+@pytest.mark.parametrize("how", ["demote", "supersede"])
+def test_repeating_a_rendition_keeps_a_persons_correction(
+    service: Callable[..., BrainService], provider: Provider, how: str
+) -> None:
+    brain = service(None)
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    supply(brain, source, "zanzibar owes 100")
+    brain.index_build()
+    [hit] = brain.search("zanzibar", mode="lexical")["matches"]
+    if how == "demote":
+        brain.demote(hit["block_id"], memory_type="semantic", reason="misread")
+    else:
+        note = Evidence.from_bytes(b"# Debt\n\nThe page says 700.\n", origin="note", media_type="text/markdown")
+        brain.ingest_run(note, proposer="structure")
+        brain.index_build()
+        fixed = next(hit for hit in brain.search("700", mode="lexical")["matches"] if hit["memory_type"] == "semantic")
+        brain.supersede(fixed["block_id"], superseded=hit["block_id"], memory_type="semantic")
+    supply(brain, source, "zanzibar owes 100")
+    assert ocr_blocks(brain) == []
+
+
+@pytest.mark.parametrize("redacted", [False, True])
+def test_a_page_supplied_for_another_view_of_the_file_is_not_sent(
+    service: Callable[..., BrainService], provider: Provider, redacted: bool
+) -> None:
+    brain = service(None)
+    data = (DOCUMENTS / "mixed.pdf").read_bytes()
+    older = Evidence.from_bytes(data, origin="test", media_type=PDF, normalize_with="none")
+    source = brain.register(older)["block_id"]
+    supply(brain, source, "zanzibar by hand")
+    brain.index_build()
+    if redacted:
+        [hit] = brain.search("zanzibar", mode="lexical")["matches"]
+        brain.redact(hit["block_id"], memory_type="semantic", reason="personal data")
+    result = service().ingest_run(evidence())
+    assert result["registration"]["block_id"] != source
+    assert result["document"]["unread"] == ([{"number": 2, "reason": "removed"}] if redacted else [])
+    assert provider.calls == 0
+
+
+def test_returning_to_a_model_that_agreed_with_another_pays_nothing(
+    service: Callable[..., BrainService], provider: Provider
+) -> None:
+    service("first").ingest_run(evidence())
+    service("second").ingest_run(evidence())
+    provider.text = "zanzibar, third reading"
+    service("third").ingest_run(evidence())
+    assert service("second").ingest_run(evidence())["document"]["ocr"]["held"] == [2]
+    assert provider.calls == 3
+
+
+def test_a_part_somebody_dropped_stays_out(service: Callable[..., BrainService], provider: Provider) -> None:
+    provider.text = "zanzibar word " * 900
+    service("first").ingest_run(evidence())
+    brain = service("second")
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    parts = passages_of(brain.session, source)["page=2"]
+    assert len(parts) > 1
+    brain.drop([str(parts[0].identity)], memory_type="semantic", reason="misread")
+    service("second").ingest_run(evidence())
+    assert provider.calls == 2
+
+
+def test_the_number_of_a_reading_is_not_used_twice(service: Callable[..., BrainService], provider: Provider) -> None:
+    brain = service(None)
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    for text in ("zanzibar a", "zanzibar b", "zanzibar a"):
+        supply(brain, source, text)
+    [current] = [item for item in passages_of(brain.session, source)["page=2"] if item.standing]
+    brain.drop([str(current.identity)], memory_type="semantic", reason="misread")
+    for text in ("zanzibar b", "zanzibar a"):
+        supply(brain, source, text)
+    [current] = [item for item in passages_of(brain.session, source)["page=2"] if item.standing]
+    assert current.payload["statement"] == "zanzibar a"
+
+
 def test_words_a_person_confirms_are_no_longer_the_models(
     service: Callable[..., BrainService], provider: Provider
 ) -> None:

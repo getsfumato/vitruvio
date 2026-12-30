@@ -216,6 +216,9 @@ class TestConfiguration:
             {"provider": "openai", "model": "m", "base_url": "https://elsewhere.example/v1"},
             {"provider": "ollama", "base_url": "https://user:pass@example.com/v1"},
             {"provider": "ollama", "base_url": "file:///etc/passwd"},
+            {"provider": "ollama", "base_url": "http://localhost:1143a/v1"},
+            {"provider": "ollama", "base_url": "http://a..b/v1"},
+            {"provider": "ollama", "base_url": "https://example.com\n/v1"},
             {"max_pages": 0},
         ],
     )
