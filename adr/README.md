@@ -39,3 +39,4 @@ of the series is the reasoning, and deleting a mistake deletes the reasoning tha
 | [0028](0028-multimodal-evidence.md) | Located evidence for audio, documents and images |
 | [0029](0029-empireo-cli.md) | Optional Empireo login |
 | [0033](0033-guided-setup.md) | Guided setup: what is asked, what is written, and what is never chosen for you |
+| [0034](0034-documents-as-evidence.md) | PDF and Word as evidence: what a library reads, and what it reports instead of guessing |

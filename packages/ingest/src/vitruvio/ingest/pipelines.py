@@ -402,7 +402,7 @@ class PdfTextPipeline:
             import pypdfium2
         except ImportError as error:  # pragma: no cover - depends on the installed extras
             raise RuntimeError(
-                "the pdf-text pipeline needs pypdfium2; install the [vision] extra, or register the PDF without "
+                "the pdf-text pipeline needs pypdfium2; reinstall vitruvio-ingest, or register the PDF without "
                 "--normalize-with and let a proposer read the original"
             ) from error
 
@@ -445,14 +445,24 @@ class PdfTextPipeline:
         return f"<PdfTextPipeline {self.NAME}/{self.VERSION} available={self.available}>"
 
 
-BUILTIN: tuple[object, ...] = (
-    TextPipeline(),
-    MarkdownPipeline(),
-    HtmlPipeline(),
-    SvgTextPipeline(),
-    JsonPipeline(),
-    PdfTextPipeline(),
-)
+def _builtin() -> tuple[object, ...]:
+    # Imported here because the document pipelines share this module's folding rules.
+    from vitruvio.ingest.documents import PdfMarkdownPipeline, WordMarkdownPipeline
+
+    return (
+        TextPipeline(),
+        MarkdownPipeline(),
+        HtmlPipeline(),
+        SvgTextPipeline(),
+        JsonPipeline(),
+        # Before `pdf-text`, because `suggest` takes the first that applies. That one stays for the views it made.
+        PdfMarkdownPipeline(),
+        WordMarkdownPipeline(),
+        PdfTextPipeline(),
+    )
+
+
+BUILTIN: tuple[object, ...] = _builtin()
 """Every pipeline vitruvio ships, as singletons.
 
 Singletons because the SDK's registry refuses a second, *different* pipeline under an existing name -- a name and

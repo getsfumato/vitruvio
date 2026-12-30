@@ -177,7 +177,28 @@ class FetchOps:
             "outcome": "duplicate" if registration.duplicate else "registered",
             "block": str(registration.block_id),
             "size": len(data),
+            "document": self._account(data, media_type, spec.normalize_with),
         }
+
+    @staticmethod
+    def _account(data: bytes, media_type: str, pipeline: str | None) -> dict[str, Any] | None:
+        """What the view of a PDF or Word file could not include. The view was just made, so this reads nothing again."""
+        from vitruvio.ingest import documents
+
+        kind = documents.base_type(media_type)
+        if kind == documents.LEGACY_WORD:
+            return documents.unread_account(documents.LEGACY_WORD_PROBLEM)
+        if kind not in {documents.PDF, documents.WORD}:
+            return None
+        if pipeline is None:
+            name = "pdf-markdown" if kind == documents.PDF else "docx-markdown"
+            return documents.unread_account(
+                f'the source declares no pipeline; normalize_with = "{name}" reads this file, in a source that '
+                "matches no other type, because it applies to every file of the source"
+            )
+        if pipeline not in documents.PIPELINES:
+            return None
+        return documents.extract(data, media_type).report()
 
     @staticmethod
     def _tombstoned(brain: Brain, data: bytes) -> str | None:

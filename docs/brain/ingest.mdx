@@ -9,7 +9,7 @@ The protocol's rule is *the model proposes; the protocol governs what is stored*
 DAG.
 
 ```bash
-vitruvio source register paper.pdf --media-type application/pdf --normalize-with pdf-text
+vitruvio source register paper.pdf
 vitruvio task define <BLOCK_ID> --allowed semantic --allowed procedural --task-id batch-01 --json | jq .data > task.json
 vitruvio task schema --task task.json --json | jq .data > schema.json
 #   ... the model writes candidates.json against that schema ...
@@ -53,6 +53,9 @@ both a real answer for structured documents and the right thing to build the res
 
 It also tracks code fences, because `# do the thing` inside a fenced block looks exactly like an H1, and a proposer
 that reads it as one produces a semantic block asserting a shell comment.
+
+PDF and Word files go through the same command. Their text is extracted on this machine, and the result names the pages
+that have none, such as scans. See [PDF and Word](/sources/registering-evidence#pdf-and-word).
 
 `--dry-run` first, always, against a new kind of document.
 

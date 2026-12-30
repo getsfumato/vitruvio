@@ -4,7 +4,7 @@ description: "Media types, normalized views, and why images have no pipeline."
 ---
 
 ```bash
-vitruvio source register paper.pdf --media-type application/pdf --normalize-with pdf-text
+vitruvio source register paper.pdf
 vitruvio source register notes.md --origin "https://example.com/notes" --license CC-BY-4.0
 vitruvio source replace paper-v2.pdf --supersedes <BLOCK_ID>
 ```
@@ -72,7 +72,34 @@ vitruvio ingest pipelines
 | `html-text` | text/html, application/xhtml+xml |
 | `svg-text` | image/svg+xml |
 | `json-canonical` | application/json and the `+json` family |
-| `pdf-text` | application/pdf — needs `[vision]` |
+| `pdf-markdown` | application/pdf |
+| `docx-markdown` | Word `.docx` |
+| `pdf-text` | application/pdf, only when named: `pdf-markdown` replaced it |
+
+### PDF and Word
+
+`pdf-markdown` recovers headings and starts each page with `[page N]`. `docx-markdown` keeps headings, lists and tables,
+and leaves `[image N]` where a picture stands. A merged cell is repeated in every place it covers. Headers, footers,
+comments and list numbers are left out, and so are the sticky notes of a PDF. The original file is always the evidence; the view is only its text.
+
+Neither reads pictures of text. A page that also holds a large picture keeps its text and is still listed. A
+small picture, or one with text over it, may not be. The result says
+what may be missing, in `document`:
+
+```json
+{"unit": "page", "count": 12, "unread": [{"number": 7, "reason": "scanned"}], "omitted": [], "problem": null}
+```
+
+`omitted` counts what a Word file shows and the view cannot hold: charts, drawings, equations, symbols and embedded documents.
+
+A file that cannot be read at all, because it is damaged, encrypted, an old `.doc` or has over 24 MiB of XML, is registered without a view, and
+`problem` says why. If you named the pipeline, the command fails instead. A declared source always names
+its own: without `normalize_with` it makes no view and says so. `source register` makes no view for a file over 16 MiB;
+`ingest run` does.
+
+A PDF or Word file registered by an earlier version, with a `pdf-text` view or with none, becomes a second block when you
+register it again, because the view is part of the block's identity. Use `source replace`, or keep the old one with `--normalize-with pdf-text` or
+`--normalize-with none`.
 
 Because a view is evidence, one requirement dominates every implementation choice: **the same input and the same
 pipeline version must produce identical bytes on every machine.** Which is why:

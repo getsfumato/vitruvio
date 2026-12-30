@@ -14,7 +14,7 @@ honest baseline — every claim it makes is text that was in the source, so it c
 from __future__ import annotations
 
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Any
 
 from cyclopts import App, Parameter
 from rich.text import Text
@@ -131,12 +131,22 @@ def run(
         if entry["status"] != "validated":
             for issue in entry.get("issues", []):
                 console.warn(f"{entry['status']}: {issue['code']}: {issue['detail']}")
-    if result["proposed"] == 0:
+    document = result["document"]
+    for line in render.document_warnings(document):
+        console.warn(line)
+    # A file without any text has just been explained.
+    if result["proposed"] == 0 and not (document and _without_text(document)):
         console.warn(
             "the proposer found nothing to propose. For `structure` that means the document has no Markdown "
             "headings with content under them; a model proposer would read it differently"
         )
     return console.emit("ingest.run", result, view=render.fields(pairs))
+
+
+def _without_text(document: dict[str, Any]) -> bool:
+    """Whether nothing of a document could be read. A page listed for a picture on it has text besides."""
+    unread = [item for item in document["unread"] if item["reason"] != "picture"]
+    return bool(document["problem"]) or 0 < document["count"] == len(unread)
 
 
 @app.command(name="pipelines")
@@ -148,7 +158,7 @@ def pipelines() -> ExitCode:
     pipeline for raster images: a re-encode is not reproducible across library versions, and vision embeddings read
     the original blob instead.
 
-    `pdf-text` is listed as unavailable rather than hidden when the `[vision]` extra is not installed.
+    `pdf-text` runs only when named: `pdf-markdown` replaced it.
     """
     console = current().console
     result = current().service().pipelines()

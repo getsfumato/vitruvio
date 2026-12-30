@@ -31,6 +31,10 @@ EXTRA_MEDIA_TYPES = {
     ".yaml": "application/yaml",
     ".yml": "application/yaml",
     ".toml": "application/toml",
+    # Named here because `mimetypes` reads them from the operating system, and a slim container has no such table.
+    ".pdf": "application/pdf",
+    ".doc": "application/msword",
+    ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
     ".webp": "image/webp",
     ".avif": "image/avif",
 }

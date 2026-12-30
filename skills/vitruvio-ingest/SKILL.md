@@ -171,6 +171,9 @@ worth knowing:
   the pipelines are conservative and why the version is recorded in provenance.
 - **Raster images have no pipeline**, deliberately: a re-encode is not reproducible across library versions. SVG
   does, because it is text and its labels are the signal.
+- **PDF and Word files have one** (`pdf-markdown`, `docx-markdown`). Read `document` in the result: `unread` numbers the
+  pages or pictures without readable text, and `problem` says why a file has no view at all. Tell the user. Never
+  present the document as fully read when either says otherwise.
 
 ## When the evidence arrives on its own
 

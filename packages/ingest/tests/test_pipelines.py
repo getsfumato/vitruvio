@@ -131,28 +131,20 @@ class TestDispatch:
             ("text/html", "html-text"),
             ("image/svg+xml", "svg-text"),
             ("application/vnd.api+json", "json-canonical"),
-            ("application/pdf", None),
+            ("application/pdf", "pdf-markdown"),
             ("image/png", None),
         ],
     )
     def test_the_suggested_pipeline(self, media_type: str, expected: str | None) -> None:
-        """`application/pdf` suggests a view only when the [vision] extra is installed -- so what it suggests is
-        derived from that rather than pinned. `image/png` suggests nothing anywhere: a re-encode is not
-        reproducible, so a raster image has no view and vision embeddings read the original blob.
-
-        The guard used to read `if expected == "pdf-text"`, which no row ever set, so it never fired: the case was
-        pinned to `None` and the suite failed on any machine that *did* have the extra. A conditional expectation
-        that cannot fire is the same as no conditional at all.
-        """
-        if media_type == "application/pdf":
-            expected = "pdf-text" if PdfTextPipeline().available else None
+        """`image/png` suggests nothing anywhere: a re-encode is not reproducible, so a raster image has no view and
+        vision embeddings read the original blob. A PDF suggests the same view with the [vision] extra and without."""
         assert suggest(media_type) == expected
 
     def test_media_type_parameters_are_ignored(self) -> None:
         assert TextPipeline().accepts("text/plain; charset=iso-8859-1")
 
     def test_describe_reports_an_unavailable_pipeline_rather_than_hiding_it(self) -> None:
-        """ "Why did my PDF not get a view" needs an answer that names the install."""
+        """A view `pdf-text` made can only be reproduced where it can run, so its absence is said."""
         records = {str(item["name"]): item for item in describe()}
         assert "pdf-text" in records
         assert records["pdf-text"]["available"] is PdfTextPipeline().available

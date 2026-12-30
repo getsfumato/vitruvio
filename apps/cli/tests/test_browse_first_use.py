@@ -104,6 +104,21 @@ class TestAnEmptyBrain:
             assert app.service is not None
             assert app.service.search("refraction", limit=5)["matches"], "the index was built too"
 
+    async def test_a_file_search_cannot_read_is_not_called_searchable(self, made: Outcome, tmp_path: Path) -> None:
+        app = browser(made)
+        async with app.run_test(size=(120, 34)) as pilot:
+            await settle(pilot)
+            await pilot.press("a")
+            await settle(pilot)
+            screen = shown(app, AddScreen)
+            old = tmp_path / "notes" / "old.doc"
+            old.write_bytes(b"\xd0\xcf\x11\xe0")
+            screen.take(old)
+            await pilot.press("ctrl+n")
+            await settle(pilot)
+            assert "save the file as .docx" in screen.chosen[old][1]
+            assert "searched now" not in str(screen.query_one("#add-status", Static).content)
+
     async def test_one_bad_file_does_not_stop_the_others(self, made: Outcome, tmp_path: Path) -> None:
         app = browser(made)
         async with app.run_test(size=(120, 34)) as pilot:

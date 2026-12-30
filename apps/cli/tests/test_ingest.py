@@ -8,11 +8,13 @@ malformed proposal is exit 7 (repair it), and everything else is not the proposa
 from __future__ import annotations
 
 import json
+import zipfile
 from pathlib import Path
 from typing import Any
 
 import pytest
 
+from vitruvio.cli.commands.ingest import _without_text
 from vitruvio.cli.main import main
 from vitruvio.kernel import ExitCode
 
@@ -62,7 +64,16 @@ class TestPipelines:
         code, payload = envelope(capsys, "--brain", str(brain), "ingest", "pipelines")
         assert code == ExitCode.OK
         names = {item["name"] for item in payload["data"]["pipelines"]}
-        assert {"text", "markdown", "html-text", "svg-text", "json-canonical", "pdf-text"} <= names
+        assert {
+            "text",
+            "markdown",
+            "html-text",
+            "svg-text",
+            "json-canonical",
+            "pdf-text",
+            "pdf-markdown",
+            "docx-markdown",
+        } <= names
 
 
 class TestIngestRun:
@@ -361,3 +372,109 @@ def test_passage_command(capsys: pytest.CaptureFixture[str], brain: Path, tmp_pa
     code, result = envelope(capsys, *args, "ingest", "passages", block, str(path), "--reviewed")
     assert code == ExitCode.OK
     assert result["data"]["committed"] == 1
+
+
+DOCUMENTS = Path(__file__).parents[3] / "tests" / "fixtures" / "documents"
+
+
+UNREADABLE = [
+    ("broken.pdf", b"%PDF-1.7 and nothing more", "PDF"),
+    ("broken.docx", b"not an archive", "damaged or protected"),
+    ("old.doc", b"\xd0\xcf\x11\xe0", "save the file as .docx"),
+]
+
+
+class TestDocuments:
+    """PDF and Word files, through the command a person types."""
+
+    @staticmethod
+    def run(capsys: pytest.CaptureFixture[str], brain: Path, path: Path, *extra: str) -> tuple[int, dict[str, Any]]:
+        return envelope(capsys, "--brain", str(brain), "--empty-assisted-by", "ingest", "run", str(path), *extra)
+
+    def test_a_pdf_becomes_searchable_and_names_the_page_it_could_not_read(
+        self, capsys: pytest.CaptureFixture[str], brain: Path
+    ) -> None:
+        code, payload = self.run(capsys, brain, DOCUMENTS / "mixed.pdf")
+        assert code == ExitCode.OK
+        assert payload["data"]["pipeline"] == "pdf-markdown"
+        assert payload["data"]["proposed"] == 2
+        document = payload["data"]["document"]
+        assert (document["unit"], document["count"], document["problem"]) == ("page", 3, None)
+        assert [item["number"] for item in document["unread"]] == [2]
+        assert any("page 2 of 3 may hold text" in line for line in payload["warnings"])
+
+        _, found = envelope(capsys, "--brain", str(brain), "search", "quarterly report")
+        assert found["data"]["matches"]
+
+    def test_a_word_file_proposes_its_sections(self, capsys: pytest.CaptureFixture[str], brain: Path) -> None:
+        code, payload = self.run(capsys, brain, DOCUMENTS / "plan.docx")
+        assert code == ExitCode.OK
+        assert payload["data"]["pipeline"] == "docx-markdown"
+        assert payload["data"]["proposed"] == 1
+        assert payload["data"]["document"]["unread"] == [{"number": 1, "reason": "picture"}]
+
+    def test_a_warning_does_not_hide_why_nothing_was_proposed(
+        self, capsys: pytest.CaptureFixture[str], brain: Path, tmp_path: Path
+    ) -> None:
+        plain = tmp_path / "plain.docx"
+        with zipfile.ZipFile(DOCUMENTS / "plan.docx") as held, zipfile.ZipFile(plain, "w") as out:
+            for name in held.namelist():
+                out.writestr(name, held.read(name).replace(b"pStyle", b"noStyle"))
+        code, payload = self.run(capsys, brain, plain)
+        assert code == ExitCode.OK
+        assert payload["data"]["proposed"] == 0
+        pictured = {"problem": None, "count": 1, "unread": [{"number": 1, "reason": "picture"}]}
+        assert not _without_text(pictured)
+        assert _without_text({**pictured, "unread": [{"number": 1, "reason": "no-text"}]})
+        assert any("may hold text" in line for line in payload["warnings"])
+        assert any("no Markdown headings" in line for line in payload["warnings"])
+
+    @pytest.mark.parametrize("case", UNREADABLE)
+    def test_a_file_that_cannot_be_read_is_kept_without_a_view(
+        self,
+        capsys: pytest.CaptureFixture[str],
+        brain: Path,
+        tmp_path: Path,
+        case: tuple[str, bytes, str],
+    ) -> None:
+        name, content, why = case
+        path = tmp_path / name
+        path.write_bytes(content)
+        code, payload = self.run(capsys, brain, path)
+        assert code == ExitCode.OK
+        assert payload["data"]["registration"]["block_id"]
+        assert payload["data"]["pipeline"] is None
+        assert payload["data"]["proposed"] == 0
+        assert why in payload["data"]["document"]["problem"]
+
+    def test_a_pipeline_that_was_named_fails_rather_than_giving_way(
+        self, capsys: pytest.CaptureFixture[str], brain: Path, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "broken.pdf"
+        path.write_bytes(b"%PDF-1.7 and nothing more")
+        code, payload = self.run(capsys, brain, path, "--normalize-with", "pdf-markdown")
+        assert code != ExitCode.OK
+        assert payload["error"]["code"]
+
+    def test_registering_a_scan_says_so(self, capsys: pytest.CaptureFixture[str], brain: Path) -> None:
+        _, payload = envelope(capsys, "--brain", str(brain), "source", "register", str(DOCUMENTS / "scan.pdf"))
+        assert payload["data"]["document"]["count"] == 1
+        assert any("page 1 of 1" in line for line in payload["warnings"])
+
+    def test_a_file_too_large_to_extract_while_registering_says_so(
+        self, capsys: pytest.CaptureFixture[str], brain: Path, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "large.pdf"
+        path.write_bytes((DOCUMENTS / "mixed.pdf").read_bytes() + b"\n%" + b"x" * (17 << 20))
+        _, payload = envelope(capsys, "--brain", str(brain), "source", "register", str(path))
+        assert payload["data"]["pipeline"] is None
+        assert any("16 MiB" in line for line in payload["warnings"])
+
+    def test_a_scan_is_never_sent_to_a_model_that_would_read_page_numbers(
+        self, capsys: pytest.CaptureFixture[str], brain: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("httpx.post", lambda *_args, **_kwargs: pytest.fail("called"))
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+        code, payload = self.run(capsys, brain, DOCUMENTS / "scan.pdf", "--proposer", "anthropic")
+        assert code == ExitCode.OK
+        assert payload["data"]["proposer"] == "structure"

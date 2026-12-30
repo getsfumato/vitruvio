@@ -22,7 +22,36 @@ from vitruvio.runtime.session import BrainSession
 _Input = TypeVar("_Input", Evidence, StagedEvidence)
 
 
-def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any]:
+def _document(evidence: _Input, pipeline: str | None) -> tuple[str | None, dict[str, Any] | None]:
+    """
+    What a PDF or Word file holds that its view will not, and the pipeline left once that is known.
+
+    A document no library can read is still evidence, so a pipeline nobody named gives way to registering the
+    original alone. One that was named is an instruction, and its failure is the caller's to see.
+
+    Returns:
+        tuple[str | None, dict[str, Any] | None]: The pipeline to run, and the account of the document, ``None``
+        for anything that is not one.
+    """
+    from vitruvio.ingest import documents
+
+    kind = documents.base_type(evidence.media_type)
+    if kind not in {documents.PDF, documents.WORD, documents.LEGACY_WORD}:
+        return pipeline, None
+    if kind == documents.LEGACY_WORD:
+        return pipeline, documents.unread_account(documents.LEGACY_WORD_PROBLEM)
+    if pipeline not in documents.PIPELINES:
+        return pipeline, None
+    try:
+        data = evidence.path.read_bytes() if isinstance(evidence, StagedEvidence) else evidence.data
+        return pipeline, documents.extract(data, kind).report()
+    except documents.DocumentUnreadableError as error:
+        if evidence.normalize_with is not None:
+            raise
+        return None, documents.unread_account(error.message)
+
+
+def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any, dict[str, Any] | None]:
     """
     Bound the evidence and turn it into a registration request.
 
@@ -35,8 +64,8 @@ def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any]:
         config (ResolvedConfig): For the actor, and for the declared size ceiling.
 
     Returns:
-        tuple[Evidence, Any]: The bounded evidence, and the ``RegistrationRequest`` describing it. The pipeline
-        that will run is the request's ``normalize_with``.
+        tuple[Evidence, Any, dict[str, Any] | None]: The bounded evidence, the ``RegistrationRequest`` describing
+        it, and the account of a PDF or Word file. The pipeline that will run is the request's ``normalize_with``.
     """
     from boltzmann.ingest.register import RegistrationRequest
 
@@ -47,8 +76,17 @@ def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any]:
     if isinstance(bounded, StagedEvidence) and bounded.size > 16 * MIB and pipeline:
         if bounded.normalize_with is not None:
             raise EvidenceRefusedError("explicit normalization exceeds 16 MiB; register the original with none")
+        from vitruvio.ingest import documents
+
+        document = (
+            documents.unread_account("no text is extracted here from a file over 16 MiB; `ingest run` does it")
+            if pipeline in documents.PIPELINES
+            else None
+        )
         pipeline = None
-    return bounded, RegistrationRequest(
+    else:
+        pipeline, document = _document(bounded, pipeline)
+    request = RegistrationRequest(
         media_type=bounded.media_type,
         actor=config.actor(),
         origin=bounded.origin,
@@ -56,6 +94,7 @@ def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any]:
         retention_policy=bounded.retention_policy,
         normalize_with=pipeline,
     )
+    return bounded, request, document
 
 
 class RegistrationOps:
@@ -91,7 +130,7 @@ class RegistrationOps:
             ran -- ``None`` when no view was produced.
         """
         if isinstance(evidence, StagedEvidence):
-            snapshot, request = requested(evidence, self.config)
+            snapshot, request, document = requested(evidence, self.config)
             with self.session.write() as brain, translated(), snapshot.open_verified() as source:
                 register_stream = getattr(brain, "register_stream", None)
                 if register_stream is not None:
@@ -104,10 +143,10 @@ class RegistrationOps:
                 else:
                     raise EvidenceRefusedError("large evidence requires an SDK with register_stream")
         else:
-            bounded, request = requested(evidence, self.config)
+            bounded, request, document = requested(evidence, self.config)
             with self.session.write() as brain, translated():
                 registered = brain.register(bounded.data, request)
-        return {**wire.registration(registered), "pipeline": request.normalize_with}
+        return {**wire.registration(registered), "pipeline": request.normalize_with, "document": document}
 
     def replace(self, evidence: Evidence, *, supersedes: str) -> dict[str, Any]:
         """
@@ -127,10 +166,15 @@ class RegistrationOps:
         """
         from boltzmann.identity.digest import BlockId
 
-        bounded, request = requested(evidence, self.config)
+        bounded, request, document = requested(evidence, self.config)
         with self.session.write() as brain, translated():
             result = brain.replace(bounded.data, request, BlockId.parse(supersedes))
-        return {**wire.registration(result), "supersedes": supersedes, "pipeline": request.normalize_with}
+        return {
+            **wire.registration(result),
+            "supersedes": supersedes,
+            "pipeline": request.normalize_with,
+            "document": document,
+        }
 
     def put_content(self, evidence: Evidence) -> dict[str, Any]:
         """
