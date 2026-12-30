@@ -45,8 +45,12 @@ class Passage:
     standing: bool
     dropped: bool
     redacted: bool
+    corrected: bool = False
+    """Replaced by a block somebody wrote, and not by another reading of the place."""
+    emptied: bool = False
+    """Demoted because its place was read again and held no text."""
     withdrawn: bool = False
-    """Out of force by somebody's decision, and not because the place was read again."""
+    """Corrected, or demoted by somebody."""
 
     @property
     def by_model(self) -> bool:
@@ -128,8 +132,13 @@ def passages_of(session: BrainSession, source: str) -> dict[str, list[Passage]]:
     demoted = passages.keys() & ledger.demoted
     emptied = _emptied(brain) if demoted else set()
     for identity, item in passages.items():
-        successors = ledger.successors_of(identity)
-        item.withdrawn = bool(successors - passages.keys()) or identity in demoted - emptied
+        # What was dropped since replaces nothing. It cannot be told what it was, either.
+        successors = {
+            found for found in ledger.successors_of(identity) if any(found in held for held in modules.values())
+        }
+        item.corrected = bool(successors - passages.keys())
+        item.emptied = identity in emptied
+        item.withdrawn = item.corrected or identity in demoted - emptied
     return found
 
 
@@ -161,7 +170,8 @@ def relabelled(held: dict[str, list[Passage]], item: dict[str, Any]) -> dict[str
     for passage in same:
         if passage.standing and (by_model or not passage.by_model):
             return {**item, "payload": {**payload, "label": passage.payload["label"]}}
-    if not same:
+    # A dropped block no longer says what it held, and these may be its words: its label would not be in force again.
+    if not same and not any(passage.dropped for passage in held.get(item["locator"], [])):
         return item
     for passage in same:
         if passage.withdrawn:
@@ -195,10 +205,18 @@ def retire(session: BrainSession, source: str, readings: Iterable[tuple[str, str
     retention = RetentionOps(session)
     count = 0
     for locator, kind, payloads in readings:
-        standing = [item for item in held.get(locator, []) if item.standing]
+        items = held.get(locator, [])
+        standing = [item for item in items if item.standing]
         current = [item for item in standing if any(payload.items() <= item.payload.items() for payload in payloads)]
-        if len(current) < len(payloads):
-            continue  # Part of the new reading is not in force itself, and half a page must not replace a whole one.
+        rejected = [
+            payload
+            for payload in payloads
+            if any(item.withdrawn and payload.items() <= item.payload.items() for item in items)
+        ]
+        # Part of the new reading is not in force itself, and half a page must not replace a whole one. A part that
+        # somebody corrected is not missing.
+        if len(current) < len(payloads) - len(rejected) or (rejected and not current):
+            continue
         for old in standing:
             if old in current:
                 continue
@@ -278,9 +296,11 @@ class PageReader:
         if any(item.redacted for item in items):
             return REMOVED
         mine = [item for item in items if item.producer == self.reader.producer]
+        corrected = any(item.corrected for item in items)
         if mine:
-            return REMOVED if all(item.dropped for item in mine) else "held"
-        if any(not item.by_model for item in standing) or seen == "":
+            blank = any(item.emptied for item in items)
+            return "held" if standing or corrected or blank else REMOVED
+        if corrected or any(not item.by_model for item in standing) or seen == "":
             return "held"
         if seen is None:
             return None

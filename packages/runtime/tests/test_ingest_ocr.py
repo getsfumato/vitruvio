@@ -347,6 +347,96 @@ def test_words_that_come_back_are_in_force_again(service: Callable[..., BrainSer
         assert text in str(hit)
 
 
+def correct(brain: BrainService) -> str:
+    """Replace the only passage about zanzibar with a block of one's own."""
+    brain.index_build()
+    [hit] = brain.search("zanzibar", mode="lexical")["matches"]
+    note = Evidence.from_bytes(b"# Debt\n\nThe page says 700.\n", origin="note", media_type="text/markdown")
+    brain.ingest_run(note, proposer="structure")
+    brain.index_build()
+    fixed = next(hit for hit in brain.search("700", mode="lexical")["matches"] if hit["memory_type"] == "semantic")
+    brain.supersede(fixed["block_id"], superseded=hit["block_id"], memory_type="semantic")
+    return str(fixed["block_id"])
+
+
+@pytest.mark.parametrize("supplied", [True, False])
+def test_a_page_somebody_corrected_is_not_sent(
+    service: Callable[..., BrainService], provider: Provider, supplied: bool
+) -> None:
+    brain = service(None if supplied else "first")
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    if supplied:
+        supply(brain, source, "zanzibar owes 100")
+    correct(brain)
+    before = provider.calls
+    provider.text = "zanzibar owes 100."
+    brain = service("second")
+    assert brain.ingest_run(evidence())["document"]["unread"] == []
+    assert provider.calls == before
+    assert ocr_blocks(brain) == []
+
+
+@pytest.mark.parametrize("dropped", ["another rendition", "the correction"])
+@pytest.mark.parametrize("assisted_by", [[], ["agent@example.org"]])
+def test_supplying_a_text_again_recovers_it_after_a_drop(
+    service: Callable[..., BrainService], provider: Provider, dropped: str, assisted_by: list[str]
+) -> None:
+    brain = service(None, assisted_by=assisted_by)
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    supply(brain, source, "zanzibar")
+    if dropped == "the correction":
+        wrong = correct(brain)
+    else:
+        supply(brain, source, "nonsense")
+        [current] = [item for item in passages_of(brain.session, source)["page=2"] if item.standing]
+        wrong = str(current.identity)
+    brain.drop([wrong], memory_type="semantic", reason="mistaken")
+    supply(brain, source, "zanzibar")
+    assert ocr_blocks(brain) == ["page=2"]
+
+
+def test_words_whose_old_block_was_dropped_can_be_supplied_again(
+    service: Callable[..., BrainService], provider: Provider
+) -> None:
+    brain = service(None)
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    supply(brain, source, "zanzibar")
+    [old] = passages_of(brain.session, source)["page=2"]
+    supply(brain, source, "nonsense")
+    brain.drop([str(old.identity)], memory_type="semantic", reason="tidying")
+    supply(brain, source, "zanzibar")
+    assert ocr_blocks(brain) == ["page=2"]
+    [current] = [item for item in passages_of(brain.session, source)["page=2"] if item.standing]
+    assert current.payload["statement"] == "zanzibar"
+
+
+def test_a_corrected_part_does_not_keep_the_old_version_of_another(
+    service: Callable[..., BrainService], provider: Provider
+) -> None:
+    brain = service(None)
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    first, second = "zanzibar " + "word " * 1500, "tail " * 700
+    supply(brain, source, first + second)
+    parts = sorted(passages_of(brain.session, source)["page=2"], key=lambda item: item.part)
+    assert len(parts) > 1
+    brain.demote(str(parts[0].identity), memory_type="semantic", reason="misread")
+    supply(brain, source, first + second + "and a new end")
+    standing = [item for item in passages_of(brain.session, source)["page=2"] if item.standing]
+    assert len({item.part for item in standing}) == len(standing)
+    assert any("a new end" in item.payload["statement"] for item in standing)
+
+
+def test_a_page_with_nothing_in_force_is_not_called_held(
+    service: Callable[..., BrainService], provider: Provider
+) -> None:
+    brain = service("first", assisted_by=["agent@example.org"])
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    supply(brain, source, "nonsense")
+    [current] = [item for item in passages_of(brain.session, source)["page=2"] if item.standing]
+    brain.drop([str(current.identity)], memory_type="semantic", reason="mistaken")
+    assert service("first").ingest_run(evidence())["document"]["unread"] == [{"number": 2, "reason": "removed"}]
+
+
 @pytest.mark.parametrize("how", ["demote", "supersede"])
 def test_repeating_a_rendition_keeps_a_persons_correction(
     service: Callable[..., BrainService], provider: Provider, how: str
@@ -354,16 +444,12 @@ def test_repeating_a_rendition_keeps_a_persons_correction(
     brain = service(None)
     source = brain.ingest_run(evidence())["registration"]["block_id"]
     supply(brain, source, "zanzibar owes 100")
-    brain.index_build()
-    [hit] = brain.search("zanzibar", mode="lexical")["matches"]
-    if how == "demote":
-        brain.demote(hit["block_id"], memory_type="semantic", reason="misread")
+    if how == "supersede":
+        correct(brain)
     else:
-        note = Evidence.from_bytes(b"# Debt\n\nThe page says 700.\n", origin="note", media_type="text/markdown")
-        brain.ingest_run(note, proposer="structure")
         brain.index_build()
-        fixed = next(hit for hit in brain.search("700", mode="lexical")["matches"] if hit["memory_type"] == "semantic")
-        brain.supersede(fixed["block_id"], superseded=hit["block_id"], memory_type="semantic")
+        [hit] = brain.search("zanzibar", mode="lexical")["matches"]
+        brain.demote(hit["block_id"], memory_type="semantic", reason="misread")
     supply(brain, source, "zanzibar owes 100")
     assert ocr_blocks(brain) == []
 

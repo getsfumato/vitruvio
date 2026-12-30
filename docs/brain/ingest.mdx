@@ -86,8 +86,9 @@ goes on. What was read is kept every few pages, and repeating the command sends 
 
 With another model, its reading takes precedence over the first one. Going back to a model that already read the page
 sends nothing and keeps the later reading. Text you supplied with `ingest passages` takes precedence over any model, and
-its pages are not sent. A page whose reading you dropped or redacted is not sent again: it is listed as `removed`. After
-a drop, another model may read it; after a redaction, none does.
+its pages are not sent. Neither is a page whose text you superseded with a block of your own. A page whose reading you
+dropped, demoted or redacted is not sent again: it is listed as `removed`. After a drop or a demotion, another model may
+read it; after a redaction, none does.
 
 `source register` and `source pull` never call a model.
 
