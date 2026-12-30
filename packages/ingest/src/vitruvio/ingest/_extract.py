@@ -150,7 +150,7 @@ def _native(data: bytes, count: int) -> dict[int, tuple[str, bool, list[str]]]:
                 continue
             # PDFium marks a word cut at the end of a line with a control character. The word is whole again here.
             whole = re.sub(r"[\x02\ufffe](\r?\n)?", "", raw).strip()
-            texts[number] = (_plain(whole), picture, [_plain(line) for line in written])
+            texts[number] = (_escaped(whole), picture, [_escaped(line) for line in written])
             found.close()
             page.close()
     finally:
@@ -158,7 +158,7 @@ def _native(data: bytes, count: int) -> dict[int, tuple[str, bool, list[str]]]:
     return texts
 
 
-def _plain(text: str) -> str:
+def _escaped(text: str) -> str:
     """Text is not markup, here as in a Word file."""
     return re.sub(r"^(#|```|~~~)", r"\\\1", text, flags=re.MULTILINE)
 
