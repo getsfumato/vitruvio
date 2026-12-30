@@ -118,9 +118,14 @@ def _completed(markdown: str, native: str) -> str:
     lines = []
     for line in map(str.strip, native.splitlines()):
         lost, whole = missing(line)
-        # A number at the end of a line comes back with its label. One inside a formula says nothing by itself.
-        number = re.fullmatch(rf"(?:.*{WORD}\W*\s)?({NUMBER})", line)
-        if (lost >= FEW and lost >= whole / 3) or (number and numbers[number[1]] > 0):
+        # Numbers at the end of a line come back with their label. One inside a formula says nothing by itself.
+        label = line.split()
+        last = []
+        while label and re.fullmatch(r"[\d.,]+", label[-1]):
+            last.append(label.pop())
+        labelled = not label or re.search(WORD, label[-1])
+        number = labelled and any(numbers[found] > 0 for found in re.findall(NUMBER, " ".join(last)))
+        if (lost >= FEW and lost >= whole / 3) or number:
             lines.append(line)
             numbers.subtract(re.findall(NUMBER, line))
     return "\n\n".join(filter(None, [markdown, "\n".join(lines)]))

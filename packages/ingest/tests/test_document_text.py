@@ -154,12 +154,20 @@ class TestPdf:
         assert [(item.number, item.reason) for item in found.unread] == [(1, "picture")]
 
     @pytest.mark.parametrize(
-        ("label", "number"), [("Final score", b"72 300 Td (87)"), ("Total due in euro", b"400 700 Td (1850)")]
+        ("label", "number", "other"),
+        [
+            ("Final score", b"72 300 Td (87)", False),
+            ("Total due in euro", b"400 700 Td (1850)", False),
+            ("Total due in euro", b"400 700 Td (1850)", True),
+        ],
     )
-    def test_a_short_number_that_stands_alone_is_kept(self, label: str, number: bytes) -> None:
+    def test_a_short_number_that_stands_alone_is_kept(self, label: str, number: bytes, other: bool) -> None:
         """The library takes it for the number of the page."""
         title = b"BT /F1 11 Tf 72 700 Td (%s) Tj ET " % label.encode()
+        if other:
+            title += b"BT /F1 11 Tf 330 700 Td (15) Tj ET "
         text = extract(pdf(title + b"BT /F1 11 Tf " + number + b" Tj ET"), PDF).text
+        assert not other or f"{label} 15 1850" in text
         assert text.count(number.split(b"(")[1].decode().rstrip(")")) == 1
 
     @pytest.mark.parametrize("whole", [True, False])
