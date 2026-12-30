@@ -55,7 +55,42 @@ It also tracks code fences, because `# do the thing` inside a fenced block looks
 that reads it as one produces a semantic block asserting a shell comment.
 
 PDF and Word files go through the same command. Their text is extracted on this machine, and the result names the pages
-that have none, such as scans. See [PDF and Word](/sources/registering-evidence#pdf-and-word).
+that may hold unread text, such as scans. See [PDF and Word](/sources/registering-evidence#pdf-and-word).
+
+## Reading scans with a model
+
+Without this, scanned pages and pictures stay unread. With it, `ingest run` sends them to a model that reads images, and
+only them:
+
+```toml
+[ingest.ocr]
+enabled = true
+provider = "openrouter"     # openai, openrouter, anthropic, ollama or openai-compatible
+model = "MODEL_NAME"        # as the provider names it; it must accept images
+max_pages = 100             # the most one command may send for a document
+```
+
+**Those pages leave this machine** unless the provider is `ollama` or a server of yours. The key comes from the
+environment, such as `VITRUVIO_OPENROUTER_API_KEY`, and never from the file. `openai-compatible` needs a `base_url`;
+`ollama` accepts one.
+
+```bash
+vitruvio ingest run contract.pdf --dry-run    # says which pages would be sent, and sends none
+vitruvio ingest run contract.pdf
+```
+
+What the model reads is not part of the original's view. It becomes separate semantic blocks that cite the page and record
+the provider, the model and that nobody reviewed the text. A page that fails stays listed in `unread` and the ingest
+goes on. What was read is kept every few pages, and repeating the command sends only what is missing. A page over
+`max_pages` waits for the next run.
+
+With another model, its reading takes precedence over the first one. Going back to a model that already read the page
+sends nothing and keeps the later reading. Text you supplied with `ingest passages` takes precedence over any model, and
+its pages are not sent. Neither is a page whose text you superseded with a block of your own. A page whose reading you
+dropped, demoted or redacted is not sent again: it is listed as `removed`. After a drop or a demotion, another model may
+read it; after a redaction, none does.
+
+`source register` and `source pull` never call a model.
 
 `--dry-run` first, always, against a new kind of document.
 

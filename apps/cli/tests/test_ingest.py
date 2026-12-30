@@ -401,7 +401,7 @@ class TestDocuments:
         document = payload["data"]["document"]
         assert (document["unit"], document["count"], document["problem"]) == ("page", 3, None)
         assert [item["number"] for item in document["unread"]] == [2]
-        assert any("page 2 of 3 may hold text" in line for line in payload["warnings"])
+        assert any("page 2 of 3 may hold unread text" in line for line in payload["warnings"])
 
         _, found = envelope(capsys, "--brain", str(brain), "search", "quarterly report")
         assert found["data"]["matches"]
@@ -426,7 +426,7 @@ class TestDocuments:
         pictured = {"problem": None, "count": 1, "unread": [{"number": 1, "reason": "picture"}]}
         assert not _without_text(pictured)
         assert _without_text({**pictured, "unread": [{"number": 1, "reason": "no-text"}]})
-        assert any("may hold text" in line for line in payload["warnings"])
+        assert any("may hold" in line for line in payload["warnings"])
         assert any("no Markdown headings" in line for line in payload["warnings"])
 
     @pytest.mark.parametrize("case", UNREADABLE)
@@ -478,3 +478,15 @@ class TestDocuments:
         code, payload = self.run(capsys, brain, DOCUMENTS / "scan.pdf", "--proposer", "anthropic")
         assert code == ExitCode.OK
         assert payload["data"]["proposer"] == "structure"
+
+
+def test_a_page_a_model_could_not_read_says_why() -> None:
+    from vitruvio.cli.render.documents import document_warnings
+
+    unread = [{"number": 1, "reason": "unreachable"}, {"number": 2, "reason": "unreachable"}]
+    document = {"problem": None, "omitted": [], "unit": "page", "count": 3, "unread": unread}
+    ocr: dict[str, Any] = {"provider": "ollama", "model": "m", "problem": None, "read": [], "pending": [], "held": []}
+    assert document_warnings({**document, "ocr": ocr}) == [
+        "pages 1-2 of 3 may hold unread text (unreachable); the original keeps it"
+    ]
+    assert document_warnings(document) == ["pages 1-2 of 3 may hold unread text; the original keeps it"]

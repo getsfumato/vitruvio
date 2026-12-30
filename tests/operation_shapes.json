@@ -8771,6 +8771,16 @@
       "committed.roots.semantic",
       "committed.snapshot",
       "document.count",
+      "document.ocr",
+      "document.ocr.held",
+      "document.ocr.held[]",
+      "document.ocr.model",
+      "document.ocr.pending",
+      "document.ocr.pending[]",
+      "document.ocr.problem",
+      "document.ocr.provider",
+      "document.ocr.read",
+      "document.ocr.read[]",
       "document.omitted",
       "document.omitted[]",
       "document.omitted[].count",
@@ -8846,6 +8856,38 @@
       "document.count": [
         "int",
         "null"
+      ],
+      "document.ocr": [
+        "null",
+        "object"
+      ],
+      "document.ocr.held": [
+        "array"
+      ],
+      "document.ocr.held[]": [
+        "int"
+      ],
+      "document.ocr.model": [
+        "str"
+      ],
+      "document.ocr.pending": [
+        "array"
+      ],
+      "document.ocr.pending[]": [
+        "int"
+      ],
+      "document.ocr.problem": [
+        "null",
+        "str"
+      ],
+      "document.ocr.provider": [
+        "str"
+      ],
+      "document.ocr.read": [
+        "array"
+      ],
+      "document.ocr.read[]": [
+        "int"
       ],
       "document.omitted": [
         "array"

@@ -3947,8 +3947,10 @@ name = "vitruvio-ingest"
 version = "0.53.0"
 source = { editable = "packages/ingest" }
 dependencies = [
+    { name = "httpx" },
     { name = "mammoth" },
     { name = "pdf-inspector" },
+    { name = "pillow" },
     { name = "pyboltzmann" },
     { name = "pypdfium2" },
     { name = "vitruvio-kernel" },
@@ -3964,9 +3966,11 @@ vision = [
 
 [package.metadata]
 requires-dist = [
+    { name = "httpx", specifier = ">=0.27.0" },
     { name = "httpx", marker = "extra == 'api'", specifier = ">=0.27.0" },
     { name = "mammoth", specifier = "==1.13.1" },
     { name = "pdf-inspector", specifier = "==1.27.2" },
+    { name = "pillow", specifier = ">=10.0.0" },
     { name = "pyboltzmann", specifier = "==0.14.0" },
     { name = "pypdfium2", specifier = "==5.12.1" },
     { name = "pypdfium2", marker = "extra == 'vision'", specifier = ">=4.30.0" },

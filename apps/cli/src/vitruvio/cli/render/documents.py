@@ -21,6 +21,11 @@ def _ranges(numbers: list[int]) -> str:
     return ", ".join(shown) + (", ..." if len(runs) > SHOWN else "")
 
 
+def _named(unit: str, numbers: list[int]) -> str:
+    """``page 7`` or ``pages 1-3, 7``."""
+    return f"{unit if len(numbers) == 1 else unit + 's'} {_ranges(numbers)}"
+
+
 def document_warnings(document: Mapping[str, Any] | None) -> list[str]:
     """
     The warnings one document deserves.
@@ -42,10 +47,22 @@ def document_warnings(document: Mapping[str, Any] | None) -> list[str]:
         )
         lines.append(f"left out of the searchable text: {kinds}; the original keeps them")
     numbers = [item["number"] for item in document["unread"]]
+    ocr = document.get("ocr")
+    if ocr and ocr["problem"]:
+        lines.append(f"OCR {'stopped' if ocr['read'] else 'did not run'}: {ocr['problem']}")
+    if ocr and ocr["read"]:
+        lines.append(
+            f"{ocr['model']} read {_named(document['unit'], ocr['read'])}; nobody has compared the text with the original"
+        )
+    if ocr and ocr["pending"]:
+        lines.append(f"{_named(document['unit'], ocr['pending'])} would be sent to {ocr['provider']} ({ocr['model']})")
+        numbers = [number for number in numbers if number not in ocr["pending"]]
     if not numbers:
         return lines
-    noun = document["unit"] if len(numbers) == 1 else f"{document['unit']}s"
+    left = {item["number"]: item["reason"] for item in document["unread"]}
+    # With a model, the reason tells a provider that does not answer from a setting that was not picked up.
+    why = f" ({', '.join(dict.fromkeys(left[number] for number in numbers))})" if ocr else ""
     return [
         *lines,
-        f"{noun} {_ranges(numbers)} of {document['count']} may hold text that could not be read; the original keeps it",
+        f"{_named(document['unit'], numbers)} of {document['count']} may hold unread text{why}; the original keeps it",
     ]
