@@ -45,7 +45,7 @@ def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring, offline_logout
     pat = "empireo_pat_12345678veryprivatevalue"
     replies = iter(
         [
-            CONFIG,
+            {**CONFIG, "api_url": "https://Empireo.sh:443/api/"},
             DEVICE,
             {"error": "authorization_pending"},
             {"error": "slow_down"},
@@ -157,7 +157,7 @@ def review_data():
         "code": "1234567890ABCDEF",
         "id": "request",
         "status": "pending",
-        "confirmation": "passkey",
+        "confirmation": "ssh",
         "repository": "registry.empireo.sh/alice/book",
         "draft_repository": "registry.empireo.sh/alice/book-draft",
         "draft_tag": "ingest-" + "0" * 32,
@@ -359,3 +359,36 @@ def test_malformed_inboxes_raise_a_credential_error(monkeypatch, response):
     monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: response)
     with pytest.raises(CredentialError, match="inbox"):
         empireo.requests()
+
+
+def test_pre_upgrade_device_profile_can_still_revoke_the_original_token(tmp_path, monkeypatch):
+    from vitruvio.runtime import registry
+
+    monkeypatch.setattr(empireo, "credentials_file", lambda: tmp_path / "credentials.json")
+    legacy = empireo._profile("https://Example.test:443")
+    legacy.write_text(
+        json.dumps({"api": "https://Example.test:443/api", "registry": "registry.example.test", "prefix": "example1"})
+    )
+    device = SimpleNamespace(source="file", token=SimpleNamespace(reveal=lambda: "empireo_pat_example1"))
+    monkeypatch.setattr(registry, "credential_for", lambda _: device)
+    monkeypatch.setattr(registry, "forget", lambda _: None)
+    revoked = []
+    monkeypatch.setattr(empireo, "_call", lambda url, **kwargs: revoked.append((url, kwargs["method"])))
+    assert main(["--json", "empireo", "logout", "--host", "Example.test:443"]) == 0
+    assert revoked == [("https://example.test/api/cli/tokens/current", "DELETE")]
+    assert not legacy.exists()
+
+
+@pytest.mark.parametrize(
+    "endpoint",
+    [
+        "http://example.test/api",
+        "https://other.test/api",
+        "https://example.test:8443/api",
+        "https://example.test/api?q=1",
+        "https://example.test/api#secret",
+    ],
+)
+def test_discovery_cannot_redirect_a_device_token(endpoint):
+    with pytest.raises(CredentialError):
+        empireo._api_origin("https://example.test", endpoint)
