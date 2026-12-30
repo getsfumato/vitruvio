@@ -170,6 +170,18 @@ class TestFailures:
         engine = reader(lambda _request: httpx.Response(403))
         assert [bool(read(engine, number).problem) for number in (1, 2, 3)] == [False, False, True]
 
+    def test_a_refusal_says_nothing_of_the_pages_never_asked(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(ocr, "CONCURRENT", 1)
+        found = read(reader(lambda _request: httpx.Response(401)), 1, 2, 3)
+        assert found.problem
+        assert found.failed == {}
+
+    def test_a_key_with_foreign_characters_is_a_problem(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setenv("VITRUVIO_OPENROUTER_API_KEY", "clavé")
+        problem = str(read(reader(lambda _request: httpx.Response(200)), 1).problem)
+        assert "openrouter" in problem
+        assert "clavé" not in problem
+
     def test_half_a_character_does_not_stop_an_ingest(self) -> None:
         body = b'{"choices":[{"finish_reason":"stop","message":{"content":"ok \\ud83d x"}}]}'
         assert read(reader(lambda _request: httpx.Response(200, content=body)), 1).texts == {1: "ok \ufffd x"}

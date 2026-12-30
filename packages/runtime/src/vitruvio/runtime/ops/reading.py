@@ -6,6 +6,7 @@ cite the canonical block and name the model, so all of them can be found and dro
 
 from __future__ import annotations
 
+import hashlib
 import json
 import re
 import time
@@ -54,7 +55,7 @@ class Passage:
     @property
     def part(self) -> int:
         """Its place in the page."""
-        found = re.search(r"part (\d+)$", str(self.payload.get("label")))
+        found = re.search(r"part (\d+)", str(self.payload.get("label")))
         return int(found[1]) if found else 0
 
 
@@ -80,13 +81,15 @@ def passages_of(session: BrainSession, source: str) -> dict[str, list[Passage]]:
     found: dict[str, list[Passage]] = {}
     for identity in ledger.dependents.get(block_id(source), set()):
         producer = ledger.producers.get(identity)
-        if producer is not None and producer.id != "vitruvio.passages":
-            continue
+        redacted = brain.store.has(identity) and not brain.store.is_resolvable(identity)
         module = next((item for item in modules.values() if identity in item), None)
         payload: dict[str, Any] = {}
-        if module is not None and brain.store.is_resolvable(identity):
+        if module is not None and not redacted:
             payload = module.get(identity).payload()
-        if producer is None:
+        # Whatever was redacted at a place counts, because its content no longer says what it was.
+        if producer is not None and producer.id != "vitruvio.passages" and not redacted:
+            continue
+        if producer is None and not redacted:
             # A record with a collaborator names no producer. The subject of a passage is computed from its text and
             # its original, so it says what this is.
             blob = blob or str(getattr(brain.module(coerce_memory_type("canonical")).get(block_id(source)), "blob", ""))
@@ -95,14 +98,52 @@ def passages_of(session: BrainSession, source: str) -> dict[str, list[Passage]]:
         found.setdefault(ledger.locators.get(identity, ""), []).append(
             Passage(
                 identity=identity,
-                producer=None if producer is None else producer.version,
+                producer=producer.version if producer is not None and producer.id == "vitruvio.passages" else None,
                 payload=payload,
                 standing=bool(payload) and ledger.is_accessible(identity),
                 dropped=module is None and identity in ledger.removed,
-                redacted=brain.store.has(identity) and not brain.store.is_resolvable(identity),
+                redacted=redacted,
             )
         )
     return found
+
+
+def relabelled(held: dict[str, list[Passage]], item: dict[str, Any]) -> dict[str, Any]:
+    """
+    The same passage under a label that lets it be in force.
+
+    A block is its content, and one that lost its precedence never recovers it. Words that come back after another
+    reading replaced them, and words a person confirms after a model read them, need a block of their own.
+
+    Args:
+        held (dict[str, list[Passage]]): From :func:`passages_of`, before anything is committed.
+        item (dict[str, Any]): A passage to commit.
+    """
+    from vitruvio.ingest.passages import MODEL
+
+    payload = item["payload"]
+    label = payload.get("label")
+    if label is None:
+        return item
+    by_model = json.loads(item["producer_version"]).get("method") == MODEL
+    same = [
+        passage
+        for passage in held.get(item["locator"], [])
+        if passage.payload.get("statement") == payload["statement"]
+        and str(passage.payload.get("label")).partition(", reading ")[0] == label
+    ]
+    for passage in same:
+        if passage.standing and (by_model or not passage.by_model):
+            return {**item, "payload": {**payload, "label": passage.payload["label"]}}
+    if not same:
+        return item
+    return {**item, "payload": {**payload, "label": f"{label}, reading {len(same) + 1}"}}
+
+
+def _fingerprint(texts: Iterable[str]) -> str:
+    """What a reading said, without saying it. Empty when it said nothing."""
+    joined = "\n".join(texts)
+    return hashlib.sha256(joined.encode()).hexdigest() if joined else ""
 
 
 def retire(session: BrainSession, source: str, readings: Iterable[tuple[str, str, list[dict[str, Any]]]]) -> int:
@@ -190,37 +231,46 @@ class PageReader:
         removed: set[int] = set()
         for number in places.keys() | seen.keys():
             items = places.get(number, [])
-            standing = [item for item in items if item.standing]
-            supplied = [item for item in standing if not item.by_model]
-            mine = [item for item in items if item.producer == self.reader.producer]
-            redacted = any(item.redacted for item in items)
-            if not (redacted or supplied or mine or number in seen):
+            standing = sorted((item for item in items if item.standing), key=lambda item: item.part)
+            state = self._state(items, standing, seen.get(number))
+            if state is None:
                 continue
-            gone = redacted or (all(item.dropped for item in mine) if mine else not seen.get(number, True))
-            if gone and not standing:
+            if state == REMOVED and not standing:
                 removed.add(number)
                 continue
-            text = supplied or self._repaired(standing, empty=seen.get(number, False))
-            texts[number] = "\n".join(str(item.payload["statement"]) for item in sorted(text, key=lambda i: i.part))
+            supplied = [item for item in standing if not item.by_model]
+            text = supplied or self._repaired(standing)
+            texts[number] = "\n".join(str(item.payload["statement"]) for item in text)
         return texts, removed
 
-    def _repaired(self, standing: list[Passage], *, empty: bool) -> list[Passage]:
+    def _state(self, items: list[Passage], standing: list[Passage], seen: str | None) -> str | None:
+        """``held``, ``removed``, or ``None`` for a page this model should read."""
+        if any(item.redacted for item in items):
+            return REMOVED
+        mine = [item for item in items if item.producer == self.reader.producer]
+        if mine:
+            return REMOVED if all(item.dropped for item in mine) else "held"
+        if any(not item.by_model for item in standing) or seen == "":
+            return "held"
+        if seen is None:
+            return None
+        if standing:
+            # The note is shared by the branches of a brain, so it only counts while the words it speaks of are here.
+            return "held" if _fingerprint(str(item.payload["statement"]) for item in standing) == seen else None
+        return REMOVED if any(item.dropped for item in items) else None
+
+    def _repaired(self, standing: list[Passage]) -> list[Passage]:
         """Finish what an interruption left between keeping a reading and retiring the one before it."""
         from vitruvio.runtime.ops.retention import RetentionOps
 
-        retention = RetentionOps(self.session)
         mine = {item.part: item for item in standing if item.producer == self.reader.producer}
         kept = []
         for item in standing:
-            newer = mine.get(item.part)
-            if newer is item or (newer is None and not empty):
+            newer = mine.get(item.part, item)
+            if newer is item:
                 kept.append(item)
-            elif self.dry_run:
-                continue
-            elif newer is None:
-                retention.demote(str(item.identity), memory_type="semantic", reason="Read again, and no text was found")
-            else:
-                retention.supersede(
+            elif not self.dry_run:
+                RetentionOps(self.session).supersede(
                     str(newer.identity),
                     superseded=str(item.identity),
                     memory_type="semantic",
@@ -265,9 +315,10 @@ class PageReader:
                 return
             try:
                 drawn = documents.pictures(data, media_type, numbers[start : start + BATCH])
-            except documents.DocumentUnreadableError as error:
-                yield Batch(problem=error.message)
-                return
+            except documents.DocumentUnreadableError:
+                # One page that crashes the drawing costs its batch, not the document.
+                yield Batch(failed=dict.fromkeys(numbers[start : start + BATCH], "cannot-be-drawn"))
+                continue
             batch, sent = self._transcribed(drawn, known, left, deadline)
             left -= sent
             yield batch
@@ -300,30 +351,30 @@ class PageReader:
         batch.problem = reading.problem
         return batch, len(chosen)
 
-    # What the brain cannot say by itself: a page with nothing on it leaves no passage. Page numbers only, never text,
-    # because text kept here would outlive a redaction.
+    # What the brain cannot say by itself: a page with nothing on it, or read word for word as another model did, leaves
+    # no passage that names this model. A digest and never the text, because text kept here would outlive a redaction.
 
     def _record(self) -> Path:
         return self.session.config.derived / "ocr.json"
 
-    def _all_seen(self) -> dict[str, dict[str, dict[str, bool]]]:
+    def _all_seen(self) -> dict[str, dict[str, dict[str, str]]]:
         try:
             found = json.loads(self._record().read_text(encoding="utf-8"))
         except (OSError, ValueError):
             return {}
         return found if isinstance(found, dict) else {}
 
-    def _seen(self, source: str) -> dict[int, bool]:
+    def _seen(self, source: str) -> dict[int, str]:
         pages = self._all_seen().get(source, {}).get(self.reader.producer, {})
-        return {int(number): empty for number, empty in pages.items()}
+        return {int(number): digest for number, digest in pages.items()}
 
-    def remember(self, source: str, texts: dict[int, str]) -> None:
-        """Note which pages were read, and which had no text, so repeating an ingest asks nothing again."""
+    def remember(self, source: str, readings: dict[int, list[str]]) -> None:
+        """Note what was read from each page, as its passages, so repeating an ingest asks nothing again."""
         import os
 
         everything = self._all_seen()
         pages = everything.setdefault(source, {}).setdefault(self.reader.producer, {})
-        pages.update({str(number): not text for number, text in texts.items()})
+        pages.update({str(number): _fingerprint(passages) for number, passages in readings.items()})
         path = self._record()
         path.parent.mkdir(parents=True, exist_ok=True)
         partial = path.with_suffix(f".{os.getpid()}.tmp")

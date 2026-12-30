@@ -408,12 +408,14 @@ class TaskOps:
         """Commit what a model read from a few pages, all of it at once: a page is never kept in part."""
         from vitruvio.ingest.passages import ocr_passages
         from vitruvio.kernel import CandidatesRejectedError
-        from vitruvio.runtime.ops.reading import retire
+        from vitruvio.runtime.ops.reading import passages_of, relabelled, retire
 
         if not texts:
             return
         producer = pages.reader.producer
-        items = list(ocr_passages(texts, digest=self._blob(source), unit=unit, producer=producer))
+        before = passages_of(self.session, source)
+        read = ocr_passages(texts, digest=self._blob(source), unit=unit, producer=producer)
+        items = [relabelled(before, item) for item in read]
         if items:
             with self.session.write() as brain, translated():
                 task = brain.define_task(block_id(source), allowed=[coerce_memory_type("semantic")])
@@ -439,10 +441,12 @@ class TaskOps:
                     brain.commit(report)
                 finally:
                     brain.assisted_by = assisting
-        pages.remember(source, texts)
         now: dict[str, list[dict[str, Any]]] = {f"{unit}={number}": [] for number in texts}
         for item in items:
             now[item["locator"]].append(item["payload"])
+        pages.remember(
+            source, {number: [payload["statement"] for payload in now[f"{unit}={number}"]] for number in texts}
+        )
         retire(self.session, source, ((locator, "semantic", payloads) for locator, payloads in now.items()))
 
     def _blob(self, source: str) -> str:
@@ -466,10 +470,13 @@ class TaskOps:
         from itertools import groupby, islice
 
         from vitruvio.kernel import UsageError
-        from vitruvio.runtime.ops.reading import retire
+        from vitruvio.runtime.ops.reading import passages_of, relabelled, retire
 
+        before = passages_of(self.session, source)
         committed = held = 0
-        for version, group in groupby(items, key=lambda item: item["producer_version"]):
+        for version, group in groupby(
+            (relabelled(before, item) for item in items), key=lambda item: item["producer_version"]
+        ):
             rows = ({key: value for key, value in item.items() if key != "producer_version"} for item in group)
             while candidates := list(islice(rows, batch)):
                 try:
@@ -480,7 +487,9 @@ class TaskOps:
                 held += result["already_held"]
         readings = (
             (locator, kind, [item["payload"] for item in group])
-            for (locator, kind), group in groupby(items, key=lambda item: (item["locator"], item["memory_type"]))
+            for (locator, kind), group in groupby(
+                (relabelled(before, item) for item in items), key=lambda item: (item["locator"], item["memory_type"])
+            )
         )
         return committed, held, retire(self.session, source, readings)
 

@@ -313,6 +313,81 @@ def test_a_reading_somebody_removed_does_not_come_back(
     assert provider.calls == (2 if how == "drop" else 1), "another model may try again, unless the text was redacted"
 
 
+def supply(brain: BrainService, source: str, text: str) -> None:
+    """Commit a rendition of the document whose second page says this."""
+    row = {"source_blob": brain.resolve(source)["payload"]["blob"], "pages": 3, "review": False}
+    rows = [{**row, "locator": f"page={n}", "text": text if n == 2 else "other"} for n in (1, 2, 3)]
+    brain.commit_rendition(source, BytesIO(b"".join(json.dumps(item).encode() + b"\n" for item in rows)))
+
+
+def test_a_model_that_found_nothing_does_not_undo_a_later_reading(
+    service: Callable[..., BrainService], provider: Provider
+) -> None:
+    provider.text = ocr.EMPTY
+    service("first").ingest_run(evidence())
+    provider.text = "zanzibar"
+    service("second").ingest_run(evidence())
+    brain = service("first")
+    assert brain.ingest_run(evidence())["document"]["ocr"]["held"] == [2]
+    assert ocr_blocks(brain) == ["page=2"]
+
+
+def test_words_that_come_back_are_in_force_again(service: Callable[..., BrainService], provider: Provider) -> None:
+    brain = service(None)
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    for text in ("zanzibar", "", "zanzibar", "something else", "zanzibar", "zanzibar"):
+        supply(brain, source, text)
+        assert ocr_blocks(brain) == (["page=2"] if text == "zanzibar" else [])
+    for model, text in (("first", "a zanzibar"), ("second", "b zanzibar"), ("third", "a zanzibar")):
+        provider.text = text
+        reader = service(model)
+        reader.ingest_run(Evidence.from_bytes((DOCUMENTS / "scan.pdf").read_bytes(), origin="test", media_type=PDF))
+        reader.index_build()
+        [hit] = [hit for hit in reader.search("zanzibar", mode="lexical")["matches"] if "page=1" in str(hit)]
+        assert text in str(hit)
+
+
+def test_words_a_person_confirms_are_no_longer_the_models(
+    service: Callable[..., BrainService], provider: Provider
+) -> None:
+    brain = service("first")
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    supply(brain, source, provider.text)
+    assert ocr_blocks(brain) == ["page=2"]
+    service("second").ingest_run(evidence())
+    assert provider.calls == 1
+
+
+def test_a_redacted_page_supplied_with_a_collaborator_is_not_sent(
+    service: Callable[..., BrainService], provider: Provider
+) -> None:
+    brain = service(None, assisted_by=["agent@example.org"])
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    supply(brain, source, "zanzibar")
+    brain.index_build()
+    [hit] = brain.search("zanzibar", mode="lexical")["matches"]
+    brain.redact(hit["block_id"], memory_type="semantic", reason="personal data")
+    assert service().ingest_run(evidence())["document"]["unread"] == [{"number": 2, "reason": "removed"}]
+    assert provider.calls == 0
+
+
+def test_a_page_read_on_another_branch_is_not_called_removed(
+    service: Callable[..., BrainService], provider: Provider, tmp_path: Path
+) -> None:
+    brain = service()
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    note = (brain.config.derived / "ocr.json").read_text()
+    other = BrainService(
+        resolve(brain=tmp_path / "other", config=tmp_path / "vitruvio.toml", assisted_by=[], require_layout=False)
+    )
+    other.init(write_config=False)
+    other.config.derived.mkdir(parents=True, exist_ok=True)
+    (other.config.derived / "ocr.json").write_text(note)
+    result = other.ingest_run(evidence())
+    assert result["registration"]["block_id"] == source
+    assert result["document"]["ocr"]["read"] == [2]
+
+
 def test_a_supplied_rendition_replaces_a_model_and_is_not_sent_again(
     service: Callable[..., BrainService], provider: Provider
 ) -> None:

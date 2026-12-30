@@ -74,6 +74,10 @@ class _FailedError(Exception):
     """One page could not be read."""
 
 
+class _NotAskedError(Exception):
+    """The reading stopped before this page. It is not at fault, so nothing is said of it."""
+
+
 class OcrReader:
     """The configured model, as something that turns pictures into text."""
 
@@ -97,7 +101,10 @@ class OcrReader:
 
     def problem(self) -> str | None:
         """Why no request can work, known without making one."""
-        if self.provider in KEYLESS or provider_key(self.provider):
+        secret = provider_key(self.provider)
+        if secret and not secret.reveal().isascii():
+            return f"the API key for {self.provider} has characters no key has; copy it again"
+        if self.provider in KEYLESS or secret:
             return None
         return f"no API key for {self.provider}; set VITRUVIO_{self.provider.upper()}_API_KEY"
 
@@ -126,13 +133,19 @@ class OcrReader:
             except _RefusedError as error:
                 reading.problem = str(error)
                 stop.set()
+            except _NotAskedError:
+                pass
 
         # No redirects: the key goes to the address that was configured and to no other.
         with (
             httpx.Client(transport=self.transport, timeout=REQUEST_SECONDS, headers=self._headers()) as client,
             ThreadPoolExecutor(CONCURRENT) as pool,
         ):
-            list(pool.map(one, images.items()))
+            try:
+                list(pool.map(one, images.items()))
+            except BaseException:
+                stop.set()  # An interruption. What waits is not sent.
+                raise
         return reading
 
     def _headers(self) -> dict[str, str]:
@@ -168,7 +181,9 @@ class OcrReader:
         reason = "out-of-time"
         for attempt in range(1, ATTEMPTS + 1):
             left = deadline - time.monotonic()
-            if stop.is_set() or left <= 0:
+            if stop.is_set():
+                raise _NotAskedError
+            if left <= 0:
                 break
             wait = float(2**attempt)
             try:
@@ -223,6 +238,8 @@ class OcrReader:
             raise _FailedError("unusable-answer") from error
         if ending in {"length", "max_tokens"}:
             raise _FailedError("answer-too-long")
+        if ending == "error":
+            raise _FailedError("unusable-answer")
         if ending in {"refusal", "content_filter"}:
             raise _FailedError("refused-by-model")
         if not isinstance(text, str) or not text.strip():
