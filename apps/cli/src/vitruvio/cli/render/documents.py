@@ -59,7 +59,10 @@ def document_warnings(document: Mapping[str, Any] | None) -> list[str]:
         numbers = [number for number in numbers if number not in ocr["pending"]]
     if not numbers:
         return lines
+    left = {item["number"]: item["reason"] for item in document["unread"]}
+    # With a model, the reason tells a provider that does not answer from a setting that was not picked up.
+    why = f" ({', '.join(dict.fromkeys(left[number] for number in numbers))})" if ocr else ""
     return [
         *lines,
-        f"{_named(document['unit'], numbers)} of {document['count']} may hold unread text; the original keeps it",
+        f"{_named(document['unit'], numbers)} of {document['count']} may hold unread text{why}; the original keeps it",
     ]
