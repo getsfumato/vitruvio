@@ -11,6 +11,7 @@ import io
 import json
 import re
 import sys
+import unicodedata
 import zipfile
 from collections import Counter
 from collections.abc import Callable
@@ -37,6 +38,7 @@ ENOUGH = 20
 """Letters and digits. Fewer is a page number or a stamp, not a page that was read."""
 
 
+WORD = r"[^\W_]{3,}"
 FEW = 5
 """Letters. A shorter difference is a symbol of a formula."""
 
@@ -69,10 +71,11 @@ def pdf(data: bytes) -> dict[str, Any]:
     for number, (text, picture) in _native(data, len(pages)).items():
         item = reported.get(number)
         texts[number] = _completed(texts[number], text)
+        if item is not None and item["reason"] in {LAYER, NO_TEXT} and _letters(text) >= ENOUGH:
+            unread.remove(item)
+            item = None
         if item is None and picture:
             unread.append({"number": number, "reason": "picture"})
-        elif item is not None and item["reason"] in {LAYER, NO_TEXT} and _letters(text) >= ENOUGH:
-            unread.remove(item)
     unread.sort(key=lambda item: int(item["number"]))
     return {
         "unit": "page",
@@ -94,18 +97,26 @@ def _completed(markdown: str, native: str) -> str:
     The library empties a page where pictures outweigh text or the characters look wrong, ignores the text layer of a
     searchable scan, and gets some fonts wrong. All of it is text the file really holds, and PDFium has it.
     """
-    held = "".join(filter(str.isalnum, markdown.casefold()))
+    held = markdown.casefold()
+    words = set(re.findall(WORD, held))
 
     def missing(text: str) -> tuple[int, int]:
-        words = re.findall(r"[^\W_]{3,}", text.casefold())
-        return sum(len(word) for word in words if word not in held), sum(map(len, words))
+        found = re.findall(WORD, text.casefold())
+        # A script without capitals may not put spaces between words either, so a run of it is looked for as a piece.
+        lost = [word for word in found if word not in words and (word.upper() != word or word not in held)]
+        return sum(map(len, lost)), sum(map(len, found))
 
     lost, whole = missing(native)
-    if not held or lost > whole / 2:
+    if not words or lost > whole / 2 or _symbols(markdown) - _symbols(native) >= ENOUGH:
         return native or markdown
     lines = [line.strip() for line in native.splitlines()]
-    lines = [line for line in lines for lost, whole in [missing(line)] if lost >= FEW and lost >= whole / 2]
+    lines = [line for line in lines for lost, whole in [missing(line)] if lost >= FEW and lost >= whole / 3]
     return "\n\n".join(filter(None, [markdown, "\n".join(lines)]))
+
+
+def _symbols(text: str) -> int:
+    """Characters that stand for no writing: what a font without a proper character table turns into."""
+    return sum(unicodedata.category(character) in {"So", "Co", "Cn"} for character in text)
 
 
 def _native(data: bytes, count: int) -> dict[int, tuple[str, bool]]:
@@ -130,15 +141,45 @@ def _native(data: bytes, count: int) -> dict[int, tuple[str, bool]]:
                 page = document[number - 1]
                 found = page.get_textpage()
                 raw, picture = found.get_text_bounded(), _pictured(page, found)
+                written = _written(page)
             except pypdfium2.PdfiumError:
                 continue
             # PDFium marks a word cut at the end of a line with a control character. The word is whole again here.
-            texts[number] = (re.sub(r"[\x02\ufffe](\r?\n)?", "", raw).strip(), picture)
+            whole = re.sub(r"[\x02\ufffe](\r?\n)?", "", raw).strip()
+            whole = "\n".join(filter(None, [whole, *written]))
+            # Text is not markup, here as in a Word file.
+            texts[number] = (re.sub(r"^(#|```|~~~)", r"\\\1", whole, flags=re.MULTILINE), picture)
             found.close()
             page.close()
     finally:
         document.close()
     return texts
+
+
+def _written(page: Any) -> list[str]:
+    """What a person filled in or typed over a page, which is not part of its text."""
+    import ctypes
+
+    from pypdfium2 import raw
+
+    def value(note: Any, key: bytes) -> str:
+        size = raw.FPDFAnnot_GetStringValue(note, key, None, 0)
+        buffer = ctypes.create_string_buffer(max(size, 2))
+        raw.FPDFAnnot_GetStringValue(note, key, ctypes.cast(buffer, ctypes.POINTER(raw.FPDF_WCHAR)), size)
+        return buffer.raw[: max(size - 2, 0)].decode("utf-16-le", "replace").strip()
+
+    lines = []
+    for index in range(raw.FPDFPage_GetAnnotCount(page)):
+        note = raw.FPDFPage_GetAnnot(page, index)
+        if not note:
+            continue
+        kind = raw.FPDFAnnot_GetSubtype(note)
+        if kind == raw.FPDF_ANNOT_FREETEXT:
+            lines.append(value(note, b"Contents"))
+        elif kind == raw.FPDF_ANNOT_WIDGET and (filled := value(note, b"V")) and filled != "Off":
+            lines.append(": ".join(filter(None, [value(note, b"T"), filled])))
+        raw.FPDFPage_CloseAnnot(note)
+    return lines
 
 
 def _pictured(page: Any, text: Any) -> bool:
@@ -327,7 +368,7 @@ def _prepared(data: bytes, omitted: Counter[str], withheld: list[str]) -> bytes:
         size = 0
         for entry in entries:
             content = archive.read(entry)
-            if content[:512].lstrip(b"\xef\xbb\xbf\xff\xfe\0 \t\r\n").startswith(b"<"):
+            if content.lstrip(b"\xef\xbb\xbf\xff\xfe\0 \t\r\n").startswith(b"<"):
                 # Without its null bytes, UTF-16 reads the same. Word never writes a DTD, and an entity that expands into
                 # others is the one use a stranger has for it.
                 if b"<!DOCTYPE" in content.replace(b"\0", b""):
@@ -414,13 +455,29 @@ def _repair(node: ET.Element, name: str, links: set[str], omitted: Counter[str])
         held = [_name(child) for data in node.iter() if _name(data) == "graphicData" for child in data]
         if "pic" not in held:
             omitted["chart" if "chart" in held else "drawing"] += 1
-    elif name in {"blip", "imagedata", "hyperlink"}:
-        named = {key: value for key, value in node.attrib.items() if "relationships}" in key}
-        for key, value in named.items():
-            if value not in links:
-                del node.attrib[key]
-        if name != "hyperlink":
-            omitted["picture"] += not any(value in links for value in named.values())
+    elif name == "r":
+        _choose(node)
+    named = {key: value for key, value in node.attrib.items() if "relationships}" in key}
+    for key, value in named.items():
+        if value not in links:
+            del node.attrib[key]
+    if name in {"blip", "imagedata"}:
+        omitted["picture"] += not any(value in links for value in named.values())
+
+
+def _choose(run: ET.Element) -> None:
+    """Write what a drop-down field of the old kind has selected, which it keeps as a number."""
+    for index, field in reversed(list(enumerate(run))):
+        listed = next((part for part in field.iter() if _name(part) == "ddList"), None)
+        if _name(field) != "fldChar" or listed is None:
+            continue
+        entries = [_value(part) for part in listed if _name(part) == "listEntry"]
+        chosen = {_name(part): _value(part) for part in listed}
+        place = chosen.get("result") or chosen.get("default") or "0"
+        if place.isdecimal() and int(place) < len(entries):
+            text = ET.Element(field.tag.removesuffix("fldChar") + "t")
+            text.text = entries[int(place)]
+            run.insert(index, text)
 
 
 def _shift(row: ET.Element) -> None:

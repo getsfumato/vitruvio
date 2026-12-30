@@ -16,7 +16,7 @@ from vitruvio.ingest.documents import PDF, WORD, DocumentUnreadableError, extrac
 SCAN = b"q 200 0 0 200 50 50 cm /Im0 Do Q"
 
 
-def pdf(*pages: bytes, side: int = 8) -> bytes:
+def pdf(*pages: bytes, side: int = 8, notes: bytes = b"") -> bytes:
     """A PDF with one content stream per page, written by hand so its bytes never move with a library."""
     count = len(pages)
     kids = " ".join(f"{5 + 2 * index} 0 R" for index in range(count))
@@ -31,7 +31,7 @@ def pdf(*pages: bytes, side: int = 8) -> bytes:
     for index, content in enumerate(pages):
         objects.append(
             b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R "
-            b"/Resources << /Font << /F1 3 0 R >> /XObject << /Im0 4 0 R >> >> >>" % (6 + 2 * index)
+            b"/Annots [%s] /Resources << /Font << /F1 3 0 R >> /XObject << /Im0 4 0 R >> >> >>" % (6 + 2 * index, notes)
         )
         objects.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content))
     out, offsets = bytearray(b"%PDF-1.4\n"), []
@@ -142,6 +142,24 @@ class TestPdf:
         assert text.count("Sentence 7 of the body") == 1
         assert all(f"Hidden paragraph {n}, scanned" in text for n in range(8))
 
+    def test_a_second_scan_without_a_layer_is_still_listed(self) -> None:
+        layer = b" ".join(
+            b"BT 3 Tr /F1 11 Tf 72 %d Td (Hidden line %d of a scan) Tj ET" % (700 - 16 * n, n) for n in range(8)
+        )
+        page = b"q 500 0 0 300 50 450 cm /Im0 Do Q q 500 0 0 300 50 50 cm /Im0 Do Q " + layer
+        found = extract(pdf(page, side=1000), PDF)
+        assert "Hidden line 7 of a scan" in found.text
+        assert [(item.number, item.reason) for item in found.unread] == [(1, "picture")]
+
+    def test_what_a_person_filled_in_over_a_scan_is_kept(self) -> None:
+        place = b"/Rect [72 40 300 60]"
+        notes = b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Jane Applicant) %s >> " % place
+        notes += b"<< /Type /Annot /Subtype /FreeText /Contents (# Seen by Lee) %s >>" % place
+        layer = prose("Form").replace(b"BT ", b"BT 3 Tr ")
+        text = extract(pdf(b"q 612 0 0 792 0 0 cm /Im0 Do Q " + layer, side=1000, notes=notes), PDF).text
+        assert "name: Jane Applicant" in text
+        assert "\\# Seen by Lee" in text
+
     @pytest.mark.parametrize(("place", "listed"), [("400 0 0 350 100 40", True), ("60 0 0 60 500 20", False)])
     def test_a_large_picture_below_the_text_is_listed(self, place: str, listed: bool) -> None:
         page = f"q {place} cm /Im0 Do Q ".encode() + prose("A page with a table pasted as a picture")
@@ -248,6 +266,16 @@ class TestWord:
         )
         assert extract(docx(body), WORD).text == "The customer is ACME\n\nright to left\n\nbase\n"
 
+    def test_a_drop_down_keeps_its_answer(self) -> None:
+        choices = '<w:listEntry w:val="Spain"/><w:listEntry w:val="Italy"/>'
+        begin = f'<w:ffData><w:ddList><w:result w:val="1"/>{choices}</w:ddList></w:ffData>'
+        body = (
+            f'<w:p><w:r><w:t xml:space="preserve">Country: </w:t></w:r><w:r><w:fldChar w:fldCharType="begin">{begin}'
+            "</w:fldChar></w:r><w:r><w:instrText> FORMDROPDOWN </w:instrText></w:r>"
+            '<w:r><w:fldChar w:fldCharType="end"/></w:r></w:p>'
+        )
+        assert extract(docx(body), WORD).text == "Country: Italy\n"
+
     def test_a_checkbox_keeps_its_answer(self) -> None:
         w14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
         box = (
@@ -301,7 +329,7 @@ class TestWord:
 
         assert extract(built(body), WORD).text == "The real text\n"
         with pytest.raises(DocumentUnreadableError, match="DTD"):
-            extract(built("<!DOCTYPE x>" + body), WORD)
+            extract(built(" " * 600 + "<!DOCTYPE x>" + body), WORD)
 
     def test_a_picture_the_file_does_not_hold_costs_only_itself(self) -> None:
         found = extract(docx(paragraph("Text") + PICTURE.replace('r:embed="i"', 'r:embed="gone"')), WORD)
