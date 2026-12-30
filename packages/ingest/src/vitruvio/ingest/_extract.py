@@ -692,7 +692,7 @@ def word_pictures(data: bytes, wanted: set[int]) -> dict[int, dict[str, str]]:
                 self.sources.append(int(dict(attrs)["src"] or 0))
 
     walk = Order()
-    walk.feed(_html(_prepared(data, Counter()), keep)[0])
+    walk.feed(_html(_prepared(data, Counter(), []), keep)[0])
     for number in sorted(wanted):
         try:
             with Image.open(io.BytesIO(held[walk.sources[number - 1]])) as image:
