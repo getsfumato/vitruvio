@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+from collections.abc import Iterable
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -19,7 +20,17 @@ from urllib.parse import urlsplit
 import tomli_w
 
 from vitruvio.embeddings.tag import without_precision
-from vitruvio.kernel import ConfigError, ExitCode, ProjectConfig, UsageError, VitruvioError, load_project, resolve
+from vitruvio.kernel import (
+    PROVIDER_VARIABLES,
+    ConfigError,
+    EmbedderSpec,
+    ExitCode,
+    ProjectConfig,
+    UsageError,
+    VitruvioError,
+    load_project,
+    resolve,
+)
 from vitruvio.runtime import BrainService
 from vitruvio.runtime.ops.remote import RemoteArtifact, resolve_artifact
 from vitruvio.runtime.registry import host_of, normalize_reference, signatures_required
@@ -29,7 +40,7 @@ from vitruvio.runtime.registry_guard import (
     public_addresses,
     split_host,
 )
-from vitruvio.server.models import BrainConfig, BrainRef
+from vitruvio.server.models import BrainConfig, BrainRef, CandidateItem, DocumentItem
 
 ENV_ALLOWED_REGISTRIES = "VITRUVIO_SERVER_ALLOWED_REGISTRIES"
 """Registry hosts a request may name. The deployment's registry credentials are offered to these and to nothing else."""
@@ -39,6 +50,15 @@ ENV_ALLOW_DELEGATED_PUBLIC_REGISTRIES = "VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_
 
 ENV_ALLOWED_EMBEDDING_URLS = "VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS"
 """Embedding endpoints a request may select with ``embedding.<kind>.base_url``; the provider's API key goes with it."""
+
+ENV_ALLOWED_EMBEDDING_MODELS = "VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS"
+"""``provider:model`` pairs a request may embed with at the provider's own endpoint. Unset, none that takes a key."""
+
+ENV_EMBEDDING_PROFILES = "VITRUVIO_SERVER_EMBEDDING_PROFILES"
+"""Embedding tables by model tag. The operator wrote them, so what they name is approved."""
+
+ENV_ALLOWED_PROPOSER_MODELS = "VITRUVIO_SERVER_ALLOWED_PROPOSER_MODELS"
+"""``provider:model`` pairs an item may name as its proposer. Unset, only the ones that use no model."""
 
 ENV_ALLOWED_OCR_MODELS = "VITRUVIO_SERVER_ALLOWED_OCR_MODELS"
 """``provider:model`` pairs a request may name in ``ingest.ocr``. Unset, no request can use OCR."""
@@ -236,20 +256,22 @@ def require_approved_registry(
 
 def require_approved_embedding(project: ProjectConfig) -> None:
     """
-    Refuse an embedding endpoint the deployment has not approved.
+    Refuse an embedding endpoint or model the deployment has not approved.
 
-    A request that names no ``base_url`` uses the provider's own endpoint, which is the one the server's key for
-    that provider was issued for. Naming one redirects the key, so it has to match a listed endpoint exactly.
+    A request that names no ``base_url`` uses the provider's own endpoint, where the server's key pays, so the model
+    has to be approved. Naming one redirects the key, so it has to match a listed endpoint exactly.
 
     Args:
         project (ProjectConfig): The validated request configuration.
 
     Raises:
-        DestinationRefusedError: If any embedder names an endpoint outside ``VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS``.
+        DestinationRefusedError: If any embedder names an endpoint outside ``VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS``,
+            or a model outside ``VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS``.
     """
     allowed = {_endpoint(item) for item in _listed(ENV_ALLOWED_EMBEDDING_URLS)}
     for kind, spec in project.embedding.items():
         if spec.base_url is None:
+            _require_approved_embedding_model(kind, spec)
             continue
         parts = urlsplit(spec.base_url)
         if parts.username or parts.password or parts.query or parts.fragment:
@@ -261,6 +283,65 @@ def require_approved_embedding(project: ProjectConfig) -> None:
                     f"leave base_url out to use the provider's own endpoint, or ask the operator to list it in "
                     f"{ENV_ALLOWED_EMBEDDING_URLS}"
                 ),
+            )
+
+
+def _require_approved_embedding_model(kind: str, spec: EmbedderSpec) -> None:
+    """Approve the model the provider will be asked for, which is not always the one the vectors are tagged with."""
+    if spec.provider not in PROVIDER_VARIABLES or _in_a_profile(spec):
+        return
+    # Options are merged over the request, so these would replace the model that was approved.
+    replaced = sorted({"model", "models"} & spec.options.keys())
+    if replaced:
+        raise DestinationRefusedError(
+            f"embedding.{kind}.options must not contain {replaced[0]!r}", hint=f"name it in embedding.{kind}.model"
+        )
+    pair = f"{spec.provider}:{spec.runtime_model or spec.model}"
+    if pair not in _listed(ENV_ALLOWED_EMBEDDING_MODELS):
+        raise DestinationRefusedError(
+            f"{pair} is not approved to embed in this deployment",
+            hint=f"ask the operator to list it in {ENV_ALLOWED_EMBEDDING_MODELS}",
+        )
+
+
+def _embedding_profiles() -> dict[str, dict[str, Any]]:
+    profiles: dict[str, dict[str, Any]] = json.loads(os.environ.get(ENV_EMBEDDING_PROFILES) or "{}")
+    return profiles
+
+
+def _in_a_profile(spec: EmbedderSpec) -> bool:
+    """Whether the operator wrote this same table, options included."""
+    return any(
+        EmbedderSpec.model_validate(table) == spec
+        for profile in _embedding_profiles().values()
+        for table in profile.values()
+    )
+
+
+def require_approved_proposers(items: Iterable[DocumentItem | CandidateItem]) -> None:
+    """
+    Refuse a model that proposes unless the deployment has approved it: the key that pays for it is the operator's.
+
+    A name no proposer has is left for its item to report, since it reaches no provider.
+
+    Raises:
+        DestinationRefusedError: If an item names a model outside ``VITRUVIO_SERVER_ALLOWED_PROPOSER_MODELS``.
+    """
+    from vitruvio.ingest import proposers
+
+    allowed = _listed(ENV_ALLOWED_PROPOSER_MODELS)
+    for index, item in enumerate(items):
+        if isinstance(item, CandidateItem):
+            continue
+        provider = item.proposer.partition(":")[0]
+        if provider == "structure" or provider not in proposers.PROPOSERS:
+            continue
+        # Resolved, because a provider named alone uses its default model.
+        pair = f"{provider}:{proposers.resolve(item.proposer).model}"
+        if pair not in allowed:
+            raise DestinationRefusedError(
+                f"items[{index}].proposer: {pair} is not approved to propose in this deployment",
+                hint=f"use structure, or ask the operator to list it in {ENV_ALLOWED_PROPOSER_MODELS}",
             )
 
 
@@ -421,7 +502,7 @@ def select_query_model(installed: InstalledBrain, root: Path, brain: BrainRef, c
     declared = {without_precision(tag) for tag in declared_models(installed.service)}
     if len(declared) != 1:
         return
-    mapping = json.loads(os.environ.get("VITRUVIO_SERVER_EMBEDDING_PROFILES", "{}"))
+    mapping = _embedding_profiles()
     profile = next((mapping[tag] for tag in mapping if without_precision(tag) in declared), None)
     if profile is not None:
         selected = config.model_copy(update={"embedding": profile})

@@ -88,6 +88,8 @@ Everything is read from the environment. `query` and `ingest` also take `--host`
 | `VITRUVIO_SERVER_ALLOWED_REGISTRIES` | unset: **every remote registry is refused** | comma-separated hosts a request may name in `brain.repository`; `docker.io` covers Docker Hub. A `*` label matches one DNS label, e.g. `*.dkr.ecr.*.amazonaws.com` |
 | `VITRUVIO_SERVER_ALLOW_DELEGATED_PUBLIC_REGISTRIES` | unset | `1` lets a request that brings `X-Registry-Authorization` name any public HTTPS registry. Off by default. Never falls back to the server's own registry credentials |
 | `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` | unset | endpoints a request may name in `config.embedding.<kind>.base_url` |
+| `VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS` | unset: **no model that needs a key** | comma-separated `provider:model` pairs a request may name in `config.embedding` without a `base_url`, compared exactly. Read by query, ingest and the worker |
+| `VITRUVIO_SERVER_ALLOWED_PROPOSER_MODELS` | unset: **no model can propose** | comma-separated `provider:model` pairs an item may name as its `proposer`, compared exactly. `structure` needs no listing |
 | `VITRUVIO_SERVER_ALLOWED_OCR_MODELS` | unset: **no request can use OCR** | comma-separated `provider:model` pairs a request may name in `config.ingest.ocr`, compared exactly. The provider's key is the deployment's |
 | `VITRUVIO_SERVER_ALLOWED_OCR_URLS` | unset | endpoints a request may name in `config.ingest.ocr.base_url`, compared exactly |
 | `VITRUVIO_SERVER_JOB_CREDENTIAL_KEY` | required on hosted ingest and worker | Fernet key that encrypts delegated job credentials in Redis. Generate one with `Fernet.generate_key()`. The gateway token is not used |
@@ -126,12 +128,23 @@ for both. The server therefore only presents credentials to destinations the ope
   `DESTINATION_REFUSED` (403) before a registry client is built. Unset, every remote registry is refused
   unless delegated public registries are enabled and the request brings its own credential.
 - `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` — comma-separated endpoints a request may name in
-  `config.embedding.<kind>.base_url`, compared exactly after trimming a trailing slash. A request that names no
-  `base_url` uses the provider's own endpoint, which needs no listing. Any other endpoint is refused the same way.
-
+  `config.embedding.<kind>.base_url`, compared exactly after trimming a trailing slash. Any other endpoint is
+  refused the same way.
+- `VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS` — comma-separated `provider:model` pairs a request may embed with when it
+  names no `base_url`, so that it uses the provider's own endpoint and the deployment's key. When the request sets
+  `runtime_model`, that is the name compared, and `options` cannot replace the model. Unset, every provider that needs
+  a key is refused; `hashing`, local models and Ollama are not. A table in `VITRUVIO_SERVER_EMBEDDING_PROFILES` needs
+  no listing. An endpoint in `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` is approved for any model it serves. Set it on
+  query, ingest and the worker.
+- `VITRUVIO_SERVER_ALLOWED_PROPOSER_MODELS` — comma-separated `provider:model` pairs (`anthropic:some-model`) an item
+  may name as its `proposer`. Unset, only `structure` and supplied candidates work. A provider named alone means its
+  default model, and that pair has to be listed. Set it on ingest and on the worker.
 - `VITRUVIO_SERVER_ALLOWED_OCR_MODELS` — comma-separated `provider:model` pairs (`openrouter:some/model`) a request
   may name in `config.ingest.ocr`. Unset, OCR is off, because the key that pays for it is the deployment's. A
   `base_url` must also be in `VITRUVIO_SERVER_ALLOWED_OCR_URLS`. Set both on ingest and on the worker.
+
+**Upgrading from 0.56.0 or earlier:** the embedding and proposer lists are new, and without them those models are
+refused. If callers use one, set the lists before upgrading. Jobs already queued with an unlisted model fail.
 
 Keep both APIs on a private network. See Gateway credentials below before upgrading.
 

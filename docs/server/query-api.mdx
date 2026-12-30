@@ -159,7 +159,8 @@ means what an absent one means, an unknown field inside a known section is `400 
 top-level key is `422 USAGE`.
 
 Reads need no actor; `config.actor` is for ingestion. An embedding `base_url` must be one the operator listed in
-`VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS`, or the request is refused before any key is sent anywhere.
+`VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS`, or the request is refused before any key is sent anywhere. Without a `base_url`, a
+model whose provider needs a key must be in `VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS`.
 
 ## One envelope
 

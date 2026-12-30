@@ -14,7 +14,14 @@ from vitruvio.kernel import ConfigError, VitruvioError
 from vitruvio.runtime import BrainService, evidence_from_bytes
 from vitruvio.runtime.ops.reading import Allowance, allowance
 from vitruvio.server.auth import publishing
-from vitruvio.server.brain import install, local_registry, make_service, require_approved_registry, resolve_remote
+from vitruvio.server.brain import (
+    install,
+    local_registry,
+    make_service,
+    require_approved_proposers,
+    require_approved_registry,
+    resolve_remote,
+)
 from vitruvio.server.documents import max_document_bytes, read_document
 from vitruvio.server.models import CandidateItem, DocumentItem, IngestionRequest
 
@@ -175,6 +182,7 @@ async def process_job(
     """
     if request.config.actor is None:
         raise ConfigError("ingestion requires a declared actor in config.actor")
+    require_approved_proposers(request.items)
     if request.output:
         require_approved_registry(request.output_repository, field="output.repository")
 

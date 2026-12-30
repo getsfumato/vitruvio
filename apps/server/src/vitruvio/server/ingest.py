@@ -31,7 +31,7 @@ from vitruvio.server.auth import (
     require_output_async,
     validate_auth,
 )
-from vitruvio.server.brain import make_service
+from vitruvio.server.brain import make_service, require_approved_proposers
 from vitruvio.server.models import IngestionRequest
 from vitruvio.server.response import envelope, failure, install_errors
 
@@ -128,6 +128,7 @@ async def submit(
         raise HTTPException(status_code=413, detail=f"job request exceeds the {ceiling} byte limit")
 
     def validate_config() -> None:
+        require_approved_proposers(request.items)
         with tempfile.TemporaryDirectory(prefix="vitruvio-validate-") as work:
             service = make_service(Path(work), request.brain, request.config, assisted_by=request.assisted_by)
             service.session.close()
