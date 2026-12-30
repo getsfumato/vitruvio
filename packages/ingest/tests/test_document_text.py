@@ -1,0 +1,200 @@
+"""PDF and Word files become text, and what could not be read is named."""
+
+from __future__ import annotations
+
+import hashlib
+import io
+import subprocess
+import zipfile
+
+import pytest
+
+from vitruvio.ingest import documents, suggest
+from vitruvio.ingest.documents import PDF, WORD, DocumentUnreadableError, extract
+
+SCAN = b"q 200 0 0 200 50 50 cm /Im0 Do Q"
+
+
+def pdf(*pages: bytes) -> bytes:
+    """A PDF with one content stream per page, written by hand so its bytes never move with a library."""
+    count = len(pages)
+    kids = " ".join(f"{5 + 2 * index} 0 R" for index in range(count))
+    image = b"\x80" * 64
+    objects = [
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        f"<< /Type /Pages /Kids [{kids}] /Count {count} >>".encode(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
+        b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 "
+        b"/Length 64 >>\nstream\n" + image + b"\nendstream",
+    ]
+    for index, content in enumerate(pages):
+        objects.append(
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents %d 0 R "
+            b"/Resources << /Font << /F1 3 0 R >> /XObject << /Im0 4 0 R >> >> >>" % (6 + 2 * index)
+        )
+        objects.append(b"<< /Length %d >>\nstream\n%s\nendstream" % (len(content), content))
+    out, offsets = bytearray(b"%PDF-1.4\n"), []
+    for number, body in enumerate(objects, 1):
+        offsets.append(len(out))
+        out += b"%d 0 obj\n%s\nendobj\n" % (number, body)
+    start = len(out)
+    out += b"xref\n0 %d\n0000000000 65535 f \n" % (len(objects) + 1)
+    out += b"".join(b"%010d 00000 n \n" % offset for offset in offsets)
+    out += b"trailer\n<< /Size %d /Root 1 0 R >>\nstartxref\n%d\n%%%%EOF\n" % (len(objects) + 1, start)
+    return bytes(out)
+
+
+def prose(title: str) -> bytes:
+    lines = b"".join(
+        b"0 -16 Td (Sentence %d of the body, long enough to read as a paragraph.) Tj " % n for n in range(8)
+    )
+    return b"BT /F1 26 Tf 72 720 Td (%s) Tj /F1 11 Tf 0 -20 Td %sET" % (title.encode(), lines)
+
+
+def docx(body: str, extra: dict[str, bytes] | None = None) -> bytes:
+    """A minimal ``.docx`` around the given body XML."""
+    names = (
+        'xmlns:w="http://schemas.openxmlformats.org/wordprocessingml/2006/main" '
+        'xmlns:r="http://schemas.openxmlformats.org/officeDocument/2006/relationships" '
+        'xmlns:a="http://schemas.openxmlformats.org/drawingml/2006/main" '
+        'xmlns:wp="http://schemas.openxmlformats.org/drawingml/2006/wordprocessingDrawing"'
+    )
+    package = "http://schemas.openxmlformats.org/package/2006"
+    office = "http://schemas.openxmlformats.org/officeDocument/2006/relationships"
+    styles = "".join(
+        f'<w:style w:type="paragraph" w:styleId="{key}"><w:name w:val="{name}"/></w:style>'
+        for key, name in (("T", "Title"), ("H1", "heading 1"), ("H2", "heading 2"))
+    )
+    parts: dict[str, str | bytes] = {
+        "[Content_Types].xml": f'<Types xmlns="{package}/content-types"><Default Extension="xml" '
+        'ContentType="application/xml"/><Default Extension="png" ContentType="image/png"/></Types>',
+        "_rels/.rels": f'<Relationships xmlns="{package}/relationships"><Relationship Id="r1" '
+        f'Type="{office}/officeDocument" Target="word/document.xml"/></Relationships>',
+        "word/_rels/document.xml.rels": f'<Relationships xmlns="{package}/relationships">'
+        f'<Relationship Id="s" Type="{office}/styles" Target="styles.xml"/>'
+        f'<Relationship Id="i" Type="{office}/image" Target="media/one.png"/></Relationships>',
+        "word/styles.xml": f"<w:styles {names}>{styles}</w:styles>",
+        "word/document.xml": f"<w:document {names}><w:body>{body}</w:body></w:document>",
+        "word/media/one.png": b"\x89PNG",
+        **(extra or {}),
+    }
+    out = io.BytesIO()
+    with zipfile.ZipFile(out, "w", zipfile.ZIP_DEFLATED) as archive:
+        for name, content in parts.items():
+            archive.writestr(zipfile.ZipInfo(name), content)
+    return out.getvalue()
+
+
+def paragraph(text: str, style: str = "") -> str:
+    mark = f'<w:pPr><w:pStyle w:val="{style}"/></w:pPr>' if style else ""
+    return f"<w:p>{mark}<w:r><w:t>{text}</w:t></w:r></w:p>"
+
+
+PICTURE = (
+    '<w:p><w:r><w:drawing><wp:inline><wp:docPr id="1" name="p" descr="A chart"/><a:graphic><a:graphicData>'
+    '<pic:pic xmlns:pic="http://schemas.openxmlformats.org/drawingml/2006/picture"><pic:blipFill>'
+    '<a:blip r:embed="i"/></pic:blipFill></pic:pic></a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>'
+)
+
+
+class TestPdf:
+    def test_a_digital_page_keeps_its_heading_and_its_page_number(self) -> None:
+        found = extract(pdf(prose("Quarterly report")), PDF)
+        assert found.text.startswith("[page 1]\n# Quarterly report\n")
+        assert "Sentence 7 of the body" in found.text
+        assert (found.unit, found.count, found.unread) == ("page", 1, ())
+
+    def test_only_the_scanned_page_is_reported_as_unread(self) -> None:
+        found = extract(pdf(prose("First"), SCAN, prose("Third")), PDF)
+        assert found.count == 3
+        assert [item.number for item in found.unread] == [2]
+        assert found.unread[0].reason
+        assert "[page 2]" in found.text
+        assert "# Third" in found.text
+
+    def test_the_view_of_a_fixed_document_never_moves(self) -> None:
+        """Fails on a library upgrade that changes the output, which then needs its own pipeline version."""
+        view = documents.PdfMarkdownPipeline().normalize(pdf(prose("Fixed"), SCAN))
+        assert hashlib.sha256(view).hexdigest() == "5222d71439dec6c0474c5401d2c6d158b24977f108cc87bfe4537706f3a58af7"
+
+    @pytest.mark.parametrize("data", [b"", b"%PDF-1.4 nothing else", b"plain text"])
+    def test_a_damaged_file_is_refused_with_a_reason(self, data: bytes) -> None:
+        with pytest.raises(DocumentUnreadableError):
+            extract(data, PDF)
+
+
+class TestWord:
+    def test_headings_lists_tables_and_pictures_survive(self) -> None:
+        cell = "<w:tc>{}</w:tc>"
+        rows = "".join(
+            "<w:tr>" + "".join(cell.format(paragraph(text)) for text in row) + "</w:tr>"
+            for row in (("Year", "Total"), ("2026", "a|b"))
+        )
+        body = (
+            paragraph("Annual plan", "T")
+            + paragraph("Costs", "H2")
+            + paragraph("They went up.")
+            + f"<w:tbl>{rows}</w:tbl>"
+            + PICTURE
+        )
+        found = extract(docx(body), WORD)
+        assert found.text == (
+            "# Annual plan\n\n## Costs\n\nThey went up.\n\n| Year | Total |\n| --- | --- |\n| 2026 | a\\|b |\n\n"
+            "[image 1] A chart\n"
+        )
+        assert (found.unit, found.count) == ("image", 1)
+        assert [item.number for item in found.unread] == [1]
+
+    def test_a_typed_hash_does_not_become_a_heading(self) -> None:
+        assert extract(docx(paragraph("# not a heading")), WORD).text == "\\# not a heading\n"
+
+    def test_the_view_of_a_fixed_document_never_moves(self) -> None:
+        view = documents.WordMarkdownPipeline().normalize(docx(paragraph("One", "H1") + paragraph("Two") + PICTURE))
+        assert hashlib.sha256(view).hexdigest() == "07602844aef099eee86ee22a2ff2261f16ec1bc44fa0fd0c7b040fc173ca4f29"
+
+    def test_an_archive_that_expands_beyond_the_limit_is_refused(self) -> None:
+        bomb = docx(paragraph("small"))
+        # The central directory declares the size, which is what is added up, so no gigabyte is ever written.
+        name = b"word/media/one.png"
+        at = bomb.rindex(name) - 46 + 24
+        bomb = bomb[:at] + (0x7FFFFFFF).to_bytes(4, "little") + bomb[at + 4 :]
+        with pytest.raises(DocumentUnreadableError, match="expands beyond"):
+            extract(bomb, WORD)
+
+    def test_a_document_type_declaration_is_refused(self) -> None:
+        with pytest.raises(DocumentUnreadableError, match="DTD"):
+            extract(docx("", {"word/extra.xml": b'<!DOCTYPE x [<!ENTITY a "b">]><x/>'}), WORD)
+
+    @pytest.mark.parametrize("data", [b"\xd0\xcf\x11\xe0 legacy or encrypted", b"PK\x03\x04 cut short"])
+    def test_a_damaged_file_is_refused_with_a_reason(self, data: bytes) -> None:
+        with pytest.raises(DocumentUnreadableError, match="damaged or protected"):
+            extract(data, WORD)
+
+
+class TestIsolation:
+    def test_a_parser_that_never_ends_is_a_refusal(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        def slow(*_args: object, **kwargs: object) -> None:
+            raise subprocess.TimeoutExpired("python", 120)
+
+        monkeypatch.setattr(documents.subprocess, "run", slow)
+        with pytest.raises(DocumentUnreadableError, match="120 seconds"):
+            extract(b"%PDF- never read before", PDF)
+
+    def test_a_parser_that_crashes_is_a_refusal_and_sees_no_secrets(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        seen = {}
+
+        def crash(*_args: object, **kwargs: dict[str, str]) -> subprocess.CompletedProcess[bytes]:
+            seen.update(kwargs["env"])
+            return subprocess.CompletedProcess([], -11, b"", b"")
+
+        monkeypatch.setenv("OPENAI_API_KEY", "secret")
+        monkeypatch.setattr(documents.subprocess, "run", crash)
+        with pytest.raises(DocumentUnreadableError, match="parser fail"):
+            extract(b"%PDF- crashes the parser", PDF)
+        assert "OPENAI_API_KEY" not in seen
+
+
+def test_each_format_suggests_the_pipeline_that_reads_it() -> None:
+    assert suggest(PDF) == "pdf-markdown"
+    assert suggest(WORD) == "docx-markdown"
+    assert suggest(documents.LEGACY_WORD) is None

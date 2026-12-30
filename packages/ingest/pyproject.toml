@@ -24,10 +24,13 @@ classifiers = [
 dependencies = [
     "pyboltzmann==0.14.0",
     "vitruvio-kernel",
+    # Pinned exactly: each decides the bytes of a content-addressed view, so an upgrade is a new pipeline version.
+    "pdf-inspector==1.27.2",
+    "mammoth==1.13.1",
 ]
 
 [project.optional-dependencies]
-# PDF text extraction. Named `vision` rather than `pdf` because it is the same extra that carries the image
+# The older `pdf-text` pipeline. Named `vision` rather than `pdf` because it is the same extra that carries the image
 # embedder: both are "vitruvio may read something that is not text".
 vision = ["pypdfium2>=4.30.0"]
 # The API proposers. httpx directly, not the provider SDKs: two more dependency trees to satisfy one POST each,

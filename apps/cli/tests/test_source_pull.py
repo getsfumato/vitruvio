@@ -52,6 +52,18 @@ class TestTheHappyPath:
         assert code == ExitCode.OK
         assert again["data"]["counts"] == {"skipped": 2}
 
+    def test_a_pulled_scan_is_named_with_the_page_that_has_no_text(
+        self, capsys: pytest.CaptureFixture[str], project: Path
+    ) -> None:
+        fixtures = Path(__file__).parents[3] / "tests" / "fixtures" / "documents"
+        (project / "incoming" / "scan.pdf").write_bytes((fixtures / "scan.pdf").read_bytes())
+        where = ("--kind", "directory", "--path", "./incoming", "--option", "glob=*.pdf")
+        envelope(capsys, "source", "add", "scans", *where, "--normalize-with", "pdf-markdown")
+        code, pulled = envelope(capsys, "source", "pull", "scans")
+        assert code == ExitCode.OK
+        assert pulled["data"]["items"][0]["document"]["unread"][0]["number"] == 1
+        assert any("scan.pdf" in line and "page 1 of 1" in line for line in pulled["warnings"])
+
     def test_a_dry_run_registers_nothing(self, capsys: pytest.CaptureFixture[str], project: Path) -> None:
         envelope(capsys, "source", "add", "papers", "--kind", "directory", "--path", "./incoming")
         code, payload = envelope(capsys, "source", "pull", "papers", "--dry-run")

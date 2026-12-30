@@ -107,8 +107,8 @@ def register(
         Under what retention policy it is held.
     normalize_with
         A normalization pipeline to produce a deterministic view, e.g. text extraction from a PDF. Defaults to the
-        pipeline that suits the media type -- `markdown` for text/markdown, `text` for text/plain, `pdf-text` for a
-        PDF when the `[vision]` extra is installed; `vitruvio ingest pipelines` lists them. Pass `none` to keep only
+        pipeline that suits the media type -- `markdown` for text/markdown, `text` for text/plain,
+        `pdf-markdown` for a PDF, `docx-markdown` for Word; `vitruvio ingest pipelines` lists them. Pass `none` to keep only
         the original bytes. The view is what search reads, and it is part of the block's identity. It is canonical
         too: still evidence for ingestion, not consolidated knowledge.
     """
@@ -130,6 +130,8 @@ def register(
         )
         result = service.register(evidence)
 
+    for line in render.document_warnings(result["document"]):
+        console.warn(line)
     if result["duplicate"]:
         console.warn("identical bytes were already registered; no new version was created")
     view = render.fields(
@@ -179,6 +181,8 @@ def replace(
     evidence = _read(service, path, media_type, origin=origin, license=license_id, normalize_with=normalize_with)
 
     result = service.replace(evidence, supersedes=supersedes)
+    for line in render.document_warnings(result["document"]):
+        console.warn(line)
     view = render.fields(
         [
             ("block", render.digest(result["block_id"], full=True)),
@@ -318,6 +322,8 @@ def pull(
             console.warn(f"{item['title'] or item['id']}: {item['reason']}")
         elif item["outcome"] == "skipped":
             console.note(f"skip  {item['title'] or item['id']!s:<28} {item['reason']}")
+        for line in render.document_warnings(item.get("document")):
+            console.warn(f"{item['title'] or item['id']}: {line}")
     view = render.fields(
         [
             ("source", f"{result['source']} ({result['kind']})"),

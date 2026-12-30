@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from vitruvio.cli.render import media
 from vitruvio.cli.render.audit import authorship, catalog_tree, creator, history_table, source_rows, trust_root
+from vitruvio.cli.render.documents import document_warnings
 from vitruvio.cli.render.evidence import (
     bundle,
     compound,
@@ -49,6 +50,7 @@ __all__ = [
     "creator",
     "digest",
     "divergence",
+    "document_warnings",
     "empty",
     "fields",
     "filesize",

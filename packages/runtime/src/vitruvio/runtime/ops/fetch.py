@@ -177,7 +177,20 @@ class FetchOps:
             "outcome": "duplicate" if registration.duplicate else "registered",
             "block": str(registration.block_id),
             "size": len(data),
+            "document": self._account(data, media_type, spec.normalize_with),
         }
+
+    @staticmethod
+    def _account(data: bytes, media_type: str, pipeline: str | None) -> dict[str, Any] | None:
+        """What the view of a PDF or Word file could not include. The view was just made, so this reads nothing again."""
+        from vitruvio.ingest import documents
+
+        if pipeline not in documents.PIPELINES or documents.base_type(media_type) not in {
+            documents.PDF,
+            documents.WORD,
+        }:
+            return None
+        return documents.extract(data, media_type).report()
 
     @staticmethod
     def _tombstoned(brain: Brain, data: bytes) -> str | None:

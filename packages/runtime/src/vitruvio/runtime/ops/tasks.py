@@ -260,12 +260,14 @@ class TaskOps:
         """
         from boltzmann.ingest.task import ProcessingTask
 
+        from vitruvio.ingest import StructureProposer
         from vitruvio.ingest import resolve as resolve_proposer
+        from vitruvio.ingest.documents import is_readable_text
         from vitruvio.kernel import CandidatesRejectedError
         from vitruvio.runtime.ops.registration import requested
 
         require_attribution(self.config)
-        bounded, request = requested(evidence, self.config)
+        bounded, request, document = requested(evidence, self.config)
         engine = resolve_proposer(proposer, **({"subject": subject} if proposer.startswith("structure") else {}))
         types = [coerce_memory_type(item) for item in allowed] if allowed else None
         pipeline = request.normalize_with
@@ -283,6 +285,9 @@ class TaskOps:
             view = getattr(block, "normalized_view", None)
             if view is not None:
                 source = brain.store.get_bytes(view.blob)
+            elif not is_readable_text(data, bounded.media_type):
+                # Nothing to read, so nothing to propose. Never the bytes of a container as if they were prose.
+                engine, source = StructureProposer(), b""
 
             candidates = engine(task, source)
             report = brain.validate(candidates, ProcessingTask.model_validate(task.model_dump()))
@@ -291,6 +296,7 @@ class TaskOps:
                 "registration": wire.registration(registration),
                 "task": wire.task(task),
                 "pipeline": pipeline,
+                "document": document,
                 "proposer": proposer,
                 "proposed": len(candidates),
                 "validation": wire.validation(report),

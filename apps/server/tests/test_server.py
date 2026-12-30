@@ -386,6 +386,45 @@ async def test_a_cached_governed_head_sees_signatures_published_after_it(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "case",
+    [
+        ("mixed.pdf", "application/pdf", "Quarterly report", [2]),
+        (
+            "plan.docx",
+            "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+            "They went up in spring",
+            [1],
+        ),
+    ],
+)
+async def test_a_document_job_publishes_its_text_and_names_what_it_could_not_read(
+    published: tuple[Path, str, BrainService],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    case: tuple[str, str, str, list[int]],
+) -> None:
+    name, media_type, query, unread = case
+    registry, reference, _ = published
+    content = (Path(__file__).parents[3] / "tests" / "fixtures" / "documents" / name).read_bytes()
+
+    async def document(_uri: str, _limit: int) -> bytes:
+        return content
+
+    monkeypatch.setattr(processing, "read_document", document)
+    item = {"kind": "document", "uri": "https://example.org/a", "origin": "test:file", "media_type": media_type}
+    result = await processing.process_job(
+        _document_request(reference, items=[item]), "documentjob", lambda *_: None, lambda *_: None
+    )
+    assert result["status"] == "completed", result["items"]
+    assert [entry["number"] for entry in result["items"][0]["data"]["document"]["unread"]] == unread
+
+    consumer = _consumer(tmp_path, "document-consumer")
+    consumer.pull(reference, tag="ingest-documentjob", local=registry)
+    assert consumer.search(query)["matches"]
+
+
+@pytest.mark.asyncio
 async def test_ingest_job_publishes_a_new_tag(
     published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch, tmp_path: Path
 ) -> None:

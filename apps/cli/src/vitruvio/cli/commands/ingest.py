@@ -131,7 +131,10 @@ def run(
         if entry["status"] != "validated":
             for issue in entry.get("issues", []):
                 console.warn(f"{entry['status']}: {issue['code']}: {issue['detail']}")
-    if result["proposed"] == 0:
+    unread = render.document_warnings(result["document"])
+    for line in unread:
+        console.warn(line)
+    if result["proposed"] == 0 and not unread:
         console.warn(
             "the proposer found nothing to propose. For `structure` that means the document has no Markdown "
             "headings with content under them; a model proposer would read it differently"
@@ -148,7 +151,7 @@ def pipelines() -> ExitCode:
     pipeline for raster images: a re-encode is not reproducible across library versions, and vision embeddings read
     the original blob instead.
 
-    `pdf-text` is listed as unavailable rather than hidden when the `[vision]` extra is not installed.
+    `pdf-text`, which `pdf-markdown` replaced, is listed as unavailable rather than hidden when the `[vision]` extra is not installed.
     """
     console = current().console
     result = current().service().pipelines()

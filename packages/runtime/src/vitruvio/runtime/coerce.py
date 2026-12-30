@@ -64,8 +64,8 @@ def pipeline(value: str | None, media_type: str) -> str | None:
 
     Args:
         value (str | None): What ``--normalize-with`` said. ``None`` means nothing was said; the pipeline suggested
-            for the media type applies (``markdown`` for text/markdown, ``text`` for text/plain, ``pdf-text`` for a
-            PDF when the ``[vision]`` extra is present), and none when none suits, as for a raster image. ``none``,
+            for the media type applies (``markdown`` for text/markdown, ``text`` for text/plain, ``pdf-markdown``
+            for a PDF, ``docx-markdown`` for Word), and none when none suits, as for a raster image. ``none``,
             or an empty string, means no view: the original bytes and nothing else. Anything else names a pipeline,
             and the SDK refuses a name it does not know.
         media_type (str): What the bytes are.

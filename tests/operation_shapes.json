@@ -8770,6 +8770,13 @@
       "committed.roots.provenance",
       "committed.roots.semantic",
       "committed.snapshot",
+      "document.count",
+      "document.problem",
+      "document.unit",
+      "document.unread",
+      "document.unread[]",
+      "document.unread[].number",
+      "document.unread[].reason",
       "validation.counts.rejected",
       "validation.counts.validated",
       "validation.results[]",
@@ -8826,6 +8833,34 @@
         "str"
       ],
       "committed.snapshot": [
+        "str"
+      ],
+      "document": [
+        "null",
+        "object"
+      ],
+      "document.count": [
+        "int",
+        "null"
+      ],
+      "document.problem": [
+        "null",
+        "str"
+      ],
+      "document.unit": [
+        "null",
+        "str"
+      ],
+      "document.unread": [
+        "array"
+      ],
+      "document.unread[]": [
+        "object"
+      ],
+      "document.unread[].number": [
+        "int"
+      ],
+      "document.unread[].reason": [
         "str"
       ],
       "dry_run": [
@@ -10519,6 +10554,9 @@
       "sources[].items[].block": [
         "str"
       ],
+      "sources[].items[].document": [
+        "null"
+      ],
       "sources[].items[].id": [
         "str"
       ],
@@ -10565,6 +10603,14 @@
       "counts.skipped",
       "counts.would-fetch",
       "items[].block",
+      "items[].document",
+      "items[].document.count",
+      "items[].document.problem",
+      "items[].document.unit",
+      "items[].document.unread",
+      "items[].document.unread[]",
+      "items[].document.unread[].number",
+      "items[].document.unread[].reason",
       "items[].reason",
       "items[].size",
       "option_overrides[]"
@@ -10604,6 +10650,31 @@
         "object"
       ],
       "items[].block": [
+        "str"
+      ],
+      "items[].document": [
+        "null",
+        "object"
+      ],
+      "items[].document.count": [
+        "int"
+      ],
+      "items[].document.problem": [
+        "null"
+      ],
+      "items[].document.unit": [
+        "str"
+      ],
+      "items[].document.unread": [
+        "array"
+      ],
+      "items[].document.unread[]": [
+        "object"
+      ],
+      "items[].document.unread[].number": [
+        "int"
+      ],
+      "items[].document.unread[].reason": [
         "str"
       ],
       "items[].id": [
@@ -11356,12 +11427,48 @@
     }
   },
   "register": {
-    "optional": [],
+    "optional": [
+      "document.count",
+      "document.problem",
+      "document.unit",
+      "document.unread",
+      "document.unread[]",
+      "document.unread[].number",
+      "document.unread[].reason"
+    ],
     "paths": {
       ".": [
         "object"
       ],
       "block_id": [
+        "str"
+      ],
+      "document": [
+        "null",
+        "object"
+      ],
+      "document.count": [
+        "int",
+        "null"
+      ],
+      "document.problem": [
+        "null",
+        "str"
+      ],
+      "document.unit": [
+        "null",
+        "str"
+      ],
+      "document.unread": [
+        "array"
+      ],
+      "document.unread[]": [
+        "object"
+      ],
+      "document.unread[].number": [
+        "int"
+      ],
+      "document.unread[].reason": [
         "str"
       ],
       "duplicate": [
@@ -11613,6 +11720,9 @@
       ],
       "block_id": [
         "str"
+      ],
+      "document": [
+        "null"
       ],
       "duplicate": [
         "bool"

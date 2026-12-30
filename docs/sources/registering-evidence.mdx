@@ -4,7 +4,7 @@ description: "Media types, normalized views, and why images have no pipeline."
 ---
 
 ```bash
-vitruvio source register paper.pdf --media-type application/pdf --normalize-with pdf-text
+vitruvio source register paper.pdf
 vitruvio source register notes.md --origin "https://example.com/notes" --license CC-BY-4.0
 vitruvio source replace paper-v2.pdf --supersedes <BLOCK_ID>
 ```
@@ -72,7 +72,27 @@ vitruvio ingest pipelines
 | `html-text` | text/html, application/xhtml+xml |
 | `svg-text` | image/svg+xml |
 | `json-canonical` | application/json and the `+json` family |
-| `pdf-text` | application/pdf — needs `[vision]` |
+| `pdf-markdown` | application/pdf |
+| `docx-markdown` | Word `.docx` |
+| `pdf-text` | application/pdf — needs `[vision]`, and only when named: `pdf-markdown` replaced it |
+
+### PDF and Word
+
+`pdf-markdown` recovers headings and starts each page with `[page N]`. `docx-markdown` keeps headings, lists and tables,
+and leaves `[image N]` where a picture stands. The original file is always the evidence; the view is only its text.
+
+Neither reads pictures of text. The result says what stayed unread, in `document`:
+
+```json
+{"unit": "page", "count": 12, "unread": [{"number": 7, "reason": "no-text"}], "problem": null}
+```
+
+A file that cannot be read at all, because it is damaged, encrypted or an old `.doc`, is registered without a view, and
+`problem` says why. If you named the pipeline, the command fails instead. `source register` makes no view for a file
+over 16 MiB.
+
+A PDF that already had a `pdf-text` view becomes a second block when you register it again, because the view is part of
+the block's identity. Use `source replace`, or keep the old view with `--normalize-with pdf-text`.
 
 Because a view is evidence, one requirement dominates every implementation choice: **the same input and the same
 pipeline version must produce identical bytes on every machine.** Which is why:
