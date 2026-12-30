@@ -19,11 +19,13 @@ from urllib.parse import urlencode, urlsplit
 from cyclopts import App
 
 from vitruvio.cli import empireo_review, render
+from vitruvio.cli.commands import signer
 from vitruvio.cli.context import current
 from vitruvio.kernel import CredentialError, ExitCode, credentials_file
 from vitruvio.runtime import approval, registry
 
 app = App(name="empireo", help="Connect to an Empireo forge.", result_action="return_value", exit_on_error=False)
+app.command(signer.app)
 
 
 def _origin(host: str | None) -> str:
