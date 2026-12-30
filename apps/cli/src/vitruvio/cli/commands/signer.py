@@ -7,6 +7,7 @@ import sys
 import time
 import webbrowser
 from typing import Any
+from urllib.parse import urlsplit
 from uuid import UUID
 
 from cyclopts import App
@@ -122,6 +123,7 @@ def start(*, host: str | None = None, once: bool = False) -> ExitCode:
     pairing, _ = _status(login)
     if not pairing:
         raise CredentialError("signer is not paired", hint="run vitruvio empireo signer pair")
+    authority = urlsplit(login[0]).netloc
     previous: set[str] = set()
     while True:
         codes = _scan(login, pairing, once=once)
@@ -132,8 +134,7 @@ def start(*, host: str | None = None, once: bool = False) -> ExitCode:
         for code in codes:
             if code not in previous:
                 print(
-                    f"Pending signing request {code}. Review it with vitruvio empireo review {code}"
-                    + (f" --host {host}" if host else ""),
+                    f"Pending signing request {code}. Review it with vitruvio empireo review {code} --host {authority}",
                     file=sys.stderr,
                 )
         previous = set(codes)

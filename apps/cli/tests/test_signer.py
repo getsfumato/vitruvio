@@ -22,7 +22,7 @@ def desktop(monkeypatch):
     )
     monkeypatch.setenv("VITRUVIO_EMPIREO_HOST", "example.test")
     calls = []
-    replies = []
+    replies: list[dict[str, object]] = []
 
     def call(url, **kwargs):
         calls.append((url, kwargs))
@@ -47,7 +47,7 @@ def test_signer_commands(desktop, monkeypatch, capsys):
             {"paired": False},
         ]
     )
-    visits = []
+    visits: list[str] = []
     monkeypatch.setattr(signer.webbrowser, "open", visits.append)
     monkeypatch.setattr(signer.sys.stderr, "isatty", lambda: True)
     monkeypatch.setattr(signer, "time", SimpleNamespace(sleep=lambda _: None, monotonic=lambda: 0))
@@ -83,7 +83,9 @@ def test_watch_only_notifies_once_per_pending_code(desktop, monkeypatch, capsys)
     monkeypatch.setattr(signer, "current", lambda: SimpleNamespace(console=SimpleNamespace(json_mode=False)))
     with pytest.raises(KeyboardInterrupt):
         signer.start()
-    assert capsys.readouterr().err.count("Pending signing request") == 1
+    output = capsys.readouterr().err
+    assert output.count("Pending signing request") == 1
+    assert f"review {CODE} --host example.test" in output
     assert delays == [5, 5]
     assert all(options["method"] == "GET" for _, options in calls)
 
