@@ -8771,6 +8771,10 @@
       "committed.roots.semantic",
       "committed.snapshot",
       "document.count",
+      "document.omitted",
+      "document.omitted[]",
+      "document.omitted[].count",
+      "document.omitted[].kind",
       "document.problem",
       "document.unit",
       "document.unread",
@@ -8842,6 +8846,18 @@
       "document.count": [
         "int",
         "null"
+      ],
+      "document.omitted": [
+        "array"
+      ],
+      "document.omitted[]": [
+        "object"
+      ],
+      "document.omitted[].count": [
+        "int"
+      ],
+      "document.omitted[].kind": [
+        "str"
       ],
       "document.problem": [
         "null",
@@ -10605,6 +10621,10 @@
       "items[].block",
       "items[].document",
       "items[].document.count",
+      "items[].document.omitted",
+      "items[].document.omitted[]",
+      "items[].document.omitted[].count",
+      "items[].document.omitted[].kind",
       "items[].document.problem",
       "items[].document.unit",
       "items[].document.unread",
@@ -10657,12 +10677,27 @@
         "object"
       ],
       "items[].document.count": [
-        "int"
-      ],
-      "items[].document.problem": [
+        "int",
         "null"
       ],
+      "items[].document.omitted": [
+        "array"
+      ],
+      "items[].document.omitted[]": [
+        "object"
+      ],
+      "items[].document.omitted[].count": [
+        "int"
+      ],
+      "items[].document.omitted[].kind": [
+        "str"
+      ],
+      "items[].document.problem": [
+        "null",
+        "str"
+      ],
       "items[].document.unit": [
+        "null",
         "str"
       ],
       "items[].document.unread": [
@@ -11429,6 +11464,10 @@
   "register": {
     "optional": [
       "document.count",
+      "document.omitted",
+      "document.omitted[]",
+      "document.omitted[].count",
+      "document.omitted[].kind",
       "document.problem",
       "document.unit",
       "document.unread",
@@ -11450,6 +11489,18 @@
       "document.count": [
         "int",
         "null"
+      ],
+      "document.omitted": [
+        "array"
+      ],
+      "document.omitted[]": [
+        "object"
+      ],
+      "document.omitted[].count": [
+        "int"
+      ],
+      "document.omitted[].kind": [
+        "str"
       ],
       "document.problem": [
         "null",

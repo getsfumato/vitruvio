@@ -3950,6 +3950,7 @@ dependencies = [
     { name = "mammoth" },
     { name = "pdf-inspector" },
     { name = "pyboltzmann" },
+    { name = "pypdfium2" },
     { name = "vitruvio-kernel" },
 ]
 
@@ -3967,6 +3968,7 @@ requires-dist = [
     { name = "mammoth", specifier = "==1.13.1" },
     { name = "pdf-inspector", specifier = "==1.27.2" },
     { name = "pyboltzmann", specifier = "==0.14.0" },
+    { name = "pypdfium2", specifier = "==5.12.1" },
     { name = "pypdfium2", marker = "extra == 'vision'", specifier = ">=4.30.0" },
     { name = "vitruvio-kernel", editable = "packages/kernel" },
 ]

@@ -35,8 +35,17 @@ def document_warnings(document: Mapping[str, Any] | None) -> list[str]:
         return []
     if document["problem"]:
         return [f"the original was kept, but its text cannot be searched: {document['problem']}"]
+    lines = []
+    if document["omitted"]:
+        kinds = ", ".join(
+            f"{item['count']} {item['kind']}{'s' if item['count'] != 1 else ''}" for item in document["omitted"]
+        )
+        lines.append(f"left out of the searchable text: {kinds}; the original keeps them")
     numbers = [item["number"] for item in document["unread"]]
     if not numbers:
-        return []
+        return lines
     noun = document["unit"] if len(numbers) == 1 else f"{document['unit']}s"
-    return [f"no readable text in {noun} {_ranges(numbers)} of {document['count']}; the original keeps them"]
+    return [
+        *lines,
+        f"{noun} {_ranges(numbers)} of {document['count']} may hold text that could not be read; the original keeps it",
+    ]

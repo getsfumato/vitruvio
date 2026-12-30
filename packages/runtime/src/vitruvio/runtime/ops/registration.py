@@ -38,9 +38,8 @@ def _document(evidence: _Input, pipeline: str | None) -> tuple[str | None, dict[
     kind = documents.base_type(evidence.media_type)
     if kind not in {documents.PDF, documents.WORD, documents.LEGACY_WORD}:
         return pipeline, None
-    account: dict[str, Any] = {"unit": None, "count": None, "unread": [], "problem": None}
     if kind == documents.LEGACY_WORD:
-        return pipeline, {**account, "problem": "the .doc format is not read; save the file as .docx"}
+        return pipeline, documents.unread_account(documents.LEGACY_WORD_PROBLEM)
     if pipeline not in documents.PIPELINES:
         return pipeline, None
     try:
@@ -49,7 +48,7 @@ def _document(evidence: _Input, pipeline: str | None) -> tuple[str | None, dict[
     except documents.DocumentUnreadableError as error:
         if evidence.normalize_with is not None:
             raise
-        return None, {**account, "problem": error.message}
+        return None, documents.unread_account(error.message)
 
 
 def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any, dict[str, Any] | None]:
@@ -77,8 +76,16 @@ def requested(evidence: _Input, config: ResolvedConfig) -> tuple[_Input, Any, di
     if isinstance(bounded, StagedEvidence) and bounded.size > 16 * MIB and pipeline:
         if bounded.normalize_with is not None:
             raise EvidenceRefusedError("explicit normalization exceeds 16 MiB; register the original with none")
+        from vitruvio.ingest import documents
+
+        document = (
+            documents.unread_account("no text is extracted here from a file over 16 MiB; `ingest run` does it")
+            if pipeline in documents.PIPELINES
+            else None
+        )
         pipeline = None
-    pipeline, document = _document(bounded, pipeline)
+    else:
+        pipeline, document = _document(bounded, pipeline)
     request = RegistrationRequest(
         media_type=bounded.media_type,
         actor=config.actor(),

@@ -27,6 +27,7 @@ dependencies = [
     # Pinned exactly: each decides the bytes of a content-addressed view, so an upgrade is a new pipeline version.
     "pdf-inspector==1.27.2",
     "mammoth==1.13.1",
+    "pypdfium2==5.12.1",
 ]
 
 [project.optional-dependencies]

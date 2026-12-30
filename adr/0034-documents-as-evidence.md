@@ -12,13 +12,16 @@ view, `ingest run` handed the proposer the bytes of a container. Nothing said th
 - **The original is the evidence, always.** A document no library can read is still registered, without a view and with
   the reason. The exception is a pipeline the caller named: that is an instruction, and it fails.
 - **`pdf-markdown` uses `pdf-inspector`, `docx-markdown` uses `mammoth`.** Both are regular dependencies. The first
-  recovers headings and says which pages have no readable text. Both are pinned to one exact version, which is part of
-  the pipeline version, because it decides a content-addressed view. Upgrading either is a deliberate change.
+  recovers headings and says which pages have no readable text. These and PDFium are pinned to one exact version, which is part of
+  the pipeline version, because it decides a content-addressed view. Upgrading one is a deliberate change.
 - **This relaxes ADR-0008, which refused HTML libraries.** The objection there was drift on a dependency bump. An exact
   pin removes it, and neither format has a parser in the standard library.
 - **The parsers run in a child process** without credentials, with a time limit and, on Linux, a memory limit. A file
   that crashes a parser costs that file.
-- **What was not read is reported by number.** Never guessed, and never left out silently.
+- **What was not read is reported by number.** Never guessed, and never left out silently. PDFium supplies the text of
+  pages the first library empties, and counts the pages again: a file two readers count differently is refused. Charts,
+  drawings and equations in a Word file are counted.
+- **A Word file does not configure its own reading.** The style map mammoth accepts inside a file is ignored.
 - **`pdf-text` stays registered**, so the views it made can be reproduced. It is no longer suggested.
 
 ## Consequences

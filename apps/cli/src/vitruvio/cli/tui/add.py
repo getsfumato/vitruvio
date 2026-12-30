@@ -19,6 +19,7 @@ from textual.containers import Horizontal, VerticalScroll
 from textual.screen import Screen
 from textual.widgets import Button, DirectoryTree, Footer, Input, Static
 
+from vitruvio.cli.render import document_warnings
 from vitruvio.cli.tui.screens import SigningKeyScreen
 from vitruvio.runtime import BrainService
 
@@ -64,7 +65,7 @@ def signers(service: BrainService, scopes: Iterable[str]) -> list[dict[str, Any]
     ]
 
 
-def add_file(service: BrainService, path: Path, *, key: str | None = None) -> bool:
+def add_file(service: BrainService, path: Path, *, key: str | None = None) -> tuple[bool, str]:
     """
     Copy one file into the brain, and sign the version that introduced it.
 
@@ -77,7 +78,8 @@ def add_file(service: BrainService, path: Path, *, key: str | None = None) -> bo
         key (str | None): The key that signs, for a governed brain.
 
     Returns:
-        bool: Whether it is new. ``False`` when the brain already held these bytes.
+        tuple[bool, str]: Whether it is new, ``False`` when the brain already held these bytes, and what search will
+        not find in it, empty when that is nothing.
 
     Raises:
         UnsignedError: If the file is in the brain and signing it failed.
@@ -87,15 +89,16 @@ def add_file(service: BrainService, path: Path, *, key: str | None = None) -> bo
     ingest = service.config.project.ingest
     with stage_path(path, max_bytes=ingest.max_bytes, limits=MediaLimits.configured(ingest)) as staged:
         result = service.register(staged)
+    missing = "; ".join(document_warnings(result["document"]))
     if result["duplicate"]:
-        return False
+        return False, missing
     if key is not None:
         snapshot = str(result["snapshot"])
         try:
             service.auth_sign(key, snapshot=snapshot)
         except Exception as error:  # an agent that is locked, gone, or was told no
             raise UnsignedError(error, key, snapshot) from error
-    return True
+    return True, missing
 
 
 def is_recording(path: Path) -> bool:
@@ -320,11 +323,11 @@ class AddScreen(Screen[bool]):
 
     def _add_all(self, paths: Sequence[Path], key: str | None) -> None:
         """Add each file, going on past the ones that fail, then build the index once."""
-        added = 0
+        added = incomplete = 0
         for position, path in enumerate(paths, start=1):
             self._later(self._say, f"Adding {position} of {len(paths)}", "muted")
             try:
-                new = add_file(self.service, path, key=key)
+                new, missing = add_file(self.service, path, key=key)
             except UnsignedError as error:
                 added += 1
                 self.unsigned = error
@@ -334,7 +337,9 @@ class AddScreen(Screen[bool]):
                 self._later(self._mark, path, "failed", str(error))
                 continue
             added += new
-            self._later(self._mark, path, "added" if new else "duplicate", "" if new else "already in this brain")
+            incomplete += bool(missing)
+            detail = missing if new else "already in this brain"
+            self._later(self._mark, path, "added" if new else "duplicate", detail)
         problem = None
         if added:
             self._later(self._say, "Building the index. A new model may download first.", "muted")
@@ -343,7 +348,7 @@ class AddScreen(Screen[bool]):
             except Exception as error:
                 problem = str(error)
         recordings = any(is_recording(path) for path in paths)
-        self._later(self._done, added, problem, recordings)
+        self._later(self._done, added, problem, recordings, incomplete)
 
     def _mark(self, path: Path, state: str, detail: str) -> None:
         self.chosen[path] = (state, detail)
@@ -359,7 +364,7 @@ class AddScreen(Screen[bool]):
         self._say(message, "bad")
         self._show()
 
-    def _done(self, added: int, problem: str | None, recordings: bool) -> None:
+    def _done(self, added: int, problem: str | None, recordings: bool, incomplete: int) -> None:
         self.working = False
         self.finished = True
         said = f"{added} file" + ("" if added == 1 else "s") + " added."
@@ -371,6 +376,8 @@ class AddScreen(Screen[bool]):
             self._say(f"{said} The index was not built: {problem}", "warn")
         elif recordings and added:
             self._say(f"{said} To search what a recording says, run vitruvio ingest run FILE.", "warn")
+        elif incomplete and added:
+            self._say(f"{said} Search will not find everything in them. The list says what is missing.", "warn")
         else:
             self._say(said + (" They can be searched now." if added else ""), "ok" if added else "muted")
         self._show()

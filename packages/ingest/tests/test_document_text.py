@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import re
 import subprocess
 import zipfile
 
@@ -15,17 +16,17 @@ from vitruvio.ingest.documents import PDF, WORD, DocumentUnreadableError, extrac
 SCAN = b"q 200 0 0 200 50 50 cm /Im0 Do Q"
 
 
-def pdf(*pages: bytes) -> bytes:
+def pdf(*pages: bytes, side: int = 8) -> bytes:
     """A PDF with one content stream per page, written by hand so its bytes never move with a library."""
     count = len(pages)
     kids = " ".join(f"{5 + 2 * index} 0 R" for index in range(count))
-    image = b"\x80" * 64
+    image = b"\x80" * side * side
     objects = [
         b"<< /Type /Catalog /Pages 2 0 R >>",
         f"<< /Type /Pages /Kids [{kids}] /Count {count} >>".encode(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
-        b"<< /Type /XObject /Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceGray /BitsPerComponent 8 "
-        b"/Length 64 >>\nstream\n" + image + b"\nendstream",
+        b"<< /Type /XObject /Subtype /Image /Width %d /Height %d /ColorSpace /DeviceGray /BitsPerComponent 8 "
+        b"/Length %d >>\nstream\n%s\nendstream" % (side, side, side * side, image),
     ]
     for index, content in enumerate(pages):
         objects.append(
@@ -112,6 +113,27 @@ class TestPdf:
         assert "[page 2]" in found.text
         assert "# Third" in found.text
 
+    def test_text_beside_a_large_picture_is_kept_and_the_page_still_reported(self) -> None:
+        page = prose("Letterhead") + b" q 100 0 0 80 400 680 cm /Im0 Do Q"
+        found = extract(pdf(page, side=1000), PDF)
+        assert "Letterhead" in found.text
+        assert "Sentence 7 of the body" in found.text
+        assert [(item.number, item.reason) for item in found.unread] == [(1, "scanned")]
+
+    def test_the_text_layer_of_a_searchable_scan_is_its_text(self) -> None:
+        page = b"q 612 0 0 792 0 0 cm /Im0 Do Q " + prose("Scanned letter").replace(b"BT ", b"BT 3 Tr ")
+        found = extract(pdf(page, side=1000), PDF)
+        assert "Sentence 7 of the body" in found.text
+        assert found.unread == ()
+
+    def test_a_damaged_file_that_would_lose_pages_is_refused(self) -> None:
+        whole = pdf(prose("One"), prose("Two"), prose("Three"))
+        offsets = list(re.finditer(rb"\d{10} 00000 n", whole))
+        at = offsets[6].start()  # The second page.
+        damaged = whole[:at] + b"%010d" % (int(whole[at : at + 10]) + 3) + whole[at + 10 :]
+        with pytest.raises(DocumentUnreadableError, match="as 2 pages or as 3"):
+            extract(damaged, PDF)
+
     def test_the_view_of_a_fixed_document_never_moves(self) -> None:
         """Fails on a library upgrade that changes the output, which then needs its own pipeline version."""
         view = documents.PdfMarkdownPipeline().normalize(pdf(prose("Fixed"), SCAN))
@@ -145,6 +167,45 @@ class TestWord:
         assert (found.unit, found.count) == ("image", 1)
         assert [item.number for item in found.unread] == [1]
 
+    def test_a_merged_cell_is_repeated_where_it_applies(self) -> None:
+        def cell(text: str, mark: str = "") -> str:
+            return f"<w:tc><w:tcPr>{mark}</w:tcPr>{paragraph(text)}</w:tc>"
+
+        start, more = '<w:vMerge w:val="restart"/>', "<w:vMerge/>"
+        table = "".join(
+            f"<w:tr>{row}</w:tr>"
+            for row in (
+                cell("Region") + cell("Sales", '<w:gridSpan w:val="2"/>'),
+                cell("North", start) + cell("Q1") + cell("10"),
+                cell("", more) + cell("Q2") + cell("20"),
+            )
+        )
+        assert extract(docx(f"<w:tbl>{table}</w:tbl>"), WORD).text == (
+            "| Region | Sales | Sales |\n| --- | --- | --- |\n| North | Q1 | 10 |\n| North | Q2 | 20 |\n"
+        )
+
+    def test_what_the_view_leaves_out_is_counted(self) -> None:
+        math = 'xmlns:m="http://schemas.openxmlformats.org/officeDocument/2006/math"'
+        chart = (
+            "<w:p><w:r><w:drawing><wp:inline><a:graphic><a:graphicData>"
+            '<c:chart xmlns:c="http://schemas.openxmlformats.org/drawingml/2006/chart"/>'
+            "</a:graphicData></a:graphic></wp:inline></w:drawing></w:r></w:p>"
+        )
+        equation = f"<w:p {math}><m:oMath><m:r><m:t>x=42</m:t></m:r></m:oMath></w:p>"
+        found = extract(docx(paragraph("Total is") + equation + chart + PICTURE), WORD)
+        assert found.omitted == {"chart": 1, "equation": 1}
+        assert found.count == 1
+
+    def test_a_file_cannot_hide_its_own_paragraphs(self) -> None:
+        body = paragraph("Shown by Word", "H2")
+        assert (
+            "Shown by Word" in extract(docx(body, {"mammoth/style-map": b"p[style-name='heading 2'] => !"}), WORD).text
+        )
+
+    def test_more_text_than_memory_allows_is_refused(self) -> None:
+        with pytest.raises(DocumentUnreadableError, match="split it"):
+            extract(docx(paragraph("x" * (25 << 20))), WORD)
+
     def test_a_typed_hash_does_not_become_a_heading(self) -> None:
         assert extract(docx(paragraph("# not a heading")), WORD).text == "\\# not a heading\n"
 
@@ -164,6 +225,10 @@ class TestWord:
     def test_a_document_type_declaration_is_refused(self) -> None:
         with pytest.raises(DocumentUnreadableError, match="DTD"):
             extract(docx("", {"word/extra.xml": b'<!DOCTYPE x [<!ENTITY a "b">]><x/>'}), WORD)
+
+    def test_a_declaration_in_another_encoding_is_refused_too(self) -> None:
+        with pytest.raises(DocumentUnreadableError, match="DTD"):
+            extract(docx("", {"word/extra.xml": '<!DOCTYPE x [<!ENTITY a "b">]><x/>'.encode("utf-16")}), WORD)
 
     @pytest.mark.parametrize("data", [b"\xd0\xcf\x11\xe0 legacy or encrypted", b"PK\x03\x04 cut short"])
     def test_a_damaged_file_is_refused_with_a_reason(self, data: bytes) -> None:

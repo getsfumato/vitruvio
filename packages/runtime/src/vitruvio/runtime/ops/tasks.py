@@ -262,7 +262,7 @@ class TaskOps:
 
         from vitruvio.ingest import StructureProposer
         from vitruvio.ingest import resolve as resolve_proposer
-        from vitruvio.ingest.documents import is_readable_text
+        from vitruvio.ingest.documents import has_text, is_readable_text
         from vitruvio.kernel import CandidatesRejectedError
         from vitruvio.runtime.ops.registration import requested
 
@@ -285,9 +285,11 @@ class TaskOps:
             view = getattr(block, "normalized_view", None)
             if view is not None:
                 source = brain.store.get_bytes(view.blob)
+                if document is not None and not has_text(source):
+                    engine, proposer = StructureProposer(), "structure"  # A model would be paid to read page numbers.
             elif not is_readable_text(data, bounded.media_type):
                 # Nothing to read, so nothing to propose. Never the bytes of a container as if they were prose.
-                engine, source = StructureProposer(), b""
+                engine, source, proposer = StructureProposer(), b"", "structure"
 
             candidates = engine(task, source)
             report = brain.validate(candidates, ProcessingTask.model_validate(task.model_dump()))

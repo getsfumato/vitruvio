@@ -399,7 +399,7 @@ class TestDocuments:
         document = payload["data"]["document"]
         assert (document["unit"], document["count"], document["problem"]) == ("page", 3, None)
         assert [item["number"] for item in document["unread"]] == [2]
-        assert any("no readable text in page 2 of 3" in line for line in payload["warnings"])
+        assert any("page 2 of 3 may hold text" in line for line in payload["warnings"])
 
         _, found = envelope(capsys, "--brain", str(brain), "search", "quarterly report")
         assert found["data"]["matches"]
@@ -442,3 +442,21 @@ class TestDocuments:
         _, payload = envelope(capsys, "--brain", str(brain), "source", "register", str(DOCUMENTS / "scan.pdf"))
         assert payload["data"]["document"]["count"] == 1
         assert any("page 1 of 1" in line for line in payload["warnings"])
+
+    def test_a_file_too_large_to_extract_while_registering_says_so(
+        self, capsys: pytest.CaptureFixture[str], brain: Path, tmp_path: Path
+    ) -> None:
+        path = tmp_path / "large.pdf"
+        path.write_bytes((DOCUMENTS / "mixed.pdf").read_bytes() + b"\n%" + b"x" * (17 << 20))
+        _, payload = envelope(capsys, "--brain", str(brain), "source", "register", str(path))
+        assert payload["data"]["pipeline"] is None
+        assert any("16 MiB" in line for line in payload["warnings"])
+
+    def test_a_scan_is_never_sent_to_a_model_that_would_read_page_numbers(
+        self, capsys: pytest.CaptureFixture[str], brain: Path, monkeypatch: pytest.MonkeyPatch
+    ) -> None:
+        monkeypatch.setattr("httpx.post", lambda *_args, **_kwargs: pytest.fail("called"))
+        monkeypatch.setenv("ANTHROPIC_API_KEY", "key")
+        code, payload = self.run(capsys, brain, DOCUMENTS / "scan.pdf", "--proposer", "anthropic")
+        assert code == ExitCode.OK
+        assert payload["data"]["proposer"] == "structure"

@@ -185,10 +185,15 @@ class FetchOps:
         """What the view of a PDF or Word file could not include. The view was just made, so this reads nothing again."""
         from vitruvio.ingest import documents
 
-        if pipeline not in documents.PIPELINES or documents.base_type(media_type) not in {
-            documents.PDF,
-            documents.WORD,
-        }:
+        kind = documents.base_type(media_type)
+        if kind == documents.LEGACY_WORD:
+            return documents.unread_account(documents.LEGACY_WORD_PROBLEM)
+        if kind not in {documents.PDF, documents.WORD}:
+            return None
+        if pipeline is None:
+            name = "pdf-markdown" if kind == documents.PDF else "docx-markdown"
+            return documents.unread_account(f'the source declares no pipeline; set normalize_with = "{name}"')
+        if pipeline not in documents.PIPELINES:
             return None
         return documents.extract(data, media_type).report()
 

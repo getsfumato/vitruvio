@@ -12,6 +12,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import subprocess
 import sys
 from dataclasses import dataclass
@@ -26,6 +27,7 @@ PDF = "application/pdf"
 WORD = "application/vnd.openxmlformats-officedocument.wordprocessingml.document"
 LEGACY_WORD = "application/msword"
 
+LEGACY_WORD_PROBLEM = "the .doc format is not read; save the file as .docx"
 TIMEOUT_SECONDS = 120
 """How long one document may take. The library reads a typical one in under a second."""
 
@@ -51,13 +53,15 @@ class Extraction:
         unit (str): What the document is counted in: ``page`` for a PDF, ``image`` for the pictures inside a Word file.
         count (int): How many of them there are.
         text (str): The normalized view.
-        unread (tuple[Unread, ...]): The ones without readable text.
+        unread (tuple[Unread, ...]): The ones that may hold text the view does not have.
+        omitted (dict[str, int]): What a Word file shows and the view leaves out, such as ``{"equation": 2}``.
     """
 
     unit: str
     count: int
     text: str
     unread: tuple[Unread, ...]
+    omitted: dict[str, int]
 
     def report(self) -> dict[str, Any]:
         """The account a person or a caller reads, without the text."""
@@ -65,8 +69,14 @@ class Extraction:
             "unit": self.unit,
             "count": self.count,
             "unread": [{"number": item.number, "reason": item.reason} for item in self.unread],
+            "omitted": [{"kind": kind, "count": count} for kind, count in self.omitted.items()],
             "problem": None,
         }
+
+
+def unread_account(problem: str) -> dict[str, Any]:
+    """The account of a document that got no view."""
+    return {"unit": None, "count": None, "unread": [], "omitted": [], "problem": problem}
 
 
 def base_type(media_type: str) -> str:
@@ -112,7 +122,9 @@ def extract(data: bytes, media_type: str) -> Extraction:
     except subprocess.TimeoutExpired as error:
         raise DocumentUnreadableError(f"reading the document took over {TIMEOUT_SECONDS} seconds") from error
     if done.returncode != 0:
-        raise DocumentUnreadableError("the document made its parser fail")
+        # The exception's name and not its message, which can quote the document.
+        last = done.stderr.decode(errors="replace").strip().rpartition("\n")[2].partition(":")[0][:80]
+        raise DocumentUnreadableError(f"the document made its parser fail ({last or f'status {done.returncode}'})")
     answer = json.loads(done.stdout)
     if "refused" in answer:
         raise DocumentUnreadableError(answer["refused"])
@@ -121,6 +133,7 @@ def extract(data: bytes, media_type: str) -> Extraction:
         count=answer["count"],
         text=fold(answer["text"]),
         unread=tuple(Unread(**item) for item in answer["unread"]),
+        omitted=answer["omitted"],
     )
     _latest.clear()
     _latest[key] = found
@@ -128,11 +141,11 @@ def extract(data: bytes, media_type: str) -> Extraction:
 
 
 class _DocumentPipeline:
-    """A pipeline over :func:`extract`, versioned by the library that decides its output."""
+    """A pipeline over :func:`extract`, versioned by the libraries that decide its output."""
 
     NAME: ClassVar[str] = ""
     VERSION: ClassVar[str] = "1"
-    LIBRARY: ClassVar[str] = ""
+    LIBRARIES: ClassVar[tuple[str, ...]] = ()
     MEDIA_TYPES: ClassVar[frozenset[str]] = frozenset()
 
     @property
@@ -142,8 +155,8 @@ class _DocumentPipeline:
 
     @property
     def version(self) -> str:
-        """The version, including the library's."""
-        return f"{self.VERSION}+{self.LIBRARY}{version(self.LIBRARY)}"
+        """The version, including the libraries'."""
+        return "+".join([self.VERSION, *(f"{name}{version(name)}" for name in self.LIBRARIES)])
 
     @property
     def output_media_type(self) -> str:
@@ -170,7 +183,7 @@ class PdfMarkdownPipeline(_DocumentPipeline):
     """
 
     NAME = "pdf-markdown"
-    LIBRARY = "pdf-inspector"
+    LIBRARIES = ("pdf-inspector", "pypdfium2")
     MEDIA_TYPES = frozenset({PDF})
 
 
@@ -178,12 +191,17 @@ class WordMarkdownPipeline(_DocumentPipeline):
     """A ``.docx`` as Markdown, with an ``[image N]`` marker for each picture."""
 
     NAME = "docx-markdown"
-    LIBRARY = "mammoth"
+    LIBRARIES = ("mammoth",)
     MEDIA_TYPES = frozenset({WORD})
 
 
 PIPELINES = frozenset({PdfMarkdownPipeline.NAME, WordMarkdownPipeline.NAME})
 """The pipelines that can say what they did not read."""
+
+
+def has_text(view: bytes) -> bool:
+    """Whether a view holds anything besides its own page and picture markers."""
+    return bool(re.sub(rb"\[(?:page|image) \d+\]", b"", view).strip())
 
 
 def is_readable_text(data: bytes, media_type: str) -> bool:
@@ -210,5 +228,7 @@ __all__ = [
     "Unread",
     "WordMarkdownPipeline",
     "extract",
+    "has_text",
     "is_readable_text",
+    "unread_account",
 ]
