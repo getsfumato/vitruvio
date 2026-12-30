@@ -10,6 +10,26 @@ Every command accepts the global options `--brain`, `--config`, `--actor`, `--ac
 
 Connect to an Empireo forge.
 
+### `vitruvio empireo signer`
+
+Receive signing request notifications on this desktop.
+
+#### `vitruvio empireo signer pair` `--host`
+
+Enable notifications with a single-use code in your signed-in browser.
+
+#### `vitruvio empireo signer status` `--host`
+
+Show whether the current CLI login receives signing notifications.
+
+#### `vitruvio empireo signer unpair` `--host`
+
+Stop notifications or cancel pairing while keeping the CLI login.
+
+#### `vitruvio empireo signer start` `--host` `--once`
+
+Watch pending request codes. Use --once for a single scan or JSON output.
+
 ### `vitruvio empireo login` `--host`
 
 Authorize this desktop in the browser and store a revocable registry token.

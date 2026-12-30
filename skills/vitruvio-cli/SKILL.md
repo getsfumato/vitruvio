@@ -6,7 +6,7 @@ allowed-tools: Bash(vitruvio:*), Read
 
 # The vitruvio command surface
 
-Twenty groups, one hundred and thirty-three core commands plus the media extensions listed below. This skill is the map: which group owns a task, which command inside it, and
+Twenty groups, one hundred and thirty-seven core commands plus the media extensions listed below. This skill is the map: which group owns a task, which command inside it, and
 the one flag per command that changes the answer rather than the formatting.
 
 It deliberately does **not** teach judgement. How to read a search result without over-claiming is `vitruvio-query`;
@@ -293,6 +293,10 @@ you are parsing. `VITRUVIO_NO_UPDATE_CHECK=1` turns it off entirely.
 | `empireo review CODE` | Verify an offered snapshot locally. |
 | `empireo reject CODE` | Decline a request. |
 | `empireo approve CODE --key FINGERPRINT` | Human-only terminal confirmation. Never run on behalf of a user. |
+| `empireo signer pair` | Pair notifications from a human terminal. |
+| `empireo signer start` | Watch pending codes. Use --once with JSON. |
+| `empireo signer status` | Check pairing for this login. |
+| `empireo signer unpair` | Disable notifications without logging out. |
 | `empireo logout` | Revoke the CLI token and forget local credentials. |
 
 ### `registry` — credentials

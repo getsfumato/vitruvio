@@ -47,3 +47,24 @@ host. A pending enrollment stays outside the unlock list until binding
 succeeds. A pending signature is already stored locally. Resume sends the
 original receipt for that exact record without signing again. Treat pending
 files as private. Once an unverified ceremony expires, start a new one.
+
+## Paired signing notifications
+
+On a trusted desktop, run `vitruvio empireo login`, then
+`vitruvio empireo signer pair`. In your browser, verify the host and account
+before entering the one-time code from your terminal. It expires in five
+minutes. Use `vitruvio empireo signer status` to check the current login.
+
+Run `vitruvio empireo signer start` in a terminal. The client polls Empireo
+over outbound HTTP requests and prints each pending code once while it remains
+pending. A restart can repeat notices. Stop with Ctrl+C. For a single scan use
+`vitruvio --json empireo signer start --once`.
+
+Review the draft with `vitruvio empireo review CODE` before choosing to approve
+or reject it. The watcher never signs, downloads draft contents or starts a
+listener. Each approval requires your interactive confirmation as described
+above. Keep the same host and login for all commands.
+
+`vitruvio empireo signer unpair` stops notifications for this login.
+It leaves manual review and approval available. Use `vitruvio empireo logout`
+to revoke the login, or revoke its CLI token in Empireo settings for a lost device.
