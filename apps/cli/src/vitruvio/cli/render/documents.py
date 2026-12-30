@@ -49,7 +49,7 @@ def document_warnings(document: Mapping[str, Any] | None) -> list[str]:
     numbers = [item["number"] for item in document["unread"]]
     ocr = document.get("ocr")
     if ocr and ocr["problem"]:
-        lines.append(f"OCR did not run: {ocr['problem']}")
+        lines.append(f"OCR {'stopped' if ocr['read'] else 'did not run'}: {ocr['problem']}")
     if ocr and ocr["read"]:
         lines.append(
             f"{ocr['model']} read {_named(document['unit'], ocr['read'])}; nobody has compared the text with the original"

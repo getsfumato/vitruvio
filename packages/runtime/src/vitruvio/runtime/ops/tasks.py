@@ -9,7 +9,7 @@ from __future__ import annotations
 
 import json
 from collections.abc import Iterable, Iterator
-from typing import Any, BinaryIO, TextIO
+from typing import TYPE_CHECKING, Any, BinaryIO, TextIO
 
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.kernel import ResolvedConfig
@@ -20,6 +20,9 @@ from vitruvio.runtime.coerce import block_id
 from vitruvio.runtime.coerce import memory_type as coerce_memory_type
 from vitruvio.runtime.mapping import translated
 from vitruvio.runtime.session import BrainSession
+
+if TYPE_CHECKING:
+    from vitruvio.runtime.ops.reading import PageReader
 
 
 class _Lines:
@@ -367,34 +370,29 @@ class TaskOps:
         if not spec.enabled or not document["unread"]:
             return ""
         from vitruvio.ingest.ocr import OcrReader
-        from vitruvio.ingest.passages import ocr_passages
-        from vitruvio.runtime.ops.reading import PageReader
+        from vitruvio.runtime.ops.reading import REMOVED, PageReader
 
         unit = document["unit"]
         reader = OcrReader(spec)
-        pages = PageReader(self.session, reader, spec)
+        pages = PageReader(self.session, reader, spec, dry_run=dry_run)
         unread = {item["number"]: item["reason"] for item in document["unread"]}
-        known = {number: text for number, text in pages.held(source, unit).items() if number in unread}
-        wanted = [number for number in unread if number not in known]
-        chosen, beyond = wanted[: spec.max_pages], wanted[spec.max_pages :]
+        held, removed = pages.held(source, unit)
+        known = {number: text for number, text in held.items() if number in unread}
+        unread.update({number: REMOVED for number in removed if number in unread})
+        wanted = [number for number in unread if number not in known and number not in removed]
         account = document["ocr"] = pages.account()
         account["held"] = sorted(known)
         texts: dict[int, str] = {}
         if dry_run:
-            account["pending"] = chosen
+            account["pending"] = pages.plan(data, media_type, wanted, unit)
             account["problem"] = reader.problem()
-        elif chosen:
-            texts, failed, account["problem"] = pages.read(data, media_type, chosen)
-            unread.update(failed)
-            digest = self._blob(source)
-            items = [
-                {**item, "evidence": [source]}
-                for item in ocr_passages(texts, digest=digest, unit=unit, producer=reader.producer)
-            ]
-            self._commit_items(source, items, batch=8)
-            pages.remember(source, texts)
-            account["read"] = sorted(texts)
-        unread.update(dict.fromkeys(beyond, "over-max-pages"))
+        elif wanted:
+            for batch in pages.read(data, media_type, wanted):
+                self._keep_reading(source, unit, batch.texts, pages)
+                texts.update(batch.texts)
+                unread.update(batch.failed)
+                account["read"] += sorted(batch.texts.keys() - batch.blank)
+                account["problem"] = batch.problem
         document["unread"] = [
             {"number": number, "reason": reason}
             for number, reason in unread.items()
@@ -405,6 +403,47 @@ class TaskOps:
             for number, text in sorted({**known, **texts}.items())
             if text
         )
+
+    def _keep_reading(self, source: str, unit: str, texts: dict[int, str], pages: PageReader) -> None:
+        """Commit what a model read from a few pages, all of it at once: a page is never kept in part."""
+        from vitruvio.ingest.passages import ocr_passages
+        from vitruvio.kernel import CandidatesRejectedError
+        from vitruvio.runtime.ops.reading import retire
+
+        if not texts:
+            return
+        producer = pages.reader.producer
+        items = list(ocr_passages(texts, digest=self._blob(source), unit=unit, producer=producer))
+        if items:
+            with self.session.write() as brain, translated():
+                task = brain.define_task(block_id(source), allowed=[coerce_memory_type("semantic")])
+                candidates = self._parse_candidates(
+                    {
+                        "task_id": str(task.task_id),
+                        "producer": {"kind": "pipeline", "id": "vitruvio.passages", "version": producer},
+                        "candidates": [
+                            {
+                                **{key: value for key, value in item.items() if key != "producer_version"},
+                                "evidence": [source],
+                            }
+                            for item in items
+                        ],
+                    }
+                )
+                # Nobody assisted in this: a model read it, and a record that names collaborators cannot name the model.
+                assisting, brain.assisted_by = brain.assisted_by, []
+                try:
+                    report = brain.validate(candidates, task)
+                    if self._triage(report)[1]:
+                        raise CandidatesRejectedError("the transcription was rejected, so none of it was committed")
+                    brain.commit(report)
+                finally:
+                    brain.assisted_by = assisting
+        pages.remember(source, texts)
+        now: dict[str, list[dict[str, Any]]] = {f"{unit}={number}": [] for number in texts}
+        for item in items:
+            now[item["locator"]].append(item["payload"])
+        retire(self.session, source, ((locator, "semantic", payloads) for locator, payloads in now.items()))
 
     def _blob(self, source: str) -> str:
         """The digest of the original a canonical block names."""
@@ -427,6 +466,7 @@ class TaskOps:
         from itertools import groupby, islice
 
         from vitruvio.kernel import UsageError
+        from vitruvio.runtime.ops.reading import retire
 
         committed = held = 0
         for version, group in groupby(items, key=lambda item: item["producer_version"]):
@@ -438,7 +478,11 @@ class TaskOps:
                     raise UsageError(f"{committed} passages committed before the failing batch: {exc}") from exc
                 committed += len(result["committed"])
                 held += result["already_held"]
-        return committed, held, self._supersede_passages(source, items)
+        readings = (
+            (locator, kind, [item["payload"] for item in group])
+            for (locator, kind), group in groupby(items, key=lambda item: (item["locator"], item["memory_type"]))
+        )
+        return committed, held, retire(self.session, source, readings)
 
     def pipelines(self) -> dict[str, Any]:
         """
@@ -470,6 +514,7 @@ class TaskOps:
         from vitruvio.ingest.passages import passages
         from vitruvio.kernel import UsageError
         from vitruvio.runtime.ops.inspection import InspectionOps
+        from vitruvio.runtime.ops.reading import retire
 
         if not 1 <= batch <= 128:
             raise UsageError("batch must be between 1 and 128")
@@ -480,14 +525,15 @@ class TaskOps:
         digest = metadata["blob"]
         media_type = metadata["media_type"]
         source = block["block_id"]
-        count = empty = 0
+        count = 0
+        empty: list[int] = []
         with tempfile.TemporaryFile("w+", encoding="utf8") as spool:
             try:
                 for item in passages(
                     stream, media_type=media_type, digest=digest, occurred_at=occurred_at, reviewed=reviewed
                 ):
                     if "empty_page" in item:
-                        empty += 1
+                        empty.append(item["empty_page"])
                         continue
                     item["evidence"] = [source]
                     spool.write(json.dumps(item, ensure_ascii=False) + "\n")
@@ -498,11 +544,12 @@ class TaskOps:
             if not count:
                 raise UsageError("rendition has no usable text")
             committed, held, replaced = self._commit_items(source, _Lines(spool), batch=batch)
+        replaced += retire(self.session, source, ((f"page={number}", "semantic", []) for number in empty))
         return {
             "passages": count,
             "committed": committed,
             "already_held": held,
-            "empty_pages": empty,
+            "empty_pages": len(empty),
             "superseded": replaced,
         }
 
@@ -521,42 +568,3 @@ class TaskOps:
             )
         except CandidatesRejectedError as exc:
             raise UsageError("candidate validation failed") from exc
-
-    def _supersede_passages(self, source: str, passages: Iterable[dict[str, Any]]) -> int:
-        """Repair interrupted supersessions on retry. Never replace a different producer or source."""
-        from boltzmann.module.ledger import Ledger
-
-        from vitruvio.runtime.ops.retention import RetentionOps
-
-        brain = self.session.brain(Capability.RETRIEVE)
-        ledger = Ledger.of(brain.modules())
-        originals = ledger.dependents.get(block_id(source), set())
-        by_locator: dict[str, list[Any]] = {}
-        for identity in originals:
-            producer = ledger.producers.get(identity)
-            if producer and producer.id == "vitruvio.passages" and ledger.is_accessible(identity):
-                by_locator.setdefault(ledger.locators.get(identity, ""), []).append(identity)
-        replaced = 0
-        for item in passages:
-            candidates = by_locator.get(item["locator"], [])
-            if len(candidates) < 2:
-                continue
-            kind = item["memory_type"]
-            module = brain.module(coerce_memory_type(kind))
-            expected = item["payload"]
-            current, previous = None, []
-            for identity in candidates:
-                payload = module.get(identity).payload()
-                if expected.get("label") != payload.get("label"):
-                    continue
-                if all(payload.get(k) == v for k, v in expected.items()):
-                    current = identity
-                else:
-                    previous.append(identity)
-            if current is not None:
-                for old in previous:
-                    RetentionOps(self.session).supersede(
-                        str(current), superseded=str(old), memory_type=kind, reason="Updated rendition"
-                    )
-                    replaced += 1
-        return replaced

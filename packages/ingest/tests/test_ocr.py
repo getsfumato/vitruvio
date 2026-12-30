@@ -156,6 +156,40 @@ class TestFailures:
     def test_past_the_deadline_nothing_is_sent(self) -> None:
         assert read(reader(lambda _: pytest.fail("called")), seconds=-1).failed == {1: "out-of-time"}
 
+    def test_a_forbidden_page_costs_itself_and_a_forbidden_key_everything(self) -> None:
+        answers = iter([403, 200, 200, 403, 403, 403])
+
+        def some(_request: httpx.Request) -> httpx.Response:
+            body = {"choices": [{"finish_reason": "stop", "message": {"content": "ok"}}]}
+            return httpx.Response(next(answers), json=body)
+
+        engine = reader(some)
+        found = [read(engine, number) for number in range(1, 7)]
+        assert [item.failed for item in found[:2]] == [{1: "status-403"}, {}]
+        assert not any(item.problem for item in found)
+        engine = reader(lambda _request: httpx.Response(403))
+        assert [bool(read(engine, number).problem) for number in (1, 2, 3)] == [False, False, True]
+
+    def test_half_a_character_does_not_stop_an_ingest(self) -> None:
+        body = b'{"choices":[{"finish_reason":"stop","message":{"content":"ok \\ud83d x"}}]}'
+        assert read(reader(lambda _request: httpx.Response(200, content=body)), 1).texts == {1: "ok \ufffd x"}
+
+    def test_an_answer_has_a_total_time_and_size(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        monkeypatch.setattr(ocr, "ATTEMPTS", 1)
+
+        class Slow(httpx.SyncByteStream):
+            def __iter__(self) -> Any:
+                for _ in range(50):
+                    time.sleep(0.05)
+                    yield b" "
+
+        started = time.monotonic()
+        slow = reader(lambda _request: httpx.Response(200, stream=Slow()))
+        assert read(slow, 1, seconds=0.2).failed == {1: "timeout"}
+        assert time.monotonic() - started < 1.5
+        monkeypatch.setattr(ocr, "MAX_ANSWER", 10)
+        assert read(reader(lambda _request: httpx.Response(200, content=b"x" * 11)), 1).failed == {1: "unusable-answer"}
+
     def test_a_redirect_is_not_followed(self) -> None:
         found = read(reader(lambda _: httpx.Response(302, headers={"location": "https://elsewhere.example"})))
         assert found.failed == {1: "status-302"}
@@ -243,9 +277,11 @@ class TestPictures:
             ("c.png", png((20, 20))),
             ("d.png", png((300, 200), ink=False)),
             ("e.png", png((5000, 100))),
+            ("f.png", png((800, 8000))),
         )
-        assert extract(data, WORD).count == 5
-        drawn = pictures(data, WORD, [1, 2, 3, 4, 5])
+        assert extract(data, WORD).count == 6
+        drawn = pictures(data, WORD, [1, 2, 3, 4, 5, 6])
+        assert drawn[6] == "too-long-to-read"
         assert [drawn[n] for n in (2, 3, 4)] == ["unsupported-picture", "small-picture", "blank"]
         assert isinstance(drawn[1], bytes)
         assert isinstance(drawn[5], bytes)
@@ -253,3 +289,24 @@ class TestPictures:
             assert image.getpixel((299, 199)) == (255, 255, 255), "transparent is white, as on paper"
         with Image.open(io.BytesIO(drawn[5])) as image:
             assert image.width == 2400
+
+    def test_deep_grey_and_white_ink_are_not_blank(self) -> None:
+        deep = Image.new("I;16", (300, 200), 60_000)
+        for x in range(50, 100):
+            deep.putpixel((x, 100), 8_000)
+        white = Image.new("RGBA", (300, 200), (255, 255, 255, 0))
+        ImageDraw.Draw(white).rectangle((50, 50, 100, 60), fill="white")
+        files: list[tuple[str, bytes]] = []
+        for picture in (deep, white):
+            buffer = io.BytesIO()
+            picture.save(buffer, "PNG")
+            files.append((f"{len(files)}.png", buffer.getvalue()))
+        drawn = pictures(word_with(*files), WORD, [1, 2])
+        for number, paper in ((1, 255), (2, 0)):
+            data = drawn[number]
+            assert isinstance(data, bytes)
+            with Image.open(io.BytesIO(data)) as image:
+                shades = image.convert("L").tobytes()
+            assert min(shades) < 40
+            assert max(shades) > 200
+            assert abs(shades[0] - paper) < 20

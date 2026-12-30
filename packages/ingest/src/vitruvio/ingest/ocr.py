@@ -7,6 +7,7 @@ never raised, because the document it belongs to is evidence with or without it.
 from __future__ import annotations
 
 import base64
+import json
 import re
 import threading
 import time
@@ -49,7 +50,10 @@ BUDGET_SECONDS = 1500.0
 """For one document. A server publishes with a token that lasts an hour, and OCR must not use it up."""
 MAX_TOKENS = 8192
 """A dense page takes about 3,000. A model that needs more is repeating itself."""
+MAX_ANSWER = 4 * 1024 * 1024
 MAX_WAIT = 30.0
+FORBIDDEN = 3
+"""A provider may forbid one page, for what is on it. This many, and none read, is the key or the model."""
 
 
 @dataclass(slots=True)
@@ -83,6 +87,8 @@ class OcrReader:
         self.model = spec.model or ""
         self.base_url = (spec.base_url or BASE_URLS.get(spec.provider, "")).rstrip("/")
         self.transport = transport
+        self.forbidden = 0
+        self.answered = False
 
     @property
     def producer(self) -> str:
@@ -166,30 +172,46 @@ class OcrReader:
                 break
             wait = float(2**attempt)
             try:
-                response = client.post(url, json=body, timeout=min(REQUEST_SECONDS, left))
+                status, headers, answer = self._post(client, url, body, min(REQUEST_SECONDS, left))
             except httpx.TimeoutException:
                 reason = "timeout"
             except httpx.HTTPError:
                 reason = "unreachable"
             else:
-                status = response.status_code
                 if status == 200:
-                    return self._text(response)
+                    self.answered = True
+                    return self._text(answer)
+                if status == 403:
+                    self.forbidden += 1
                 # The provider's own words are left out: some repeat the request, and this ends up in a job result.
-                if status in {401, 402, 403, 404}:
+                if status in {401, 402, 404} or (self.forbidden >= FORBIDDEN and not self.answered):
                     raise _RefusedError(f"{self.provider} refused {self.model} with status {status}")
                 reason = f"status-{status}"
                 if status not in {408, 409, 429} and status < 500:
                     break
-                wait = _retry_after(response, wait)
+                wait = _retry_after(headers, wait)
             if attempt < ATTEMPTS and wait < deadline - time.monotonic():
                 stop.wait(wait)
         raise _FailedError(reason)
 
-    def _text(self, response: httpx.Response) -> str:
+    @staticmethod
+    def _post(client: httpx.Client, url: str, body: dict[str, Any], seconds: float) -> tuple[int, httpx.Headers, bytes]:
+        """One request, within a total time. ``httpx`` limits each read, and a slow server has many of those."""
+        until = time.monotonic() + seconds
+        answer = bytearray()
+        with client.stream("POST", url, json=body, timeout=seconds) as response:
+            for chunk in response.iter_bytes():
+                answer += chunk
+                if len(answer) > MAX_ANSWER:
+                    raise _FailedError("unusable-answer")
+                if time.monotonic() > until:
+                    raise httpx.ReadTimeout("the answer took too long")
+        return response.status_code, response.headers, bytes(answer)
+
+    def _text(self, answer: bytes) -> str:
         """The transcription, or why the answer is not one."""
         try:
-            body = response.json()
+            body = json.loads(answer)
             if self.provider == "anthropic":
                 ending = body["stop_reason"]
                 text = "".join(block["text"] for block in body["content"] if block["type"] == "text")
@@ -205,13 +227,15 @@ class OcrReader:
             raise _FailedError("refused-by-model")
         if not isinstance(text, str) or not text.strip():
             raise _FailedError("empty-answer")
+        # Half of a character pair is valid JSON and cannot be stored.
+        text = re.sub(r"[\ud800-\udfff]", "\ufffd", text)
         text = re.sub(r"\A\s*```(?:markdown|md)?\n(.*?)\n```\s*\Z", r"\1", text, flags=re.DOTALL).strip()
         return "" if text == EMPTY else text
 
 
-def _retry_after(response: httpx.Response, otherwise: float) -> float:
+def _retry_after(headers: httpx.Headers, otherwise: float) -> float:
     """The wait a provider asked for, within reason."""
     try:
-        return min(max(float(response.headers["retry-after"]), 0.0), MAX_WAIT)
+        return min(max(float(headers["retry-after"]), 0.0), MAX_WAIT)
     except (KeyError, ValueError):
         return otherwise

@@ -41,6 +41,8 @@ ENOUGH = 20
 LONG_SIDE = 2400
 """Pixels. An A4 page at 200 DPI fits, and providers shrink anything larger before their model sees it."""
 SMALL_SIDE = 48
+READABLE_SIDE = 400
+"""A strip shrunk to less than this, and to under half its size, has letters too small to read."""
 MAX_PIXELS = 64_000_000
 
 
@@ -601,6 +603,11 @@ def _html(prepared: bytes, picture: Callable[[Any], dict[str, str]]) -> tuple[st
     return converted.value, [message.message for message in converted.messages]
 
 
+def _plain(image: Any) -> bool:
+    """Whether every pixel is the same."""
+    return all(low == high for low, high in image.getextrema())
+
+
 def encoded(image: Any) -> dict[str, str]:
     """One picture as a JPEG small enough for every provider, or why it is not worth sending."""
     from PIL import Image
@@ -609,13 +616,26 @@ def encoded(image: Any) -> dict[str, str]:
         return {"skipped": "small-picture"}
     if image.mode in {"RGBA", "LA", "P", "PA"}:
         # Transparent means white on paper, and black to an encoder that drops the channel.
+        # Unless the ink is white.
         layer = image.convert("RGBA")
-        image = Image.new("RGB", layer.size, "white")
-        image.paste(layer, mask=layer.getchannel("A"))
+        for paper in ("white", "black"):
+            image = Image.new("RGB", layer.size, paper)
+            image.paste(layer, mask=layer.getchannel("A"))
+            if not _plain(image):
+                break
+    elif image.mode.startswith(("I", "F")):
+        # Sixteen bits or more, which a plain conversion clips to white.
+        image = image.convert("F")
+        low, high = image.getextrema()
+        image = image.point(lambda value: value * (255 / ((high - low) or 1)) - low * (255 / ((high - low) or 1)))
+        image = image.convert("L")
     image = image.convert("RGB")
-    if all(low == high for low, high in image.getextrema()):
+    if _plain(image):
         return {"skipped": "blank"}
+    shrunk = LONG_SIDE / max(image.size)
     image.thumbnail((LONG_SIDE, LONG_SIDE))
+    if shrunk < 0.4 and min(image.size) < READABLE_SIDE:
+        return {"skipped": "too-long-to-read"}
     buffer = io.BytesIO()
     image.save(buffer, "JPEG", quality=90)
     return {"jpeg": base64.b64encode(buffer.getvalue()).decode()}

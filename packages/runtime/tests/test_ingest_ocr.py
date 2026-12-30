@@ -16,6 +16,7 @@ from vitruvio.ingest.documents import PDF
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.kernel import resolve
 from vitruvio.runtime import BrainService
+from vitruvio.runtime.ops.reading import passages_of
 
 DOCUMENTS = Path(__file__).parents[3] / "tests" / "fixtures" / "documents"
 
@@ -51,14 +52,24 @@ def provider(monkeypatch: pytest.MonkeyPatch) -> Provider:
 def service(tmp_path: Path) -> Callable[..., BrainService]:
     """The same brain, opened with one model or another."""
 
-    def build(model: str | None = "first", **extra: Any) -> BrainService:
+    def build(model: str | None = "first", *, assisted_by: Any = (), **extra: Any) -> BrainService:
         config = tmp_path / "vitruvio.toml"
-        lines = ["[actor]", 'id = "user@example.org"']
+        lines = [
+            "[actor]",
+            'id = "user@example.org"',
+            "[policy]",
+            'redactable_media_types = ["application/json"]',
+            "[[assisted_by]]",
+            'id = "agent@example.org"',
+            'kind = "agent"',
+        ]
         if model:
             values = {"enabled": True, "provider": "ollama", "model": model, **extra}
             lines += ["[ingest.ocr]", *(f"{key} = {json.dumps(value)}" for key, value in values.items())]
         config.write_text("\n".join(lines) + "\n", encoding="utf-8")
-        opened = BrainService(resolve(brain=tmp_path / "brain", config=config, assisted_by=[], require_layout=False))
+        opened = BrainService(
+            resolve(brain=tmp_path / "brain", config=config, assisted_by=list(assisted_by), require_layout=False)
+        )
         if not (tmp_path / "brain" / "oci-layout").exists():
             opened.init(write_config=False)
         return opened
@@ -187,14 +198,130 @@ def test_a_picture_in_a_word_file_is_cited_by_its_number(
     assert ocr_blocks(brain) == ["image=1"]
 
 
+@pytest.fixture
+def pictured(monkeypatch: pytest.MonkeyPatch) -> Callable[..., None]:
+    """A document whose unread pages are drawn as told: bytes to send, or why not."""
+    from vitruvio.ingest import documents
+
+    def build(*drawn: bytes | str) -> None:
+        found = tuple(documents.Unread(number, "scanned") for number in range(1, len(drawn) + 1))
+        pages = documents.Extraction("image", len(drawn), "", found, {})
+        monkeypatch.setattr(documents, "extract", lambda *_: pages)
+        monkeypatch.setattr(documents, "pictures", lambda _data, _kind, numbers: {n: drawn[n - 1] for n in numbers})
+
+    return build
+
+
 def test_only_so_many_pages_are_sent(
-    service: Callable[..., BrainService], provider: Provider, monkeypatch: pytest.MonkeyPatch
+    service: Callable[..., BrainService], provider: Provider, pictured: Callable[..., None]
+) -> None:
+    """Icons, blanks and a repeated picture do not count."""
+    pictured("small-picture", "blank", b"a", b"a", b"b", b"c")
+    assert service(max_pages=2).ingest_run(evidence(), dry_run=True)["document"]["ocr"]["pending"] == [3, 4]
+    document = service(max_pages=2).ingest_run(evidence())["document"]
+    assert provider.calls == 2
+    assert document["ocr"]["read"] == [3, 4, 5]
+    assert document["unread"] == [
+        {"number": 1, "reason": "small-picture"},
+        {"number": 6, "reason": "over-max-pages"},
+    ]
+    assert service(max_pages=2).ingest_run(evidence())["document"]["ocr"]["read"] == [6]
+    assert provider.calls == 3
+
+
+def test_an_interrupted_reading_keeps_what_was_paid(
+    service: Callable[..., BrainService],
+    provider: Provider,
+    pictured: Callable[..., None],
+    monkeypatch: pytest.MonkeyPatch,
 ) -> None:
     from vitruvio.ingest import documents
 
-    pages = documents.Extraction("page", 3, "", tuple(documents.Unread(n, "scanned") for n in (1, 2, 3)), {})
-    monkeypatch.setattr(documents, "extract", lambda *_: pages)
-    monkeypatch.setattr(documents, "pictures", lambda _data, _kind, numbers: dict.fromkeys(numbers, b"jpeg"))
-    document = service(max_pages=2).ingest_run(evidence())["document"]
+    pictured(*(bytes([number]) for number in range(12)))
+    draw = documents.pictures
+
+    def stopped(data: bytes, kind: str, numbers: Any) -> Any:
+        if 9 in numbers:
+            raise KeyboardInterrupt
+        return draw(data, kind, numbers)
+
+    brain = service()
+    with monkeypatch.context() as patch:
+        patch.setattr(documents, "pictures", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            brain.ingest_run(evidence())
+    assert provider.calls == 8
+    assert service().ingest_run(evidence())["document"]["ocr"]["read"] == [9, 10, 11, 12]
+    assert provider.calls == 12
+
+
+def test_a_collaborator_does_not_hide_the_model(service: Callable[..., BrainService], provider: Provider) -> None:
+    assisted = ["agent@example.org"]
+    for _ in range(2):
+        service("first", assisted_by=assisted).ingest_run(evidence())
+    assert provider.calls == 1
+    provider.text = "zanzibar, second reading"
+    brain = service("second", assisted_by=assisted)
+    brain.ingest_run(evidence())
+    assert ocr_blocks(brain) == ["page=2"]
+    [hit] = brain.search("zanzibar", mode="lexical")["matches"]
+    held = {str(item.identity): item for item in passages_of(brain.session, hit["sources"][0]["block_id"])["page=2"]}
+    assert '"model":"second"' in str(held[hit["block_id"]].producer)
+
+
+@pytest.mark.parametrize("answer", ["zanzibar, short", ocr.EMPTY])
+def test_a_shorter_reading_replaces_every_part_of_a_longer_one(
+    service: Callable[..., BrainService], provider: Provider, answer: str
+) -> None:
+    provider.text = "zanzibar word " * 900
+    brain = service("first")
+    brain.ingest_run(evidence())
+    assert len(ocr_blocks(brain)) > 1
+    provider.text = answer
+    brain = service("second")
+    brain.ingest_run(evidence())
+    assert len(ocr_blocks(brain)) == (0 if answer == ocr.EMPTY else 1)
+
+
+def test_going_back_to_an_earlier_model_pays_nothing(service: Callable[..., BrainService], provider: Provider) -> None:
+    service("first").ingest_run(evidence())
+    provider.text = "zanzibar, second reading"
+    service("second").ingest_run(evidence())
+    brain = service("first")
+    (brain.config.derived / "ocr.json").unlink()
+    assert brain.ingest_run(evidence())["document"]["ocr"]["held"] == [2]
     assert provider.calls == 2
-    assert document["unread"] == [{"number": 3, "reason": "over-max-pages"}]
+    assert ocr_blocks(brain) == ["page=2"]
+
+
+@pytest.mark.parametrize("how", ["drop", "redact"])
+def test_a_reading_somebody_removed_does_not_come_back(
+    service: Callable[..., BrainService], provider: Provider, how: str
+) -> None:
+    brain = service("first")
+    brain.ingest_run(evidence())
+    brain.index_build()
+    [hit] = brain.search("zanzibar", mode="lexical")["matches"]
+    if how == "drop":
+        brain.drop([hit["block_id"]], memory_type="semantic", reason="misread")
+    else:
+        brain.redact(hit["block_id"], memory_type="semantic", reason="personal data")
+    document = service("first").ingest_run(evidence())["document"]
+    assert document["unread"] == [{"number": 2, "reason": "removed"}]
+    assert provider.calls == 1
+    service("second").ingest_run(evidence())
+    assert provider.calls == (2 if how == "drop" else 1), "another model may try again, unless the text was redacted"
+
+
+def test_a_supplied_rendition_replaces_a_model_and_is_not_sent_again(
+    service: Callable[..., BrainService], provider: Provider
+) -> None:
+    provider.text = "zanzibar word " * 900
+    brain = service(assisted_by=["agent@example.org"])
+    source = brain.ingest_run(evidence())["registration"]["block_id"]
+    row = {"source_blob": brain.resolve(source)["payload"]["blob"], "pages": 3, "review": False}
+    rows = [{**row, "locator": f"page={n}", "text": "zanzibar by hand" if n == 2 else ""} for n in (1, 2, 3)]
+    brain.commit_rendition(source, BytesIO(b"".join(json.dumps(item).encode() + b"\n" for item in rows)))
+    assert ocr_blocks(brain) == ["page=2"]
+    service("second").ingest_run(evidence())
+    assert provider.calls == 1

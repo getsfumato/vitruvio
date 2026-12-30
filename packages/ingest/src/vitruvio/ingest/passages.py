@@ -51,6 +51,11 @@ def _producer(row: dict[str, Any]) -> str:
     return json.dumps({"schema": 1, **details}, sort_keys=True, separators=(",", ":"))
 
 
+def passage_subject(digest: str, text: str) -> str:
+    """What identifies a passage: its original and its words."""
+    return hashlib.sha256((digest + text).encode()).hexdigest()
+
+
 def _parts(text: str, digest: str, locator: str, name: str, producer: str) -> Iterator[dict[str, Any]]:
     """One text as passages of at most :data:`MAX_TEXT` characters, cut at white space."""
     number = 0
@@ -71,7 +76,7 @@ def _parts(text: str, digest: str, locator: str, name: str, producer: str) -> It
                 "payload": {
                     "kind": "fact",
                     "label": f"{name}, part {number}",
-                    "subject": hashlib.sha256((digest + part).encode()).hexdigest(),
+                    "subject": passage_subject(digest, part),
                     "statement": part,
                 },
             }

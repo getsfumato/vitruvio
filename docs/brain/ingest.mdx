@@ -67,7 +67,7 @@ only them:
 enabled = true
 provider = "openrouter"     # openai, openrouter, anthropic, ollama or openai-compatible
 model = "MODEL_NAME"        # as the provider names it; it must accept images
-max_pages = 100             # the most one document may send
+max_pages = 100             # the most one command may send for a document
 ```
 
 **Those pages leave this machine** unless the provider is `ollama` or a server of yours. The key comes from the
@@ -81,8 +81,13 @@ vitruvio ingest run contract.pdf
 
 What the model reads is not part of the original's view. It becomes separate semantic blocks that cite the page and record
 the provider, the model and that nobody reviewed the text. A page that fails stays listed in `unread` and the ingest
-goes on. Repeating the command sends nothing again. With another model, its reading takes precedence over the first one.
-Pages you supplied with `ingest passages` are never sent.
+goes on. What was read is kept every few pages, and repeating the command sends only what is missing. A page over
+`max_pages` waits for the next run.
+
+With another model, its reading takes precedence over the first one. Going back to a model that already read the page
+sends nothing and keeps the later reading. Text you supplied with `ingest passages` takes precedence over any model, and
+its pages are not sent. A page whose reading you dropped or redacted is not sent again: it is listed as `removed`. After
+a drop, another model may read it; after a redaction, none does.
 
 `source register` and `source pull` never call a model.
 
