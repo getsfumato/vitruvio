@@ -97,3 +97,19 @@ def test_a_reading_model_needs_its_key_or_its_daemon(monkeypatch: pytest.MonkeyP
     assert "ollama pull other" in (readiness.ocr_status("ollama", model="other").fix or "")
     monkeypatch.setattr("httpx.get", refuse)
     assert readiness.ocr_status("ollama", model="reader").state is State.NOT_RUNNING
+
+
+@pytest.mark.parametrize(
+    ("provider", "model", "base_url", "goes"),
+    [
+        ("openrouter", "m", None, "openrouter"),
+        ("ollama", "reader:7b", None, None),
+        ("ollama", "reader:235b-cloud", None, "ollama.com"),
+        ("ollama", "reader:cloud", "http://localhost:11434/v1", "ollama.com"),
+        ("ollama", "reader", "http://box:1/v1", "http://box:1/v1"),
+        ("openai-compatible", "m", "http://127.0.0.1:1234/v1", None),
+        ("openai-compatible", "m", "https://elsewhere.example/v1", "https://elsewhere.example/v1"),
+    ],
+)
+def test_where_a_page_goes(provider: str, model: str, base_url: str | None, goes: str | None) -> None:
+    assert readiness.pages_go(provider, model=model, base_url=base_url) == goes

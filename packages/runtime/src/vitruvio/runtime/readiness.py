@@ -139,6 +139,21 @@ OCR_PROVIDERS = ("openrouter", "openai", "anthropic", "ollama", "openai-compatib
 """Who can read a scanned page, in the order a menu offers them."""
 
 
+def pages_go(provider: str, *, model: str | None = None, base_url: str | None = None) -> str | None:
+    """
+    Who receives a scanned page: a provider, an address or ``ollama.com``. ``None`` when it stays on this machine.
+
+    The daemon on this machine also serves models that run on ollama.com, and their tag says ``cloud``.
+    """
+    from urllib.parse import urlsplit
+
+    if provider == "ollama" and (model or "").rpartition(":")[2].endswith("cloud"):
+        return "ollama.com"
+    if base_url:
+        return None if urlsplit(base_url).hostname in {"localhost", "127.0.0.1", "::1"} else base_url
+    return None if provider == "ollama" else provider
+
+
 def ocr_status(provider: str, *, model: str | None = None, base_url: str | None = None) -> ProviderStatus:
     """
     Whether one provider can read scanned pages from this machine.
@@ -230,6 +245,7 @@ __all__ = [
     "ocr_status",
     "ollama_models",
     "ollama_width",
+    "pages_go",
     "provider_status",
     "provider_statuses",
     "signing_keys",

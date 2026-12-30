@@ -58,14 +58,9 @@ STEPS = {
 }
 """Step id to its name and the sentence under it."""
 
-SAID_APART = {
-    "ingest.audio.enabled",
-    "ingest.ocr.enabled",
-    "ingest.ocr.provider",
-    "ingest.ocr.model",
-    "ingest.ocr.base_url",
-}
-"""Settings the review puts in one line of its own instead of listing."""
+SAID_APART = {"ingest.audio.enabled", "ingest.ocr.enabled"}
+SAID_WITH_THE_READER = {"ingest.ocr.provider", "ingest.ocr.model", "ingest.ocr.base_url"}
+"""Settings the review puts in a line of its own instead of listing. The second kind only when a model reads scans."""
 
 
 def model_words(spec: EmbedderSpec | None) -> str:
@@ -104,6 +99,7 @@ class SetupScreen(Screen["Outcome | None"]):
     #key-row { margin-top: 1; }
     #signing-key { width: 1fr; max-width: 56; }
     .checks { height: auto; margin-top: 1; }
+    #documents-about { height: auto; margin-bottom: 1; }
     #actions { height: 3; padding: 0 2; background: $surface; align-vertical: middle; }
     #actions Button { margin-right: 1; }
     #gap { width: 1fr; }
@@ -200,7 +196,13 @@ class SetupScreen(Screen["Outcome | None"]):
     @work(thread=True, exclusive=True, group="look")
     def _look_around(self) -> None:
         """Ask, and hand the answers over through this screen's own queue, so they never arrive half way into a step."""
-        from vitruvio.runtime.readiness import OCR_PROVIDERS, audio_checks, ocr_status, provider_statuses, signing_keys
+        from vitruvio.runtime.readiness import (
+            OCR_PROVIDERS,
+            audio_checks,
+            ocr_status,
+            provider_statuses,
+            signing_keys,
+        )
 
         providers = [name for name in TEXT_PROVIDERS if name != "hashing"]
         keys = signing_keys()
@@ -398,7 +400,8 @@ class SetupScreen(Screen["Outcome | None"]):
         return [*shown, Collapsible(*folded, title="More", collapsed=True)] if folded else shown
 
     def _documents_step(self) -> list[Any]:
-        return [*self._settings_of("documents"), Static(id="documents-about", classes="checks")]
+        # First, so that nobody turns it on without having read where the pages go, however short the terminal.
+        return [Static(id="documents-about"), *self._settings_of("documents")]
 
     def _audio_step(self) -> list[Any]:
         self.call_after_refresh(self._show_checks)
@@ -634,34 +637,33 @@ class SetupScreen(Screen["Outcome | None"]):
             return f"get it with `ollama pull {model}`"
         return status.fix
 
+    def _pages_go(self) -> str | None:
+        """Who receives a scanned page, or ``None`` when it stays here."""
+        from vitruvio.runtime.readiness import pages_go
+
+        values = self.draft.values
+        provider, elsewhere = values["ingest.ocr.provider"], values["ingest.ocr.base_url"]
+        found = pages_go(provider, model=values["ingest.ocr.model"], base_url=elsewhere)
+        return setup.OCR_PROVIDERS.get(found, found) if found else None
+
     def _reader_words(self) -> str:
         """What happens to a scanned page, and where it goes."""
         values = self.draft.values
         if not values["ingest.ocr.enabled"]:
             return "Not read. Kept and listed"
-        provider = values["ingest.ocr.provider"]
-        elsewhere = values["ingest.ocr.base_url"]
-        where = (
-            "on this computer"
-            if provider == "ollama" and not elsewhere
-            else f"sent to {elsewhere or setup.OCR_PROVIDERS[provider]}"
-        )
+        goes = self._pages_go()
+        where = f"sent to {goes}" if goes else "on this computer"
         return f"Read by {values['ingest.ocr.model'] or '(no model)'}, {where}"
 
     def _show_reader(self) -> None:
         """Say where the pages go before anybody turns it on, and what is still missing after."""
         if "documents" not in self.built:
             return
-        values = self.draft.values
-        provider, elsewhere = values["ingest.ocr.provider"], values["ingest.ocr.base_url"]
         lines: list[RenderableType] = []
-        if provider == "ollama" and not elsewhere:
-            lines.append(Text("Ollama runs on this computer, so no page leaves it.", style="muted"))
+        if name := self._pages_go():
+            lines.append(Text(f"Scanned pages and pictures are sent to {name}.", style="warn"))
         else:
-            name = elsewhere or setup.OCR_PROVIDERS[provider]
-            lines.append(
-                Text(f"Scanned pages and pictures are sent to {name}. The rest of the file is not.", style="warn")
-            )
+            lines.append(Text("This model runs on this computer, so no page leaves it.", style="muted"))
         lines.append(Text("Nobody checks what the model reads. Each passage says which model read it.", style="muted"))
         if missing := self._reader_missing():
             lines.append(Text(f"Not ready: {missing}.", style="warn"))
@@ -736,7 +738,8 @@ class SetupScreen(Screen["Outcome | None"]):
             ("Recordings", "Transcribed" if draft.values["ingest.audio.enabled"] else "Kept, not transcribed"),
         ]
         changed = setup.changes(draft)
-        others = {key: value for key, value in changed.items() if key not in SAID_APART}
+        apart = SAID_APART | (SAID_WITH_THE_READER if draft.values["ingest.ocr.enabled"] else set())
+        others = {key: value for key, value in changed.items() if key not in apart}
         rows += [*setup.described(others)]
         if "index" in changed:
             rows.append(("Index precision", next(label for label, value in setup.PRECISIONS if value == draft.dtype)))

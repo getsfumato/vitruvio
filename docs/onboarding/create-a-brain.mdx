@@ -84,7 +84,9 @@ vitruvio config set ingest.ocr.model MODEL_NAME
 vitruvio config set ingest.ocr.enabled true
 ```
 
-With a hosted provider **those pages leave your machine**. With `ollama` they do not. Set the key in the environment, such
+With a hosted provider **those pages leave your machine**. With `ollama` they do not, except to a model tagged `cloud`, which
+runs on ollama.com, or to an address elsewhere. To use `openai-compatible`, set `ingest.ocr.base_url` before the provider, and unset it
+after moving away. Set the key in the environment, such
 as `OPENROUTER_API_KEY`. `vitruvio inspect doctor` says whether the model can be asked. More in
 [Reading scans with a model](/brain/ingest#reading-scans-with-a-model).
 

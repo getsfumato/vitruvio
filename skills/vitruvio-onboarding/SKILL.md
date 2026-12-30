@@ -140,9 +140,10 @@ Ask whether the user will add PDF or Word files with scanned pages or pictures o
 those files is always read on this machine, and scans are not, unless a model reads them. Without one they are kept and
 listed as unread, which is a good default for someone with no scans.
 
-If they want a model, the provider and the model are theirs to name; there is no default. Before enabling a hosted
-provider (`openrouter`, `openai`, `anthropic`), say that **those pages are sent to it** and wait for a yes. `ollama` keeps
-them on the machine. `openai-compatible` also needs `ingest.ocr.base_url`. After creating the brain:
+If they want a model, the provider and the model are theirs to name; there is no default. Unless the model runs on this
+machine, say that **those pages are sent to** whoever runs it and wait for a yes before enabling it. That covers
+`openrouter`, `openai`, `anthropic`, any `ingest.ocr.base_url` on another host, and an Ollama model tagged `cloud`, which
+runs on ollama.com. For `openai-compatible`, set `ingest.ocr.base_url` first. After creating the brain:
 
 ```bash
 vitruvio --json --brain PATH config set ingest.ocr.provider PROVIDER
@@ -241,7 +242,7 @@ with citations only to block ids the brain returned.
 - Pass `--actor` to any command other than `brain init`, `project init` or `brain migrate` once `vitruvio.toml`
   declares one; it is refused, and the declaration is the thing to change.
 - Pass `--assisted-by` for an agent the brain has not declared. Stop and ask the user to declare it instead.
-- Enable `ingest.ocr` with a hosted provider before the user agreed to send it their scanned pages.
+- Enable `ingest.ocr` with a model that runs elsewhere before the user agreed to send it their scanned pages.
 - Choose the governance, or rename the two choices into friendlier categories.
 - Ask for, read, or pass a private key. Only fingerprints from `auth keys` and public keys ever appear.
 - Run `brain use`; pass `--project` and `--brain` instead.

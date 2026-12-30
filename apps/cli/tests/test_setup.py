@@ -540,6 +540,23 @@ class TestTheScreens:
             assert "Not ready" not in said()
             assert screen._reader_words() == "Read by reader, on this computer"
 
+    async def test_where_scans_go_is_on_screen_before_the_switch(self) -> None:
+        app = SetupApp()
+        async with app.run_test(size=(80, 24)) as pilot:
+            await settle(pilot)
+            screen = screen_of(app)
+            await screen.go("documents")
+            await settle(pilot)
+            note = screen.query_one("#documents-about", Static)
+            assert note.region.height
+            assert note.region.bottom <= screen.query_one("#ingest-ocr-enabled", Switch).region.y
+            assert screen.region.contains_region(note.region)
+            screen.query_one("#ingest-ocr-provider", Select).value = "ollama"
+            screen.query_one("#ingest-ocr-model", Input).value = "reader:235b-cloud"
+            screen.query_one("#ingest-ocr-enabled", Switch).value = True
+            await settle(pilot)
+            assert screen._reader_words() == "Read by reader:235b-cloud, sent to ollama.com"
+
     async def test_a_number_that_is_not_one_is_said_beside_its_field(self, tmp_path: Path) -> None:
         app = SetupApp()
         async with app.run_test(size=(80, 24)) as pilot:
