@@ -233,7 +233,7 @@ operator wrote rather than to the request:
 - **Embedding providers**: the provider's own variable — `OPENAI_API_KEY`, `VOYAGE_API_KEY`, `COHERE_API_KEY`,
   `ANTHROPIC_API_KEY`, `HF_TOKEN` — or its `VITRUVIO_`-prefixed form. A request may name a `base_url` only when it
   is in `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS`. Without one, the model has to be in
-  `VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS`, on the three services. `hashing`, local models and Ollama need no listing.
+  `VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS`, on the three services. `hashing`, local models and Ollama need no listing; `openai-compatible` does.
 - **Proposers**: `OPENAI_API_KEY` or `ANTHROPIC_API_KEY` on the **worker**. An item may only name a pair in
   `VITRUVIO_SERVER_ALLOWED_PROPOSER_MODELS`, set on the ingest API and on the worker. `structure` needs none.
 - **OCR**: the same variables, plus `OPENROUTER_API_KEY`, on the **worker**. A request may only name a pair in

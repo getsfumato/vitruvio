@@ -171,7 +171,7 @@ governed brain served from an unsigned head says so there.
 | http | `error.code` | means | retry |
 |---|---|---|---|
 | 400 | `CONFIG_INVALID` | the config fails the project schema | no |
-| 403 | `DESTINATION_REFUSED` | the registry or embedding endpoint is not on the operator's list | no |
+| 403 | `DESTINATION_REFUSED` | the registry, the embedding endpoint or the model is not on the operator's list | no |
 | 404 | `REFERENCE_NOT_FOUND` | the registry holds nothing under that repository and tag | no |
 | 409 | `OCI_TAG_MOVED` | the tag changed between resolving it and pulling it | yes |
 | 422 | `USAGE` | the body is malformed: a missing field, an unknown key, `limit` out of range | no |

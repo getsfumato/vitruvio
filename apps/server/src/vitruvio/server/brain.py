@@ -288,20 +288,22 @@ def require_approved_embedding(project: ProjectConfig) -> None:
 
 def _require_approved_embedding_model(kind: str, spec: EmbedderSpec) -> None:
     """Approve the model the provider will be asked for, which is not always the one the vectors are tagged with."""
-    if spec.provider not in PROVIDER_VARIABLES or _in_a_profile(spec):
+    if spec.provider not in PROVIDER_VARIABLES:
         return
     # Options are merged over the request, so these would replace the model that was approved.
     replaced = sorted({"model", "models"} & spec.options.keys())
+    pair = f"{spec.provider}:{spec.runtime_model or spec.model}"
+    # The list first, so that a mistake in a profile does not reach requests that need none.
+    if (not replaced and pair in _listed(ENV_ALLOWED_EMBEDDING_MODELS)) or _in_a_profile(spec):
+        return
     if replaced:
         raise DestinationRefusedError(
             f"embedding.{kind}.options must not contain {replaced[0]!r}", hint=f"name it in embedding.{kind}.model"
         )
-    pair = f"{spec.provider}:{spec.runtime_model or spec.model}"
-    if pair not in _listed(ENV_ALLOWED_EMBEDDING_MODELS):
-        raise DestinationRefusedError(
-            f"{pair} is not approved to embed in this deployment",
-            hint=f"ask the operator to list it in {ENV_ALLOWED_EMBEDDING_MODELS}",
-        )
+    raise DestinationRefusedError(
+        f"{pair} is not approved to embed in this deployment",
+        hint=f"ask the operator to list it in {ENV_ALLOWED_EMBEDDING_MODELS}",
+    )
 
 
 def _embedding_profiles() -> dict[str, dict[str, Any]]:
@@ -311,11 +313,14 @@ def _embedding_profiles() -> dict[str, dict[str, Any]]:
 
 def _in_a_profile(spec: EmbedderSpec) -> bool:
     """Whether the operator wrote this same table, options included."""
-    return any(
-        EmbedderSpec.model_validate(table) == spec
-        for profile in _embedding_profiles().values()
-        for table in profile.values()
-    )
+    try:
+        return any(
+            EmbedderSpec.model_validate(table) == spec
+            for profile in _embedding_profiles().values()
+            for table in profile.values()
+        )
+    except (ValueError, AttributeError) as error:
+        raise ConfigError(f"the server's {ENV_EMBEDDING_PROFILES} is not valid; ask the operator to fix it") from error
 
 
 def require_approved_proposers(items: Iterable[DocumentItem | CandidateItem]) -> None:

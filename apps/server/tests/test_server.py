@@ -1009,6 +1009,19 @@ def test_a_table_the_operator_wrote_needs_no_listing(tmp_path: Path, monkeypatch
         brain.make_service(tmp_path / "other", target, BrainConfig(embedding={"text": {**PAID, "model": "other"}}))
 
 
+@pytest.mark.parametrize("profiles", ["{", '{"known": {"text": {"provider": "openai"}}}', '{"known": 1}', "[]"])
+def test_a_broken_profile_does_not_reach_a_listed_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profiles: str
+) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_LOCAL_REGISTRY", str(tmp_path / "registry"))
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS", "openrouter:some/model")
+    monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", profiles)
+    target = BrainRef(repository="org/brain", tag="latest")
+    brain.make_service(tmp_path / "listed", target, BrainConfig(embedding={"text": PAID}))
+    with pytest.raises(ConfigError, match="EMBEDDING_PROFILES"):
+        brain.make_service(tmp_path / "other", target, BrainConfig(embedding={"text": {**PAID, "model": "other"}}))
+
+
 @pytest.mark.asyncio
 @pytest.mark.parametrize(
     ("listed", "proposer", "allowed"),

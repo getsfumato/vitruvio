@@ -133,8 +133,9 @@ for both. The server therefore only presents credentials to destinations the ope
 - `VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS` — comma-separated `provider:model` pairs a request may embed with when it
   names no `base_url`, so that it uses the provider's own endpoint and the deployment's key. When the request sets
   `runtime_model`, that is the name compared, and `options` cannot replace the model. Unset, every provider that needs
-  a key is refused; `hashing`, local models and Ollama are not. A table in `VITRUVIO_SERVER_EMBEDDING_PROFILES` needs
-  no listing. An endpoint in `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` is approved for any model it serves. Set it on
+  a key is refused, and so is `openai-compatible`, which may have one; `hashing`, local models and Ollama are not. A
+  table without a `base_url` in `VITRUVIO_SERVER_EMBEDDING_PROFILES` needs no listing on the services where that
+  variable is set. An endpoint in `VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS` is approved for any model it serves. Set it on
   query, ingest and the worker.
 - `VITRUVIO_SERVER_ALLOWED_PROPOSER_MODELS` — comma-separated `provider:model` pairs (`anthropic:some-model`) an item
   may name as its `proposer`. Unset, only `structure` and supplied candidates work. A provider named alone means its
