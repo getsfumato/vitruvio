@@ -678,7 +678,7 @@ def test_an_interrupted_attempt_keeps_the_request_for_the_next_claim(monkeypatch
     assert client.get(f"{worker.LEASE_PREFIX}interrupted") is None, "the lease is released with the attempt"
     assert client.xpending(ingest.STREAM, worker.GROUP)["pending"] == 1
 
-    async def finished(_request: IngestionRequest, job_id: str, *_args: Any) -> dict[str, Any]:
+    async def finished(_request: IngestionRequest, job_id: str, *_args: Any, **_kwargs: Any) -> dict[str, Any]:
         return {"job_id": job_id, "status": "completed", "items": [], "output": None}
 
     monkeypatch.setattr(worker, "process_job", finished)
@@ -749,6 +749,7 @@ async def test_redis_job_submission_and_worker_result(monkeypatch: pytest.Monkey
         job_id: str,
         _prepared: Any,
         progress: Any,
+        **_kwargs: Any,
     ) -> dict[str, Any]:
         progress(0, {"index": 0, "kind": "candidates", "ok": True, "changed": False})
         return {"job_id": job_id, "status": "completed", "items": [], "output": None}
@@ -965,48 +966,133 @@ def test_only_an_approved_model_spends_the_operators_key(
     assert refused.value.http_status == 403
 
 
-@pytest.mark.asyncio
-async def test_a_job_shares_its_page_limit_and_reports_it_outside_the_items(
-    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
-) -> None:
+DOCUMENTS = Path(__file__).parents[3] / "tests" / "fixtures" / "documents"
+
+
+@pytest.fixture
+def reading(monkeypatch: pytest.MonkeyPatch) -> dict[str, Any]:
+    """An approved model that answers every page, unless told otherwise, and the requests it got."""
     from vitruvio.ingest import ocr
 
-    _, reference, _ = published
-    documents = Path(__file__).parents[3] / "tests" / "fixtures" / "documents"
-    names = iter(["scan.pdf", "mixed.pdf"])
-
-    async def document(_uri: str, _limit: int) -> bytes:
-        return (documents / next(names)).read_bytes()
-
+    provider: dict[str, Any] = {"status": 200, "calls": 0}
     answer = {"choices": [{"finish_reason": "stop", "message": {"content": "what the scan says"}}]}
+
+    def respond(_request: httpx.Request) -> httpx.Response:
+        provider["calls"] += 1
+        return httpx.Response(provider["status"], json=answer)
+
     build = ocr.OcrReader.__init__
     monkeypatch.setattr(
-        ocr.OcrReader,
-        "__init__",
-        lambda self, spec: build(
-            self, spec, transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=answer))
-        ),
+        ocr.OcrReader, "__init__", lambda self, spec: build(self, spec, transport=httpx.MockTransport(respond))
     )
+
+    async def document(uri: str, _limit: int) -> bytes:
+        name = uri.rpartition("/")[2]
+        return b"%PDF-1.7 damaged" if name == "damaged.pdf" else (DOCUMENTS / name).read_bytes()
+
     monkeypatch.setattr(processing, "read_document", document)
     monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_OCR_MODELS", "ollama:reader")
-    item = {"kind": "document", "uri": "https://example.org/a.pdf", "media_type": "application/pdf"}
-    request = IngestionRequest.model_validate(
+    return provider
+
+
+def _scans(reference: str, *names: str, max_pages: int, **extra: Any) -> IngestionRequest:
+    spec = {"enabled": True, "provider": "ollama", "model": "reader", "max_pages": max_pages}
+    items = [
+        {"kind": "document", "uri": f"https://example.org/{name}", "origin": name, "media_type": "application/pdf"}
+        for name in names
+    ]
+    return IngestionRequest.model_validate(
         {
             "brain": {"repository": reference, "tag": "v1"},
-            "config": {
-                "actor": {"id": "writer@example.org"},
-                "ingest": {"ocr": {"enabled": True, "provider": "ollama", "model": "reader", "max_pages": 1}},
-            },
+            "config": {"actor": {"id": "writer@example.org"}, "ingest": {"ocr": spec}},
             "assisted_by": [],
-            "items": [{**item, "origin": "test:scan"}, {**item, "origin": "test:mixed"}],
+            "items": items,
+            **extra,
         }
     )
+
+
+@pytest.mark.asyncio
+async def test_a_job_shares_its_page_limit_and_reports_it_outside_the_items(
+    published: tuple[Path, str, BrainService], reading: dict[str, Any]
+) -> None:
+    request = _scans(published[1], "scan.pdf", "damaged.pdf", "mixed.pdf", max_pages=1)
     result = await processing.process_job(request, "ocrjob", lambda _result, _digest: None, lambda _i, _r: None)
-    assert result["status"] == "completed"
-    last = result["items"][1]["data"]["document"]
+    assert result["status"] == "completed", "a file that cannot be read does not cost the others"
+    last = result["items"][2]["data"]["document"]
     assert last["unread"] == [{"number": 2, "reason": "over-max-pages"}]
     assert result["pages"] == {"total": 4, "unread": 1, "sent": 1, "read": 1}
     assert json.loads(worker._without_items(result))["pages"]["sent"] == 1
+    assert reading["calls"] == 1
+
+
+@pytest.mark.asyncio
+async def test_every_attempt_spends_from_the_same_pages(
+    published: tuple[Path, str, BrainService], reading: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unreachable(*_args: Any, **_kwargs: Any) -> Any:
+        raise SourceError("the registry is unreachable")
+
+    monkeypatch.setattr(BrainService, "push", unreachable)
+    server = fakeredis.FakeServer()
+    client = fakeredis.FakeRedis(server=server, decode_responses=True)
+    key, message_id, fields = _queue(client, _scans(published[1], "scan.pdf", max_pages=2), "costly")
+    consumer = worker.Worker(client)
+    sent = []
+    for _ in range(3):
+        await asyncio.to_thread(consumer._deliver, message_id, fields)
+        sent.append(client.hget(key, "pages_sent"))
+    assert client.hget(key, "status") == "failed"
+    assert sent == ["1", "2", "2"]
+    assert reading["calls"] == 2, "the third attempt has nothing left to spend"
+    shared = fakeredis.aioredis.FakeRedis(server=server, decode_responses=True)
+    monkeypatch.setattr(ingest.app.state, "redis", shared, raising=False)
+    told = (await ingest.status("costly"))["data"]
+    assert (told["status"], told["pages_sent"], "result" in told) == ("failed", 2, False)
+
+
+@pytest.mark.asyncio
+async def test_pages_that_cannot_be_recorded_are_not_sent(
+    published: tuple[Path, str, BrainService], reading: dict[str, Any]
+) -> None:
+    from redis.exceptions import OutOfMemoryError
+
+    def full(_total: int) -> None:
+        raise OutOfMemoryError("OOM")
+
+    request = _scans(published[1], "scan.pdf", max_pages=2)
+    with pytest.raises(OutOfMemoryError):
+        await processing.process_job(request, "fulljob", lambda *_: None, lambda *_: None, spending=full)
+    assert reading["calls"] == 0
+
+
+@pytest.mark.asyncio
+async def test_only_pages_the_provider_was_asked_for_count(
+    published: tuple[Path, str, BrainService], reading: dict[str, Any], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vitruvio.ingest import documents
+
+    drawn = {number: b"page %d" % number for number in range(1, 9)}
+    monkeypatch.setattr(documents, "pictures", lambda *_: drawn)
+    reading["status"] = 402
+    totals: list[int] = []
+    request = _scans(published[1], "scan.pdf", max_pages=50)
+    result = await processing.process_job(request, "nocredit", lambda *_: None, lambda *_: None, spending=totals.append)
+    assert result["pages"]["sent"] == reading["calls"] == totals[-1] < 8
+    assert totals[0] == 8, "counted before anything was sent"
+
+
+@pytest.mark.asyncio
+async def test_a_job_that_cannot_be_signed_pays_for_nothing(
+    governed: tuple[Path, str, BrainService, Party], reading: dict[str, Any]
+) -> None:
+    registry, reference, source, party = governed
+    source.auth_sign(party.public_key.fingerprint)
+    source.push(reference, tag="v1", local=registry)
+    request = _scans(reference, "scan.pdf", max_pages=2, sign_with=["SHA256:unknown"])
+    with pytest.raises(ConfigError, match="not loaded and authorized"):
+        await processing.process_job(request, "unsigned", lambda *_: None, lambda *_: None)
+    assert reading["calls"] == 0
 
 
 def test_model_profile_never_bypasses_endpoint_policy(tmp_path, monkeypatch):
@@ -2044,7 +2130,7 @@ def test_a_job_whose_delegation_expired_runs_again_once_resubmitted(monkeypatch:
 
         return asyncio.run(once())
 
-    async def process(*_: Any) -> dict[str, Any]:
+    async def process(*_: Any, **_kwargs: Any) -> dict[str, Any]:
         return {"status": "completed"}
 
     monkeypatch.setattr(worker, "process_job", process)
@@ -2072,7 +2158,7 @@ def test_an_attempt_whose_token_ran_out_ends_as_one_that_can_be_submitted_again(
     spent: list[str] = []
     monkeypatch.setattr("vitruvio.server.worker._expired", lambda raw: raw in spent)
 
-    async def refused(*_: Any) -> dict[str, Any]:
+    async def refused(*_: Any, **_kwargs: Any) -> dict[str, Any]:
         spent.append("short")
         client.hset(key, "registry_bearer", "fresh")
         raise VitruvioError("the registry refused the token")
@@ -2402,7 +2488,7 @@ async def test_the_queue_leaves_the_workers_memory_to_finish(
 def _reports(monkeypatch: pytest.MonkeyPatch, client: Any, limit: int) -> None:
     """Jobs whose request is small and whose report is large, on a Redis that has ``limit`` bytes for them."""
 
-    async def job(request: Any, job_id: str, prepared: Any, progress: Any) -> dict[str, Any]:
+    async def job(request: Any, job_id: str, prepared: Any, progress: Any, **_kwargs: Any) -> dict[str, Any]:
         item = {"index": 0, "kind": "document", "ok": True, "data": {"blocks": "x" * 10_000}, "changed": True}
         result = {
             "job_id": job_id,
@@ -2463,7 +2549,7 @@ def test_a_single_job_worker_says_its_job_is_unfinished_when_redis_is_full(monke
     consumer = worker.Worker(client)
     client.xadd(ingest.STREAM, {"job_id": "a"})
 
-    async def full(*_args: Any) -> Any:
+    async def full(*_args: Any, **_kwargs: Any) -> Any:
         raise OutOfMemoryError("command not allowed when used memory > 'maxmemory'")
 
     monkeypatch.setattr(worker, "process_job", full)
@@ -2511,7 +2597,7 @@ def test_an_attempt_that_a_full_redis_ended_does_not_count(refusal: str, monkeyp
     consumer = worker.Worker(client)
     client.xadd(ingest.STREAM, {"job_id": "a"})
 
-    async def full(*_args: Any) -> Any:
+    async def full(*_args: Any, **_kwargs: Any) -> Any:
         raise getattr(__import__("redis").exceptions, refusal)("OOM")
 
     monkeypatch.setattr(worker, "process_job", full)
@@ -2597,7 +2683,7 @@ async def test_a_full_queue_is_a_retryable_answer(
 
     _, reference, _ = published
 
-    async def full(*_args: Any) -> Any:
+    async def full(*_args: Any, **_kwargs: Any) -> Any:
         raise OutOfMemoryError("command not allowed when used memory > 'maxmemory'")
 
     monkeypatch.setattr(ingest, "_enqueue", full)

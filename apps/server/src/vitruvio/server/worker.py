@@ -474,7 +474,17 @@ class Worker:
                 and _expired(values.get("registry_bearer", ""))
             ):
                 return self._stop(key, lease, "CREDENTIAL_EXPIRED")
-            result = recovered or asyncio.run(process_job(request, job_id, prepared, progress))
+            # Kept with the job: another attempt goes on counting, and a job that fails still says what it cost.
+            result = recovered or asyncio.run(
+                process_job(
+                    request,
+                    job_id,
+                    prepared,
+                    progress,
+                    sent=int(values.get("pages_sent", "0")),
+                    spending=lambda total: self._write(key, lease, pages_sent=str(total)),
+                )
+            )
             self._finish(key, lease, status=result["status"], result=_without_items(result))
             return True
         except OwnershipLostError:

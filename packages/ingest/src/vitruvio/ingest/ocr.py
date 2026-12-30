@@ -11,7 +11,7 @@ import json
 import re
 import threading
 import time
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass, field
 from typing import Any
@@ -62,6 +62,8 @@ class Reading:
 
     texts: dict[int, str] = field(default_factory=dict)
     failed: dict[int, str] = field(default_factory=dict)
+    asked: set[int] = field(default_factory=set)
+    """The pages that were sent, whatever came back. When the provider refuses the key, the rest are not."""
     problem: str | None = None
     """Set when the provider refused everything, so the pages are not at fault."""
 
@@ -127,7 +129,7 @@ class OcrReader:
         def one(item: tuple[int, bytes]) -> None:
             number, image = item
             try:
-                reading.texts[number] = self._page(client, image, deadline, stop)
+                reading.texts[number] = self._page(client, image, deadline, stop, lambda: reading.asked.add(number))
             except _FailedError as error:
                 reading.failed[number] = str(error)
             except _RefusedError as error:
@@ -176,7 +178,9 @@ class OcrReader:
         body = {"model": self.model, limit: MAX_TOKENS, "messages": [{"role": "user", "content": content}]}
         return f"{self.base_url}/{path}", body
 
-    def _page(self, client: httpx.Client, image: bytes, deadline: float, stop: threading.Event) -> str:
+    def _page(
+        self, client: httpx.Client, image: bytes, deadline: float, stop: threading.Event, asking: Callable[[], None]
+    ) -> str:
         url, body = self._request(image)
         reason = "out-of-time"
         for attempt in range(1, ATTEMPTS + 1):
@@ -186,6 +190,7 @@ class OcrReader:
             if left <= 0:
                 break
             wait = float(2**attempt)
+            asking()
             try:
                 status, headers, answer = self._post(client, url, body, min(REQUEST_SECONDS, left))
             except httpx.TimeoutException:

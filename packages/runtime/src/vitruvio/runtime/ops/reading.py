@@ -10,7 +10,7 @@ import hashlib
 import json
 import re
 import time
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -44,6 +44,14 @@ class Allowance:
     """The :func:`time.monotonic` moment after which nothing more is sent."""
     sent: int = 0
     read: int = 0
+    note: Callable[[int], None] | None = None
+    """Told how many pages count as sent, before they are. When it raises, they are not."""
+
+    def spend(self, pages: int) -> None:
+        """Count pages about to be sent."""
+        if self.note:
+            self.note(self.sent + pages)
+        self.sent += pages
 
 
 allowance: ContextVar[Allowance | None] = ContextVar("ocr_allowance", default=None)
@@ -396,17 +404,16 @@ class PageReader:
                 # One page that crashes the drawing costs its batch, not the document.
                 yield Batch(failed=dict.fromkeys(numbers[start : start + BATCH], "cannot-be-drawn"))
                 continue
-            batch, sent = self._transcribed(drawn, known, left, deadline)
+            batch, sent = self._transcribed(drawn, known, left, deadline, shared)
             left -= sent
             batch.sent = sent
-            shared.sent += sent
             shared.read += len(batch.texts.keys() - batch.blank)
             yield batch
             if batch.problem:
                 return
 
     def _transcribed(
-        self, drawn: dict[int, bytes | str], known: dict[bytes, str], left: int, deadline: float
+        self, drawn: dict[int, bytes | str], known: dict[bytes, str], left: int, deadline: float, shared: Allowance
     ) -> tuple[Batch, int]:
         """Send the pictures of one batch that are new and within the limit, and say how many that was."""
         batch = Batch(blank={number for number, item in drawn.items() if item == "blank"})
@@ -417,7 +424,11 @@ class PageReader:
             if isinstance(item, bytes) and item not in known:
                 first.setdefault(item, number)
         chosen = {number: item for item, number in list(first.items())[:left]}
+        if chosen:
+            shared.spend(len(chosen))
         reading = self.reader.read(chosen, deadline=deadline)
+        if unused := len(chosen) - len(reading.asked):
+            shared.spend(-unused)
         known.update({chosen[number]: text for number, text in reading.texts.items()})
         for number, item in drawn.items():
             if not isinstance(item, bytes):
@@ -429,7 +440,7 @@ class PageReader:
             elif first[item] in reading.failed:
                 batch.failed[number] = reading.failed[first[item]]
         batch.problem = reading.problem
-        return batch, len(chosen)
+        return batch, len(reading.asked)
 
     # What the brain cannot say by itself: a page with nothing on it, or read word for word as another model did, leaves
     # no passage that names this model. A digest and never the text, because text kept here would outlive a redaction.

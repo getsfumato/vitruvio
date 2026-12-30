@@ -62,20 +62,20 @@ def _pages(reports: list[dict[str, Any]], spent: Allowance) -> dict[str, int]:
     """
     The pages of the job's documents, or their pictures for Word files, and what a model did with them.
 
-    Outside the items, whose data is dropped when Redis is short of memory. ``sent`` counts what the provider charges
-    for, also in an item that failed afterwards.
+    Outside the items, whose data is dropped when Redis is short of memory. ``sent`` counts every attempt at the job,
+    and items that failed afterwards. A file that could not be read has no known number of pages.
     """
     documents = [report["data"].get("document") for report in reports if report["ok"]]
     held = [document for document in documents if document]
     return {
-        "total": sum(document["count"] for document in held),
+        "total": sum(document["count"] or 0 for document in held),
         "unread": sum(len(document["unread"]) for document in held),
         "sent": spent.sent,
         "read": spent.read,
     }
 
 
-def _sign_governed(service: BrainService, fingerprints: list[str], result: dict[str, Any]) -> None:
+def _check_signers(service: BrainService, fingerprints: list[str]) -> None:
     if not fingerprints:
         raise ConfigError("a governed brain requires sign_with fingerprints before publication")
     keys = {entry["fingerprint"] for entry in service.auth_keys()["keys"]}
@@ -83,6 +83,11 @@ def _sign_governed(service: BrainService, fingerprints: list[str], result: dict[
     for fingerprint in fingerprints:
         if fingerprint not in keys or fingerprint not in allowed:
             raise ConfigError(f"SSH key {fingerprint!r} is not loaded and authorized")
+
+
+def _sign_governed(service: BrainService, fingerprints: list[str], result: dict[str, Any]) -> None:
+    _check_signers(service, fingerprints)
+    for fingerprint in fingerprints:
         service.auth_sign(fingerprint)
     authenticity = service.auth_status()
     if authenticity.get("state") != "authorized":
@@ -93,12 +98,65 @@ def _sign_governed(service: BrainService, fingerprints: list[str], result: dict[
         result["warnings"].append("governed head attribution is not fully vouched")
 
 
+async def _process_items(
+    service: BrainService,
+    request: IngestionRequest,
+    progress: Callable[[int, dict[str, Any]], None],
+    sent: int,
+    spending: Callable[[int], None] | None,
+) -> tuple[list[dict[str, Any]], Allowance]:
+    """Every item in turn. One that fails is reported and the rest go on."""
+    reports: list[dict[str, Any]] = []
+    limit = max_document_bytes(service.config.project.ingest.max_bytes)
+
+    # One limit for the job: a caller that may spend so many pages must not have to send one document at a time.
+    unrecorded: list[Exception] = []
+
+    def note(total: int) -> None:
+        try:
+            if spending:
+                spending(total)
+        except Exception as error:
+            unrecorded.append(error)
+            raise
+
+    pages = service.config.project.ingest.ocr.max_pages
+    spent = Allowance(pages, time.monotonic() + OCR_SECONDS, sent=sent, note=note)
+    for index, item in enumerate(request.items):
+        before_item = service.state()["snapshot"]["digest"]
+        scope = allowance.set(spent)
+        try:
+            value = await _process_item(service, item, limit)
+            report: dict[str, Any] = {"index": index, "kind": item.kind, "ok": True, "data": value}
+        except Exception as error:
+            report = {"index": index, "kind": item.kind, "ok": False, "error": _error(error)}
+        finally:
+            allowance.reset(scope)
+        if unrecorded:
+            # The attempt is what failed, not the document.
+            raise unrecorded[0]
+        after_item = service.state()["snapshot"]["digest"]
+        report["changed"] = before_item != after_item
+        reports.append(report)
+        progress(index, report)
+    return reports, spent
+
+
 async def process_job(
     request: IngestionRequest,
     job_id: str,
     prepared: PreparedCallback,
     progress: Callable[[int, dict[str, Any]], None],
+    *,
+    sent: int = 0,
+    spending: Callable[[int], None] | None = None,
 ) -> dict[str, Any]:
+    """
+    Run every item and publish the result.
+
+    ``sent`` is how many pages earlier attempts at this job sent to a model, and ``spending`` records the new total
+    before more are sent.
+    """
     if request.config.actor is None:
         raise ConfigError("ingestion requires a declared actor in config.actor")
     if request.output:
@@ -114,27 +172,11 @@ async def process_job(
             raise ConfigError("a governed brain requires sign_with fingerprints before ingestion")
         if not governed and request.sign_with:
             raise ConfigError("sign_with was supplied for an ungoverned brain")
+        if governed and not draft:
+            # Before anything is paid for.
+            _check_signers(service, request.sign_with)
         before_job = service.state()["snapshot"]["digest"]
-        reports: list[dict[str, Any]] = []
-        limit = max_document_bytes(service.config.project.ingest.max_bytes)
-
-        # One limit for the job: a caller that may spend so many pages must not have to send one document at a time.
-        spent = Allowance(service.config.project.ingest.ocr.max_pages, time.monotonic() + OCR_SECONDS)
-        for index, item in enumerate(request.items):
-            before_item = service.state()["snapshot"]["digest"]
-            scope = allowance.set(spent)
-            try:
-                value = await _process_item(service, item, limit)
-                report: dict[str, Any] = {"index": index, "kind": item.kind, "ok": True, "data": value}
-            except Exception as error:
-                report = {"index": index, "kind": item.kind, "ok": False, "error": _error(error)}
-            finally:
-                allowance.reset(scope)
-            after_item = service.state()["snapshot"]["digest"]
-            report["changed"] = before_item != after_item
-            reports.append(report)
-            progress(index, report)
-
+        reports, spent = await _process_items(service, request, progress, sent, spending)
         changed = service.state()["snapshot"]["digest"] != before_job
         failed = sum(1 for item in reports if not item["ok"])
         result: dict[str, Any] = {
