@@ -37,6 +37,10 @@ ENOUGH = 20
 """Letters and digits. Fewer is a page number or a stamp, not a page that was read."""
 
 
+FEW = 5
+"""Letters. A shorter difference is a symbol of a formula."""
+
+
 class RefusedError(Exception):
     """The document cannot be read, and the message says why in words a person can act on."""
 
@@ -61,20 +65,14 @@ def pdf(data: bytes) -> dict[str, Any]:
         texts[number] = page.markdown.strip()
         if page.needs_ocr:
             unread.append({"number": number, "reason": page.ocr_reason or reasons.get(number) or NO_TEXT})
-    # The library empties a page where pictures outweigh text, and ignores the text layer of a searchable scan. Both
-    # are text the file really holds. With any other reason its characters are not to be trusted.
     reported = {item["number"]: item for item in unread}
     for number, (text, picture) in _native(data, len(pages)).items():
         item = reported.get(number)
-        found_letters, letters = _letters(texts[number]), _letters(text)
-        if item is None and letters > 2 * found_letters + ENOUGH:
-            texts[number] = text
-        elif item is not None and item["reason"] in {"scanned", LAYER, NO_TEXT} and not found_letters:
-            texts[number] = text
-            if item["reason"] != "scanned" and letters >= ENOUGH:
-                unread.remove(item)
-        elif item is None and picture:
+        texts[number] = _completed(texts[number], text)
+        if item is None and picture:
             unread.append({"number": number, "reason": "picture"})
+        elif item is not None and item["reason"] in {LAYER, NO_TEXT} and _letters(text) >= ENOUGH:
+            unread.remove(item)
     unread.sort(key=lambda item: int(item["number"]))
     return {
         "unit": "page",
@@ -87,6 +85,27 @@ def pdf(data: bytes) -> dict[str, Any]:
 
 def _letters(text: str) -> int:
     return sum(map(str.isalnum, text))
+
+
+def _completed(markdown: str, native: str) -> str:
+    """
+    The library's Markdown with the lines it missed.
+
+    The library empties a page where pictures outweigh text or the characters look wrong, ignores the text layer of a
+    searchable scan, and gets some fonts wrong. All of it is text the file really holds, and PDFium has it.
+    """
+    held = "".join(filter(str.isalnum, markdown.casefold()))
+
+    def missing(text: str) -> tuple[int, int]:
+        words = re.findall(r"[^\W_]{3,}", text.casefold())
+        return sum(len(word) for word in words if word not in held), sum(map(len, words))
+
+    lost, whole = missing(native)
+    if not held or lost > whole / 2:
+        return native or markdown
+    lines = [line.strip() for line in native.splitlines()]
+    lines = [line for line in lines for lost, whole in [missing(line)] if lost >= FEW and lost >= whole / 2]
+    return "\n\n".join(filter(None, [markdown, "\n".join(lines)]))
 
 
 def _native(data: bytes, count: int) -> dict[int, tuple[str, bool]]:
@@ -207,6 +226,8 @@ class Markdown(HTMLParser):
             self.line = []
             sizes = dict(attrs)
             self.span = (min(int(sizes.get("colspan") or 1), MAX_COLUMNS), int(sizes.get("rowspan") or 1))
+        elif tag == "input":
+            self.line.append("[x] " if "checked" in dict(attrs) else "[ ] ")
         elif tag == "br":
             self.line.append(" " if self.tables else "\n")
         elif tag == "img":
@@ -259,7 +280,21 @@ class Markdown(HTMLParser):
 
 # Local names throughout: the strict form of the format has the same elements in other namespaces.
 BODIES = frozenset({"document", "footnotes", "endnotes"})
-UNWRAPPED = frozenset({"fldSimple", "bdo", "dir", "ruby", "rubyBase"})
+READ = frozenset(
+    re.findall(
+        r"\w+",
+        """
+        document body footnotes footnote endnotes endnote p r t tab br noBreakHyphen softHyphen sym fldChar
+        instrText tbl tr tc sdt sdtContent sdtPr customXml ins del moveFrom moveTo moveFromRangeStart
+        moveFromRangeEnd moveToRangeStart moveToRangeEnd object smartTag drawing inline anchor graphic
+        graphicData pic blipFill blip group rect roundrect shape textbox txbxContent pict imagedata hyperlink
+        bookmarkStart footnoteReference endnoteReference commentReference AlternateContent Choice Fallback oMath
+        oMathPara altChunk
+        """,
+    )
+)
+"""What mammoth opens, or this module counts. Text inside anything else would be dropped, so that is unwrapped."""
+SPELLED = {"cr": "br", "ptab": "tab"}
 DROPPED = frozenset({"rt", "rubyPr"})
 LEFT_ALONE = frozenset({"del", "moveFrom"})
 COUNTED = {"oMath": "equation", "altChunk": "embedded document"}
@@ -275,11 +310,13 @@ def _value(node: ET.Element | None, default: str = "") -> str:
     return next((value for key, value in found.items() if key.rpartition("}")[2] == "val"), default)
 
 
-def _prepared(data: bytes, omitted: Counter[str]) -> bytes:
+def _prepared(data: bytes, omitted: Counter[str], withheld: list[str]) -> bytes:
     """
     The same document with what mammoth would drop in silence put within its reach, or counted.
 
-    Every XML part is checked, whatever its name: relationships and not names say which one is the text.
+    Every XML part is checked, whatever its name: relationships and not names say which one is the text. A part that is
+    not safe to parse is emptied and the reason noted in ``withheld``. When mammoth needs it, it fails; when it is an SVG
+    or a web page kept inside the file, nothing is lost.
     """
     out = io.BytesIO()
     with zipfile.ZipFile(io.BytesIO(data)) as archive, zipfile.ZipFile(out, "w") as copy:
@@ -290,25 +327,41 @@ def _prepared(data: bytes, omitted: Counter[str]) -> bytes:
         size = 0
         for entry in entries:
             content = archive.read(entry)
-            head = content[:512].lstrip(b"\xef\xbb\xbf\xff\xfe\0 \t\r\n")
-            if head.startswith(b"<"):
-                size += len(content)
-                if size > MAX_XML:
-                    raise RefusedError("the document has more text than can be read safely; split it")
-                # Without its null bytes, UTF-16 reads the same. Word never writes a DTD, and an entity that expands
-                # into others is the one use a stranger has for it.
+            if content[:512].lstrip(b"\xef\xbb\xbf\xff\xfe\0 \t\r\n").startswith(b"<"):
+                # Without its null bytes, UTF-16 reads the same. Word never writes a DTD, and an entity that expands into
+                # others is the one use a stranger has for it.
                 if b"<!DOCTYPE" in content.replace(b"\0", b""):
-                    raise RefusedError("the document declares a DTD")
-                if not entry.filename.endswith(".rels"):
-                    root = ET.fromstring(content)
-                    if _name(root) in BODIES:
-                        folder, _, name = entry.filename.rpartition("/")
-                        links = f"{folder}/_rels/{name}.rels".lstrip("/")
-                        held = list(ET.fromstring(archive.read(links))) if links in names else []
-                        _reach(root, {str(link.get("Id")) for link in held}, omitted)
-                        content = ET.tostring(root, encoding="utf-8", xml_declaration=True)
+                    withheld.append("the document declares a DTD")
+                    content = b""
+                elif size + len(content) > MAX_XML:
+                    withheld.append("the document has more text than can be read safely; split it")
+                    content = b""
+                else:
+                    size += len(content)
+                    folder, _, name = entry.filename.rpartition("/")
+                    links = f"{folder}/_rels/{name}.rels".lstrip("/")
+                    content = _reachable(content, archive.read(links) if links in names else b"", omitted, withheld)
             copy.writestr(entry.filename, content)
     return out.getvalue()
+
+
+def _reachable(content: bytes, links: bytes, omitted: Counter[str], withheld: list[str]) -> bytes:
+    """One part, changed only when it is a body of text."""
+    try:
+        root = ET.fromstring(content)
+    except ET.ParseError:
+        withheld.append("not a readable .docx file: it is damaged")
+        return b""
+    if _name(root) not in BODIES:
+        return content
+    if b"<!DOCTYPE" in links.replace(b"\0", b""):
+        return b""
+    try:
+        held = list(ET.fromstring(links)) if links else []
+    except ET.ParseError:
+        held = []
+    _reach(root, {str(link.get("Id")) for link in held}, omitted)
+    return bytes(ET.tostring(root, encoding="utf-8", xml_declaration=True))
 
 
 def _reach(root: ET.Element, links: set[str], omitted: Counter[str]) -> None:
@@ -338,9 +391,14 @@ def _unwrap(node: ET.Element) -> None:
     queue = list(node)[::-1]
     while queue:
         child = queue.pop()
-        if _name(child) in UNWRAPPED:
+        name = _name(child)
+        if name in SPELLED:
+            child.tag = child.tag.removesuffix(name) + SPELLED[name]
+        if name not in READ | DROPPED and any(
+            _name(node) == "t" and "wordprocessingml" in node.tag for node in child.iter()
+        ):
             queue.extend(list(child)[::-1])
-        elif _name(child) not in DROPPED:
+        elif name not in DROPPED:
             children.append(child)
     node[:] = children
 
@@ -356,11 +414,13 @@ def _repair(node: ET.Element, name: str, links: set[str], omitted: Counter[str])
         held = [_name(child) for data in node.iter() if _name(data) == "graphicData" for child in data]
         if "pic" not in held:
             omitted["chart" if "chart" in held else "drawing"] += 1
-    elif name in {"blip", "imagedata"}:
-        broken = [key for key, value in node.attrib.items() if "relationships}" in key and value not in links]
-        for key in broken:
-            del node.attrib[key]
-        omitted["picture"] += bool(broken)
+    elif name in {"blip", "imagedata", "hyperlink"}:
+        named = {key: value for key, value in node.attrib.items() if "relationships}" in key}
+        for key, value in named.items():
+            if value not in links:
+                del node.attrib[key]
+        if name != "hyperlink":
+            omitted["picture"] += not any(value in links for value in named.values())
 
 
 def _shift(row: ET.Element) -> None:
@@ -376,14 +436,19 @@ def _shift(row: ET.Element) -> None:
 def word(data: bytes) -> dict[str, Any]:
     """Markdown of a ``.docx``, with a numbered marker where each picture stands."""
     omitted: Counter[str] = Counter()
+    withheld: list[str] = []
     try:
-        prepared = _prepared(data, omitted)
+        prepared = _prepared(data, omitted, withheld)
         parser = Markdown()
         converted = _html(prepared, lambda _image: {"src": ""})
     except (zipfile.BadZipFile, NotImplementedError, RuntimeError, EOFError, ET.ParseError) as error:
         raise RefusedError("not a readable .docx file: it is damaged or protected by a password") from error
     except OSError as error:
         raise RefusedError("not a Word document: it has no text part") from error
+    except Exception as error:
+        if withheld and not isinstance(error, RefusedError):
+            raise RefusedError(withheld[0]) from error
+        raise
     # Mammoth knows most symbols, and says which ones it did not.
     omitted["symbol"] = sum("w:sym" in message for message in converted[1])
     parser.feed(converted[0])

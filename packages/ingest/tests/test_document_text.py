@@ -133,6 +133,15 @@ class TestPdf:
         assert "Sentence 7 of the body" in found.text
         assert "Received 12 May 2024" in found.text
 
+    def test_typed_text_does_not_hide_a_layer_of_the_same_length(self) -> None:
+        layer = b" ".join(
+            b"BT 3 Tr /F1 11 Tf 72 %d Td (Hidden paragraph %d, scanned) Tj ET" % (400 - 16 * n, n) for n in range(8)
+        )
+        text = extract(pdf(prose("Typed") + b" " + layer), PDF).text
+        assert "Typed" in text
+        assert text.count("Sentence 7 of the body") == 1
+        assert all(f"Hidden paragraph {n}, scanned" in text for n in range(8))
+
     @pytest.mark.parametrize(("place", "listed"), [("400 0 0 350 100 40", True), ("60 0 0 60 500 20", False)])
     def test_a_large_picture_below_the_text_is_listed(self, place: str, listed: bool) -> None:
         page = f"q {place} cm /Im0 Do Q ".encode() + prose("A page with a table pasted as a picture")
@@ -239,6 +248,37 @@ class TestWord:
         )
         assert extract(docx(body), WORD).text == "The customer is ACME\n\nright to left\n\nbase\n"
 
+    def test_a_checkbox_keeps_its_answer(self) -> None:
+        w14 = 'xmlns:w14="http://schemas.microsoft.com/office/word/2010/wordml"'
+        box = (
+            f'<w:sdt {w14}><w:sdtPr><w14:checkbox><w14:checked w14:val="{{}}"/></w14:checkbox></w:sdtPr>'
+            "<w:sdtContent><w:r><w:t>?</w:t></w:r></w:sdtContent></w:sdt><w:r><w:t>{}</w:t></w:r>"
+        )
+        body = f"<w:p>{box.format(1, 'Approved ')}{box.format(0, 'Rejected')}</w:p>"
+        assert extract(docx(body), WORD).text == "[x] Approved [ ] Rejected\n"
+
+    def test_text_in_an_element_nobody_knows_is_kept(self) -> None:
+        shape = f'<v:oval xmlns:v="urn:schemas-microsoft-com:vml"><v:textbox><w:txbxContent>{paragraph("inside")}'
+        body = f"<w:p><w:r><w:pict>{shape}</w:txbxContent></v:textbox></v:oval></w:pict></w:r></w:p>"
+        body += "<w:p><w:r><w:t>one</w:t><w:cr/><w:t>two</w:t><w:ptab/><w:t>three</w:t></w:r></w:p>"
+        text = extract(docx(body), WORD).text
+        assert "inside" in text
+        assert "one\ntwo three" in text
+
+    @pytest.mark.parametrize(
+        ("name", "part"),
+        [
+            ("word/media/plot.svg", b'<?xml version="1.0"?><!DOCTYPE svg><svg xmlns="http://www.w3.org/2000/svg"/>'),
+            ("word/page.html", b"<html><body>one<br>two&nbsp;</body></html>"),
+        ],
+    )
+    def test_a_part_mammoth_never_parses_costs_nothing(self, name: str, part: bytes) -> None:
+        assert extract(docx(paragraph("Text"), {name: part}), WORD).text == "Text\n"
+
+    def test_a_link_to_nowhere_keeps_its_words(self) -> None:
+        body = '<w:p><w:hyperlink r:id="gone"><w:r><w:t>the words</w:t></w:r></w:hyperlink></w:p>'
+        assert extract(docx(body), WORD).text == "the words\n"
+
     def test_what_was_deleted_stays_deleted(self) -> None:
         gone = "<w:tr><w:trPr><w:del/></w:trPr><w:tc><w:p><w:r><w:t>gone</w:t></w:r></w:p></w:tc></w:tr>"
         kept = f"<w:tr><w:tc>{paragraph('kept')}</w:tc></w:tr>"
@@ -308,11 +348,11 @@ class TestWord:
 
     def test_a_document_type_declaration_is_refused(self) -> None:
         with pytest.raises(DocumentUnreadableError, match="DTD"):
-            extract(docx("", {"word/extra.xml": b'<!DOCTYPE x [<!ENTITY a "b">]><x/>'}), WORD)
+            extract(docx("", {"word/styles.xml": b'<!DOCTYPE x [<!ENTITY a "b">]><x/>'}), WORD)
 
     def test_a_declaration_in_another_encoding_is_refused_too(self) -> None:
         with pytest.raises(DocumentUnreadableError, match="DTD"):
-            extract(docx("", {"word/extra.xml": '<!DOCTYPE x [<!ENTITY a "b">]><x/>'.encode("utf-16")}), WORD)
+            extract(docx("", {"word/styles.xml": '<!DOCTYPE x [<!ENTITY a "b">]><x/>'.encode("utf-16")}), WORD)
 
     @pytest.mark.parametrize("data", [b"\xd0\xcf\x11\xe0 legacy or encrypted", b"PK\x03\x04 cut short"])
     def test_a_damaged_file_is_refused_with_a_reason(self, data: bytes) -> None:
