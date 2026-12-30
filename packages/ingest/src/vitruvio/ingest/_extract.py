@@ -7,8 +7,10 @@ vitruvio, so starting it costs the interpreter and one library.
 
 from __future__ import annotations
 
+import base64
 import io
 import json
+import math
 import re
 import sys
 import unicodedata
@@ -36,6 +38,10 @@ NO_TEXT = "no-text"
 LARGE = 1 / 8
 ENOUGH = 20
 """Letters and digits. Fewer is a page number or a stamp, not a page that was read."""
+LONG_SIDE = 2400
+"""Pixels. An A4 page at 200 DPI fits, and providers shrink anything larger before their model sees it."""
+SMALL_SIDE = 48
+MAX_PIXELS = 64_000_000
 
 
 WORD = r"[^\W_]{3,}"
@@ -595,8 +601,91 @@ def _html(prepared: bytes, picture: Callable[[Any], dict[str, str]]) -> tuple[st
     return converted.value, [message.message for message in converted.messages]
 
 
+def encoded(image: Any) -> dict[str, str]:
+    """One picture as a JPEG small enough for every provider, or why it is not worth sending."""
+    from PIL import Image
+
+    if min(image.size) < SMALL_SIDE:
+        return {"skipped": "small-picture"}
+    if image.mode in {"RGBA", "LA", "P", "PA"}:
+        # Transparent means white on paper, and black to an encoder that drops the channel.
+        layer = image.convert("RGBA")
+        image = Image.new("RGB", layer.size, "white")
+        image.paste(layer, mask=layer.getchannel("A"))
+    image = image.convert("RGB")
+    if all(low == high for low, high in image.getextrema()):
+        return {"skipped": "blank"}
+    image.thumbnail((LONG_SIDE, LONG_SIDE))
+    buffer = io.BytesIO()
+    image.save(buffer, "JPEG", quality=90)
+    return {"jpeg": base64.b64encode(buffer.getvalue()).decode()}
+
+
+def pdf_pictures(data: bytes, wanted: set[int]) -> dict[int, dict[str, str]]:
+    """Draw the pages named, at 200 DPI unless that makes a side longer than :data:`LONG_SIDE`."""
+    import pypdfium2
+
+    answer: dict[int, dict[str, str]] = {}
+    document = pypdfium2.PdfDocument(data)
+    try:
+        for number in sorted(wanted):
+            try:
+                page = document[number - 1]
+                width, height = page.get_size()
+                if min(width, height) > 0 and math.isfinite(max(width, height)):
+                    scale = min(200 / 72, LONG_SIDE / max(width, height))
+                    answer[number] = encoded(page.render(scale=scale).to_pil())
+                else:
+                    answer[number] = {"skipped": "cannot-be-drawn"}
+            except (IndexError, ValueError, OSError, pypdfium2.PdfiumError):
+                answer[number] = {"skipped": "cannot-be-drawn"}
+    finally:
+        document.close()
+    return answer
+
+
+def word_pictures(data: bytes, wanted: set[int]) -> dict[int, dict[str, str]]:
+    """The pictures named, counted in the order their markers have in the view."""
+    from PIL import Image
+
+    Image.MAX_IMAGE_PIXELS = MAX_PIXELS
+    answer: dict[int, dict[str, str]] = {}
+    held: list[bytes] = []
+
+    def keep(image: Any) -> dict[str, str]:
+        try:
+            with image.open() as stream:
+                held.append(stream.read())
+        except (KeyError, OSError, ValueError):  # A link to a file that is not in the document.
+            held.append(b"")
+        return {"src": str(len(held) - 1)}
+
+    class Order(HTMLParser):
+        """Which picture each marker stands for: the same walk over the same HTML as the view."""
+
+        def __init__(self) -> None:
+            super().__init__()
+            self.sources: list[int] = []
+
+        def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+            if tag == "img":
+                self.sources.append(int(dict(attrs)["src"] or 0))
+
+    walk = Order()
+    walk.feed(_html(_prepared(data, Counter()), keep)[0])
+    for number in sorted(wanted):
+        try:
+            with Image.open(io.BytesIO(held[walk.sources[number - 1]])) as image:
+                large = image.width * image.height > MAX_PIXELS
+                answer[number] = {"skipped": "picture-too-large"} if large else encoded(image)
+        except (IndexError, ValueError, OSError, SyntaxError, Image.DecompressionBombError):
+            # Mostly WMF and EMF, the drawings of old Office versions.
+            answer[number] = {"skipped": "unsupported-picture"}
+    return answer
+
+
 def main() -> None:
-    """Print one JSON object: the document, or ``refused`` and why."""
+    """Print one JSON object: the document, the pictures of the pages named, or ``refused`` and why."""
     if sys.platform == "linux":
         import resource
 
@@ -605,9 +694,14 @@ def main() -> None:
         resource.setrlimit(resource.RLIMIT_AS, (limit, limit))
     data = sys.stdin.buffer.read()
     try:
-        answer = {"pdf": pdf, "word": word}[sys.argv[1]](data)
-        if len(answer["text"]) > MAX_TEXT:
-            answer = {"refused": "the document has more text than can be kept as one view"}
+        answer: dict[str, Any]
+        if len(sys.argv) > 2:
+            drawer = {"pdf": pdf_pictures, "word": word_pictures}[sys.argv[1]]
+            answer = {"pictures": drawer(data, {int(number) for number in sys.argv[2].split(",")})}
+        else:
+            answer = {"pdf": pdf, "word": word}[sys.argv[1]](data)
+            if len(answer["text"]) > MAX_TEXT:
+                answer = {"refused": "the document has more text than can be kept as one view"}
     except RefusedError as error:
         answer = {"refused": str(error)}
     sys.stdout.buffer.write(json.dumps(answer).encode())

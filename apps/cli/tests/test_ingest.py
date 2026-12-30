@@ -401,7 +401,7 @@ class TestDocuments:
         document = payload["data"]["document"]
         assert (document["unit"], document["count"], document["problem"]) == ("page", 3, None)
         assert [item["number"] for item in document["unread"]] == [2]
-        assert any("page 2 of 3 may hold text" in line for line in payload["warnings"])
+        assert any("page 2 of 3 may hold unread text" in line for line in payload["warnings"])
 
         _, found = envelope(capsys, "--brain", str(brain), "search", "quarterly report")
         assert found["data"]["matches"]

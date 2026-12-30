@@ -30,3 +30,8 @@ line=start,end and char=start,end. Accept lines:40-58 and [page 3] when reading.
 Unknown historical values retain their text and have a null parsed segment.
 Reject invalid new media candidates and segments outside probed bounds.
 No wire change to pyboltzmann. Video, diarization and VLM descriptions follow later.
+
+## Amendment
+
+ADR-0034 commits the text a configured OCR model reads without prior review. It is marked as unreviewed and names the
+model.

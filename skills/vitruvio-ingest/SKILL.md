@@ -174,6 +174,8 @@ worth knowing:
 - **PDF and Word files have one** (`pdf-markdown`, `docx-markdown`). Read `document` in the result: `unread` numbers the
   pages or pictures without readable text, and `problem` says why a file has no view at all. Tell the user. Never
   present the document as fully read when either says otherwise.
+- **Scanned pages need `[ingest.ocr]`**, which sends them to the provider it names. Never turn it on without asking. Run
+  `--dry-run` first: `document.ocr.pending` lists the pages. Text a model read is unreviewed; say so when it matters.
 
 ## When the evidence arrives on its own
 

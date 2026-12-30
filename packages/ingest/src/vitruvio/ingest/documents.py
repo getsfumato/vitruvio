@@ -9,12 +9,14 @@ Only text a library reads deterministically belongs here. A scanned page has non
 
 from __future__ import annotations
 
+import base64
 import hashlib
 import json
 import os
 import re
 import subprocess
 import sys
+from collections.abc import Iterable
 from dataclasses import dataclass
 from importlib.metadata import version
 from pathlib import Path
@@ -89,6 +91,31 @@ _latest: dict[str, Extraction] = {}
 """The latest document. Registration reads it once to report on it and the SDK once more to store the view."""
 
 
+def _child(data: bytes, *arguments: str) -> dict[str, Any]:
+    """Run :mod:`vitruvio.ingest._extract` over a document and read its answer."""
+    # No credentials: the child reads a stranger's file and needs none of them.
+    environment = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "TMPDIR") if name in os.environ}
+    try:
+        done = subprocess.run(
+            [sys.executable, "-I", str(Path(__file__).with_name("_extract.py")), *arguments],
+            input=data,
+            capture_output=True,
+            timeout=TIMEOUT_SECONDS,
+            env=environment,
+            check=False,
+        )
+    except subprocess.TimeoutExpired as error:
+        raise DocumentUnreadableError(f"reading the document took over {TIMEOUT_SECONDS} seconds") from error
+    if done.returncode != 0:
+        # The exception's name and not its message, which can quote the document.
+        last = done.stderr.decode(errors="replace").strip().rpartition("\n")[2].partition(":")[0][:80]
+        raise DocumentUnreadableError(f"the document made its parser fail ({last or f'status {done.returncode}'})")
+    answer: dict[str, Any] = json.loads(done.stdout)
+    if "refused" in answer:
+        raise DocumentUnreadableError(answer["refused"])
+    return answer
+
+
 def extract(data: bytes, media_type: str) -> Extraction:
     """
     Read a document in a child process.
@@ -108,26 +135,7 @@ def extract(data: bytes, media_type: str) -> Extraction:
     held = _latest.get(key)
     if held is not None:
         return held
-    # No credentials: the child reads a stranger's file and needs none of them.
-    environment = {name: os.environ[name] for name in ("PATH", "SYSTEMROOT", "TMPDIR") if name in os.environ}
-    try:
-        done = subprocess.run(
-            [sys.executable, "-I", str(Path(__file__).with_name("_extract.py")), kind],
-            input=data,
-            capture_output=True,
-            timeout=TIMEOUT_SECONDS,
-            env=environment,
-            check=False,
-        )
-    except subprocess.TimeoutExpired as error:
-        raise DocumentUnreadableError(f"reading the document took over {TIMEOUT_SECONDS} seconds") from error
-    if done.returncode != 0:
-        # The exception's name and not its message, which can quote the document.
-        last = done.stderr.decode(errors="replace").strip().rpartition("\n")[2].partition(":")[0][:80]
-        raise DocumentUnreadableError(f"the document made its parser fail ({last or f'status {done.returncode}'})")
-    answer = json.loads(done.stdout)
-    if "refused" in answer:
-        raise DocumentUnreadableError(answer["refused"])
+    answer = _child(data, kind)
     found = Extraction(
         unit=answer["unit"],
         count=answer["count"],
@@ -138,6 +146,28 @@ def extract(data: bytes, media_type: str) -> Extraction:
     _latest.clear()
     _latest[key] = found
     return found
+
+
+def pictures(data: bytes, media_type: str, numbers: Iterable[int]) -> dict[int, bytes | str]:
+    """
+    The pages of a PDF, or the pictures of a Word file, as JPEG.
+
+    Args:
+        data (bytes): The original.
+        media_type (str): :data:`PDF` or :data:`WORD`.
+        numbers (Iterable[int]): Which ones, as an :class:`Extraction` numbers them.
+
+    Returns:
+        dict[int, bytes | str]: For each, its JPEG or the reason there is none. ``blank`` means there is nothing on it.
+
+    Raises:
+        DocumentUnreadableError: The document made its parser fail.
+    """
+    answer = _child(data, _KINDS[base_type(media_type)], ",".join(map(str, numbers)))
+    return {
+        int(number): base64.b64decode(item["jpeg"]) if "jpeg" in item else str(item["skipped"])
+        for number, item in answer["pictures"].items()
+    }
 
 
 class _DocumentPipeline:
@@ -230,5 +260,6 @@ __all__ = [
     "extract",
     "has_text",
     "is_readable_text",
+    "pictures",
     "unread_account",
 ]

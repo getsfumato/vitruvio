@@ -7,8 +7,9 @@ flag, because an agent that could commit its own proposal is an agent whose prop
 
 from __future__ import annotations
 
-from collections.abc import Iterable
-from typing import Any, BinaryIO
+import json
+from collections.abc import Iterable, Iterator
+from typing import Any, BinaryIO, TextIO
 
 from vitruvio.ingest.evidence import Evidence
 from vitruvio.kernel import ResolvedConfig
@@ -19,6 +20,17 @@ from vitruvio.runtime.coerce import block_id
 from vitruvio.runtime.coerce import memory_type as coerce_memory_type
 from vitruvio.runtime.mapping import translated
 from vitruvio.runtime.session import BrainSession
+
+
+class _Lines:
+    """JSON lines on disk, read from the start every time, so a long rendition is never held in memory."""
+
+    def __init__(self, spool: TextIO) -> None:
+        self.spool = spool
+
+    def __iter__(self) -> Iterator[dict[str, Any]]:
+        self.spool.seek(0)
+        return map(json.loads, self.spool)
 
 
 class TaskOps:
@@ -268,13 +280,19 @@ class TaskOps:
 
         require_attribution(self.config)
         bounded, request, document = requested(evidence, self.config)
-        engine = resolve_proposer(proposer, **({"subject": subject} if proposer.startswith("structure") else {}))
+        structural = proposer.startswith("structure")
+        engine = resolve_proposer(proposer, **({"subject": subject} if structural else {}))
         types = [coerce_memory_type(item) for item in allowed] if allowed else None
         pipeline = request.normalize_with
 
         with self.session.write() as brain, translated():
             data = bounded.data
             registration = brain.register(data, request)
+
+        source_id = str(registration.block_id)
+        transcribed = self._read_unread(source_id, data, bounded.media_type, document, dry_run=dry_run)
+
+        with self.session.write() as brain, translated():
             task = brain.define_task(registration.block_id, allowed=types)
 
             # The normalized view when there is one, and this is not a preference. The view is what the pipeline
@@ -285,6 +303,10 @@ class TaskOps:
             view = getattr(block, "normalized_view", None)
             if view is not None:
                 source = brain.store.get_bytes(view.blob)
+                if transcribed and not structural:
+                    # A model proposer reads the whole document. `structure` copies what it reads into blocks, and
+                    # the transcription is in blocks of its own already.
+                    source += transcribed.encode()
                 if document is not None and not has_text(source):
                     engine, proposer = StructureProposer(), "structure"  # A model would be paid to read page numbers.
             elif not is_readable_text(data, bounded.media_type):
@@ -319,6 +341,105 @@ class TaskOps:
             result["committed"] = wire.commit(brain.commit(report))
             return result
 
+    def _read_unread(
+        self, source: str, data: bytes, media_type: str, document: dict[str, Any] | None, *, dry_run: bool
+    ) -> str:
+        """
+        Have the configured model read what the library could not, and commit it as passages.
+
+        Before the proposer runs, so what a paid call read is kept even when the proposal is refused.
+
+        Args:
+            source (str): The canonical block.
+            data (bytes): The original.
+            media_type (str): Its type.
+            document (dict[str, Any] | None): The account of the document, completed here: ``ocr`` says what the model
+                did and ``unread`` keeps only what is still unread.
+            dry_run (bool): Only say which pages would be sent.
+
+        Returns:
+            str: The transcriptions, labelled, for a proposer that reads the whole document.
+        """
+        if document is None:
+            return ""
+        document["ocr"] = None
+        spec = self.config.project.ingest.ocr
+        if not spec.enabled or not document["unread"]:
+            return ""
+        from vitruvio.ingest.ocr import OcrReader
+        from vitruvio.ingest.passages import ocr_passages
+        from vitruvio.runtime.ops.reading import PageReader
+
+        unit = document["unit"]
+        reader = OcrReader(spec)
+        pages = PageReader(self.session, reader, spec)
+        unread = {item["number"]: item["reason"] for item in document["unread"]}
+        known = {number: text for number, text in pages.held(source, unit).items() if number in unread}
+        wanted = [number for number in unread if number not in known]
+        chosen, beyond = wanted[: spec.max_pages], wanted[spec.max_pages :]
+        account = document["ocr"] = pages.account()
+        account["held"] = sorted(known)
+        texts: dict[int, str] = {}
+        if dry_run:
+            account["pending"] = chosen
+            account["problem"] = reader.problem()
+        elif chosen:
+            texts, failed, account["problem"] = pages.read(data, media_type, chosen)
+            unread.update(failed)
+            digest = self._blob(source)
+            items = [
+                {**item, "evidence": [source]}
+                for item in ocr_passages(texts, digest=digest, unit=unit, producer=reader.producer)
+            ]
+            self._commit_items(source, items, batch=8)
+            pages.remember(source, texts)
+            account["read"] = sorted(texts)
+        unread.update(dict.fromkeys(beyond, "over-max-pages"))
+        document["unread"] = [
+            {"number": number, "reason": reason}
+            for number, reason in unread.items()
+            if number not in known and number not in texts
+        ]
+        return "".join(
+            f"\n\n[{unit} {number}, read by a model]\n{text}"
+            for number, text in sorted({**known, **texts}.items())
+            if text
+        )
+
+    def _blob(self, source: str) -> str:
+        """The digest of the original a canonical block names."""
+        from vitruvio.runtime.ops.inspection import InspectionOps
+
+        return str(InspectionOps(self.session).resolve(source)["payload"]["blob"])
+
+    def _commit_items(self, source: str, items: Iterable[dict[str, Any]], *, batch: int) -> tuple[int, int, int]:
+        """
+        Commit passages in batches, then let each take precedence over an older reading of the same place.
+
+        Args:
+            source (str): The canonical block they cite.
+            items (Iterable[dict[str, Any]]): Passages with their ``evidence``. Read twice, so it must be re-iterable.
+            batch (int): Candidates per commit.
+
+        Returns:
+            tuple[int, int, int]: Committed, already held, and superseded.
+        """
+        from itertools import groupby, islice
+
+        from vitruvio.kernel import UsageError
+
+        committed = held = 0
+        for version, group in groupby(items, key=lambda item: item["producer_version"]):
+            rows = ({key: value for key, value in item.items() if key != "producer_version"} for item in group)
+            while candidates := list(islice(rows, batch)):
+                try:
+                    result = self._commit_passages(source, version, candidates)
+                except UsageError as exc:
+                    raise UsageError(f"{committed} passages committed before the failing batch: {exc}") from exc
+                committed += len(result["committed"])
+                held += result["already_held"]
+        return committed, held, self._supersede_passages(source, items)
+
     def pipelines(self) -> dict[str, Any]:
         """
         Every normalization pipeline this build can run.
@@ -344,9 +465,7 @@ class TaskOps:
         batch: int = 8,
     ) -> dict[str, Any]:
         """Validate an entire rendition before committing evidence-linked passages in batches."""
-        import json
         import tempfile
-        from itertools import groupby, islice
 
         from vitruvio.ingest.passages import passages
         from vitruvio.kernel import UsageError
@@ -361,7 +480,7 @@ class TaskOps:
         digest = metadata["blob"]
         media_type = metadata["media_type"]
         source = block["block_id"]
-        count = committed = held = empty = 0
+        count = empty = 0
         with tempfile.TemporaryFile("w+", encoding="utf8") as spool:
             try:
                 for item in passages(
@@ -378,17 +497,7 @@ class TaskOps:
                 raise UsageError(reason) from exc
             if not count:
                 raise UsageError("rendition has no usable text")
-            spool.seek(0)
-            for version, group in groupby(map(json.loads, spool), key=lambda item: item.pop("producer_version")):
-                while candidates := list(islice(group, batch)):
-                    try:
-                        result = self._commit_passages(source, version, candidates)
-                    except UsageError as exc:
-                        raise UsageError(f"{committed} passages committed before the failing batch: {exc}") from exc
-                    committed += len(result["committed"])
-                    held += result["already_held"]
-            spool.seek(0)
-            replaced = self._supersede_passages(source, map(json.loads, spool))
+            committed, held, replaced = self._commit_items(source, _Lines(spool), batch=batch)
         return {
             "passages": count,
             "committed": committed,

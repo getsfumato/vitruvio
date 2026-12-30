@@ -923,6 +923,18 @@ async def test_delegation_is_request_scoped(monkeypatch):
     assert delegated_bearer.get() is None
 
 
+def test_a_request_cannot_spend_the_operators_ocr_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    from vitruvio.server.models import BrainConfig
+
+    monkeypatch.setenv("VITRUVIO_SERVER_LOCAL_REGISTRY", str(tmp_path / "registry"))
+    target = BrainRef(repository="org/brain", tag="latest")
+    ocr = {"enabled": True, "provider": "openrouter", "model": "some/model"}
+    with pytest.raises(brain.DestinationRefusedError, match="OCR"):
+        brain.make_service(tmp_path / "on", target, BrainConfig.model_validate({"ingest": {"ocr": ocr}}))
+    off = {"ingest": {"ocr": {**ocr, "enabled": False}}}
+    brain.make_service(tmp_path / "off", target, BrainConfig.model_validate(off))
+
+
 def test_model_profile_never_bypasses_endpoint_policy(tmp_path, monkeypatch):
     from unittest.mock import Mock
 

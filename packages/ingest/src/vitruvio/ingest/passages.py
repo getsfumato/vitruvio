@@ -14,6 +14,9 @@ from vitruvio.ingest.locators import validate_locator
 
 MAX_TEXT = 4000
 
+MODEL = "model"
+"""The ``method`` of a passage a model read, as opposed to one that came from an offline rendition."""
+
 
 def _records(stream: BinaryIO) -> Iterator[dict[str, Any]]:
     total = 0
@@ -29,11 +32,68 @@ def _records(stream: BinaryIO) -> Iterator[dict[str, Any]]:
 
 def _producer(row: dict[str, Any]) -> str:
     """Keep worker provenance outside the text used by retrieval."""
-    keys = ("method", "review", "language", "pdfium", "ocr", "model", "revision", "precision", "runtime")
+    keys = (
+        "method",
+        "review",
+        "language",
+        "pdfium",
+        "ocr",
+        "provider",
+        "prompt",
+        "model",
+        "revision",
+        "precision",
+        "runtime",
+    )
     details = {k: row[k] for k in keys if k in row}
     if any(not isinstance(v, (str, bool, type(None))) or len(str(v)) > 512 for v in details.values()):
         raise ValueError("invalid producer metadata")
     return json.dumps({"schema": 1, **details}, sort_keys=True, separators=(",", ":"))
+
+
+def _parts(text: str, digest: str, locator: str, name: str, producer: str) -> Iterator[dict[str, Any]]:
+    """One text as passages of at most :data:`MAX_TEXT` characters, cut at white space."""
+    number = 0
+    start = 0
+    while start < len(text):
+        end = min(start + MAX_TEXT, len(text))
+        if end < len(text) and not text[end].isspace():
+            cut = max((m.end() for m in re.finditer(r"\s+", text[start:end])), default=MAX_TEXT)
+            end = start + cut
+        part = text[start:end].strip()
+        start = end
+        number += 1
+        if part:
+            yield {
+                "producer_version": producer,
+                "memory_type": "semantic",
+                "locator": locator,
+                "payload": {
+                    "kind": "fact",
+                    "label": f"{name}, part {number}",
+                    "subject": hashlib.sha256((digest + part).encode()).hexdigest(),
+                    "statement": part,
+                },
+            }
+
+
+def ocr_producer(provider: str, model: str, prompt: str) -> str:
+    """How a passage a model read says so. ``review`` is true because no person has compared it with the original."""
+    return _producer({"method": MODEL, "review": True, "provider": provider, "model": model, "prompt": prompt})
+
+
+def ocr_passages(texts: dict[int, str], *, digest: str, unit: str, producer: str) -> Iterator[dict[str, Any]]:
+    """
+    What a model read from some pages of a document. Unlike a rendition, it need not cover them all.
+
+    Args:
+        texts (dict[int, str]): The transcription of each page or picture.
+        digest (str): The original's blob digest.
+        unit (str): ``page`` or ``image``.
+        producer (str): From :func:`ocr_producer`.
+    """
+    for number, text in sorted(texts.items()):
+        yield from _parts(text, digest, f"{unit}={number}", f"{unit.capitalize()} {number}", producer)
 
 
 def _pages(rows: Iterator[dict[str, Any]], digest: str, reviewed: bool) -> Iterator[dict[str, Any]]:
@@ -54,28 +114,7 @@ def _pages(rows: Iterator[dict[str, Any]], digest: str, reviewed: bool) -> Itera
         if not text.strip():
             yield {"empty_page": index}
             continue
-        number = 0
-        start = 0
-        while start < len(text):
-            end = min(start + MAX_TEXT, len(text))
-            if end < len(text) and not text[end].isspace():
-                cut = max((m.end() for m in re.finditer(r"\s+", text[start:end])), default=MAX_TEXT)
-                end = start + cut
-            part = text[start:end].strip()
-            start = end
-            number += 1
-            if part:
-                yield {
-                    "producer_version": _producer(row),
-                    "memory_type": "semantic",
-                    "locator": locator,
-                    "payload": {
-                        "kind": "fact",
-                        "label": f"Page {index}, part {number}",
-                        "subject": hashlib.sha256((digest + part).encode()).hexdigest(),
-                        "statement": part,
-                    },
-                }
+        yield from _parts(text, digest, locator, f"Page {index}", _producer(row))
     if not pages or index != pages:
         raise ValueError("incomplete PDF coverage")
 

@@ -25,6 +25,19 @@ view, `ingest run` handed the proposer the bytes of a container. Nothing said th
 - **A Word file does not configure its own reading.** The style map mammoth accepts inside a file is ignored.
 - **`pdf-text` stays registered**, so the views it made can be reproduced. It is no longer suggested.
 
+### Reading with a model
+
+- **Off by default and without a default model.** Turning it on sends pages to a provider, so a person names it.
+- **What a model reads is a passage, never the view.** It can differ between two runs, and ADR-0008 asks for the same
+  bytes every time. The passage cites `page=N` or `image=N`.
+- **It is committed without review, and this amends ADR-0028**, which asked for one. The producer records
+  `method: model`, `review: true`, the provider, the model and the prompt version, so every unreviewed reading can be
+  found, replaced or dropped. A rendition a person supplied is never replaced by a model.
+- **A hosted provider has no `base_url`.** A project file is shared, and must not be able to send a key elsewhere.
+- **The call happens outside the write transaction.** A failed page is reported and the ingest goes on.
+- **`.vitruvio/ocr.json` remembers page numbers, never text.** An empty page leaves no block to show it was read, and
+  text kept there would survive a redaction.
+
 ## Consequences
 
 - Registering a PDF again that had a `pdf-text` view makes a second canonical block.

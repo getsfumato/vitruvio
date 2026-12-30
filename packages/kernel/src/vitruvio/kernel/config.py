@@ -22,6 +22,7 @@ from collections.abc import Mapping
 from enum import StrEnum
 from pathlib import Path
 from typing import Any, Literal
+from urllib.parse import urlsplit
 
 from boltzmann.authenticity.policy import UnsignedPolicy, VerificationPolicy
 from boltzmann.blocks.memory_type import MemoryType
@@ -467,6 +468,46 @@ class AudioSpec(BaseModel):
     max_seconds: int = Field(default=14400, ge=1, le=14400)
 
 
+class OcrSpec(BaseModel):
+    """
+    The model that reads what a library cannot: scanned pages of a PDF and pictures inside a Word file.
+
+    Off by default, and with no default model, because turning it on sends those pages to the provider named here.
+
+    Attributes:
+        enabled (bool): Whether ``ingest run`` may call the model.
+        provider (str): Who serves it. The key comes from the environment, never from this file.
+        model (str | None): The model, as its provider names it. It must accept images.
+        base_url (str | None): The endpoint, for a provider that has none of its own. Refused for the hosted ones:
+            a file that is shared must not be able to send their key somewhere else.
+        max_pages (int): How many pages or pictures of one document may be sent.
+    """
+
+    model_config = ConfigDict(frozen=True, extra="forbid")
+
+    enabled: bool = Field(default=False, strict=True)
+    provider: Literal["openai", "openrouter", "anthropic", "ollama", "openai-compatible"] = "openrouter"
+    model: str | None = Field(default=None, min_length=1, max_length=200)
+    base_url: str | None = None
+    max_pages: int = Field(default=100, ge=1, le=2048)
+
+    @model_validator(mode="after")
+    def _complete(self) -> OcrSpec:
+        if self.base_url is not None:
+            if self.provider not in {"ollama", "openai-compatible"}:
+                raise ValueError(f"base_url does not apply to {self.provider}; use provider openai-compatible")
+            parts = urlsplit(self.base_url)
+            if parts.scheme not in {"http", "https"} or not parts.hostname:
+                raise ValueError("base_url must be an http or https address")
+            if parts.username or parts.password or parts.query or parts.fragment:
+                raise ValueError("base_url must not contain credentials, query parameters or a fragment")
+        if self.enabled and self.model is None:
+            raise ValueError("model is required when OCR is enabled")
+        if self.enabled and self.provider == "openai-compatible" and self.base_url is None:
+            raise ValueError("base_url is required for openai-compatible")
+        return self
+
+
 class IngestSpec(BaseModel):
     """
     Defaults for the ingestion path.
@@ -492,6 +533,7 @@ class IngestSpec(BaseModel):
     max_bytes: int | None = Field(default=None, ge=1)
     pdf_max_bytes: int = Field(default=200 << 20, ge=1)
     audio: AudioSpec = Field(default_factory=AudioSpec)
+    ocr: OcrSpec = Field(default_factory=OcrSpec)
     audio_max_bytes: int = Field(default=500 << 20, ge=1)
     image_max_bytes: int = Field(default=50 << 20, ge=1)
 

@@ -258,6 +258,17 @@ def require_approved_embedding(project: ProjectConfig) -> None:
             )
 
 
+def refuse_ocr(project: ProjectConfig) -> None:
+    """
+    Refuse a request that turns OCR on: the key that would pay for it is the operator's.
+
+    Raises:
+        DestinationRefusedError: If the request enables ``ingest.ocr``.
+    """
+    if project.ingest.ocr.enabled:
+        raise DestinationRefusedError("this deployment does not offer OCR", hint="leave ingest.ocr out of the request")
+
+
 def _without_none(value: Any, *, path: str) -> Any:
     """
     Drop ``null`` from a JSON configuration before it becomes TOML, which has no way to spell it.
@@ -303,6 +314,7 @@ def make_service(
     # the caller's error rather than the serializer's.
     project = load_project(config_path)
     require_approved_embedding(project)
+    refuse_ocr(project)
     selected = resolve(
         brain=layout,
         config=config_path,
