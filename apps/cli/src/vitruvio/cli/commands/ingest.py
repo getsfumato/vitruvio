@@ -144,8 +144,9 @@ def run(
 
 
 def _without_text(document: dict[str, Any]) -> bool:
-    """Whether nothing of a document could be read. What a Word file counts are its pictures, so it says nothing."""
-    return bool(document["problem"]) or (document["unit"] == "page" and len(document["unread"]) == document["count"])
+    """Whether nothing of a document could be read. A page listed for a picture on it has text besides."""
+    unread = [item for item in document["unread"] if item["reason"] != "picture"]
+    return bool(document["problem"]) or 0 < document["count"] == len(unread)
 
 
 @app.command(name="pipelines")

@@ -153,6 +153,25 @@ class TestPdf:
         assert "Hidden line 7 of a scan" in found.text
         assert [(item.number, item.reason) for item in found.unread] == [(1, "picture")]
 
+    @pytest.mark.parametrize("whole", [True, False])
+    def test_a_form_keeps_what_a_person_saw(self, whole: bool) -> None:
+        """Also a page taken out of a form, which has the boxes and not the form."""
+        box = b"/Type /Annot /Rect [72 40 300 60]"
+        fields = [
+            b"<< %s /Subtype /Widget /FT /Ch /Ff 131072 /T (country) /V (34) /Opt [[(34) (Spain)] [(39) (Italy)]] >>"
+            % box,
+            b"<< %s /Subtype /Widget /FT /Tx /Ff 4096 /T (notes) /V (one\\r# two) >>" % box,
+            b"<< %s /Subtype /Widget /FT /Tx /T (income) /V (1) >>" % box,
+        ]
+        typed = b" ".join(
+            b"<< %s /Subtype /FreeText /Contents (%s) >>" % (box, word) for word in (b"No", b"Yes", b"No")
+        )
+        form = b"/AcroForm << /Fields [7 0 R 8 0 R 9 0 R] >>" if whole else b""
+        page = b"BT /F1 11 Tf 72 700 Td (other income: 1850) Tj ET"
+        text = extract(pdf(page, notes=b"7 0 R 8 0 R 9 0 R " + typed, form=form, more=fields), PDF).text
+        country = "Spain" if whole else "34"
+        assert text.endswith(f"\ncountry: {country}\nnotes: one\n\\# two\nincome: 1\nNo\nYes\nNo\n")
+
     @pytest.mark.parametrize("scanned", [True, False])
     def test_what_a_person_wrote_on_a_page_is_kept(self, scanned: bool) -> None:
         def field(entries: bytes) -> bytes:

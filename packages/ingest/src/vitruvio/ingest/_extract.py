@@ -40,6 +40,8 @@ ENOUGH = 20
 
 WORD = r"[^\W_]{3,}"
 FEW = 5
+PASSWORD = 1 << 13
+"""The flag of a form field that shows dots instead of what was typed."""
 """Letters. A shorter difference is a symbol of a formula."""
 
 
@@ -71,7 +73,8 @@ def pdf(data: bytes) -> dict[str, Any]:
     for number, (text, picture, written) in _native(data, len(pages)).items():
         item = reported.get(number)
         held = _completed(texts[number], text)
-        typed = "\n".join(line for line in written if ": " not in line or line not in held)
+        shown = set(held.splitlines())
+        typed = "\n".join(line for line in written if ": " not in line or line not in shown)
         texts[number] = "\n\n".join(filter(None, [held, typed]))
         if item is not None and item["reason"] in {LAYER, NO_TEXT} and _letters(text) >= ENOUGH:
             unread.remove(item)
@@ -173,33 +176,55 @@ def _written(document: Any, page: Any) -> list[str]:
         size = read(*given, None, 0)
         buffer = ctypes.create_string_buffer(max(size, 2))
         read(*given, ctypes.cast(buffer, ctypes.POINTER(raw.FPDF_WCHAR)), size)
-        return buffer.raw[: max(size - 2, 0)].decode("utf-16-le", "replace").strip()
+        text = buffer.raw[: max(size - 2, 0)].decode("utf-16-le", "replace")
+        return re.sub(r"\r\n?", "\n", text).strip()
+
+    def chosen(note: Any) -> str:
+        """The labels a person saw and picked from a list. The value may be a code."""
+        picked = [
+            string(raw.FPDFAnnot_GetOptionLabel, document.formenv, note, index)
+            for index in range(raw.FPDFAnnot_GetOptionCount(document.formenv, note))
+            if raw.FPDFAnnot_IsOptionSelected(document.formenv, note, index)
+        ]
+        return ", ".join(filter(None, picked))
 
     def answer(note: Any) -> str:
         form = document.formenv
         if raw.FPDFAnnot_GetSubtype(note) == raw.FPDF_ANNOT_FREETEXT:
             return string(raw.FPDFAnnot_GetStringValue, note, b"Contents")
-        if raw.FPDFAnnot_GetSubtype(note) != raw.FPDF_ANNOT_WIDGET or not form:
+        if raw.FPDFAnnot_GetSubtype(note) != raw.FPDF_ANNOT_WIDGET:
             return ""
+        kind = raw.FPDFAnnot_GetFormFieldType(form, note) if form else raw.FPDF_FORMFIELD_UNKNOWN
+        if kind <= raw.FPDF_FORMFIELD_UNKNOWN:
+            # A page taken out of a form keeps its boxes and not the form.
+            name, value = (string(raw.FPDFAnnot_GetStringValue, note, key) for key in (b"T", b"V"))
+            return ": ".join(filter(None, [name, value])) if value not in {"", "Off"} else ""
         # The name and the value may be kept by a parent that several boxes share, so the form is asked for them.
-        if raw.FPDFAnnot_GetFormFieldType(form, note) in {raw.FPDF_FORMFIELD_CHECKBOX, raw.FPDF_FORMFIELD_RADIOBUTTON}:
+        if kind == raw.FPDF_FORMFIELD_TEXTFIELD and raw.FPDFAnnot_GetFormFieldFlags(form, note) & PASSWORD:
+            return ""
+        if kind in {raw.FPDF_FORMFIELD_CHECKBOX, raw.FPDF_FORMFIELD_RADIOBUTTON}:
             if not raw.FPDFAnnot_IsChecked(form, note):
                 return ""
             value = string(raw.FPDFAnnot_GetFormFieldExportValue, form, note)
         else:
-            value = string(raw.FPDFAnnot_GetFormFieldValue, form, note)
+            value = chosen(note) or string(raw.FPDFAnnot_GetFormFieldValue, form, note)
         name = string(raw.FPDFAnnot_GetFormFieldName, form, note)
         return ": ".join(filter(None, [name, value])) if value else ""
 
-    lines = []
+    lines: list[str] = []
+    fields: set[str] = set()
     for index in range(raw.FPDFPage_GetAnnotCount(page)):
         note = raw.FPDFPage_GetAnnot(page, index)
-        if note:
-            if not raw.FPDFAnnot_GetFlags(note) & raw.FPDF_ANNOT_FLAG_HIDDEN:
-                lines.append(answer(note))
-            raw.FPDFPage_CloseAnnot(note)
-    # A field shown in two places has one answer.
-    return list(dict.fromkeys(filter(None, lines)))
+        if not note:
+            continue
+        line = "" if raw.FPDFAnnot_GetFlags(note) & raw.FPDF_ANNOT_FLAG_HIDDEN else answer(note)
+        field = raw.FPDFAnnot_GetSubtype(note) == raw.FPDF_ANNOT_WIDGET
+        raw.FPDFPage_CloseAnnot(note)
+        # A field shown in two places has one answer. The same words typed twice are two.
+        if line and not (field and line in fields):
+            lines.append(line)
+            fields.update([line] if field else [])
+    return lines
 
 
 def _pictured(page: Any, text: Any) -> bool:

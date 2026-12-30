@@ -14,6 +14,7 @@ from typing import Any
 
 import pytest
 
+from vitruvio.cli.commands.ingest import _without_text
 from vitruvio.cli.main import main
 from vitruvio.kernel import ExitCode
 
@@ -422,6 +423,9 @@ class TestDocuments:
         code, payload = self.run(capsys, brain, plain)
         assert code == ExitCode.OK
         assert payload["data"]["proposed"] == 0
+        pictured = {"problem": None, "count": 1, "unread": [{"number": 1, "reason": "picture"}]}
+        assert not _without_text(pictured)
+        assert _without_text({**pictured, "unread": [{"number": 1, "reason": "no-text"}]})
         assert any("may hold text" in line for line in payload["warnings"])
         assert any("no Markdown headings" in line for line in payload["warnings"])
 
