@@ -392,6 +392,7 @@ class TaskOps:
                 texts.update(batch.texts)
                 unread.update(batch.failed)
                 account["read"] += sorted(batch.texts.keys() - batch.blank)
+                account["sent"] += batch.sent
                 account["problem"] = batch.problem
         document["unread"] = [
             {"number": number, "reason": reason}

@@ -11,6 +11,7 @@ import json
 import re
 import time
 from collections.abc import Iterable, Iterator
+from contextvars import ContextVar
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
@@ -32,6 +33,21 @@ BEYOND = "over-max-pages"
 NO_TEXT_NOW = "Read again, and no text was found"
 REMOVED = "removed"
 """Somebody dropped or redacted what was read from the page. Reading it again would bring it back."""
+
+
+@dataclass(slots=True)
+class Allowance:
+    """What several documents may spend together on a model, and what they have spent."""
+
+    pages: int
+    until: float
+    """The :func:`time.monotonic` moment after which nothing more is sent."""
+    sent: int = 0
+    read: int = 0
+
+
+allowance: ContextVar[Allowance | None] = ContextVar("ocr_allowance", default=None)
+"""Set by a caller that ingests many documents under one limit, such as a server job. Each document has its own without."""
 
 
 @dataclass(slots=True)
@@ -75,6 +91,8 @@ class Batch:
     """Those with nothing on them, which were never sent. Their text is in ``texts``, empty."""
     failed: dict[int, str] = field(default_factory=dict)
     problem: str | None = None
+    sent: int = 0
+    """Pictures sent, whether or not they were read. This is what a provider charges for."""
 
 
 def _originals(brain: Any, source: str) -> tuple[str, list[Any]]:
@@ -255,6 +273,7 @@ class PageReader:
             "read": [],
             "held": [],
             "pending": [],
+            "sent": 0,
             "problem": None,
         }
 
@@ -360,9 +379,10 @@ class PageReader:
         if problem := self.reader.problem():
             yield Batch(problem=problem)
             return
-        left = self.spec.max_pages
+        shared = allowance.get() or Allowance(self.spec.max_pages, time.monotonic() + BUDGET_SECONDS)
+        left = min(self.spec.max_pages, shared.pages - shared.sent)
         known: dict[bytes, str] = {}
-        deadline = time.monotonic() + BUDGET_SECONDS
+        deadline = min(shared.until, time.monotonic() + BUDGET_SECONDS)
         for start in range(0, len(numbers), BATCH):
             if left <= 0:
                 yield Batch(failed=dict.fromkeys(numbers[start:], BEYOND))
@@ -378,6 +398,9 @@ class PageReader:
                 continue
             batch, sent = self._transcribed(drawn, known, left, deadline)
             left -= sent
+            batch.sent = sent
+            shared.sent += sent
+            shared.read += len(batch.texts.keys() - batch.blank)
             yield batch
             if batch.problem:
                 return

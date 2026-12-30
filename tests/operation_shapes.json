@@ -8781,6 +8781,7 @@
       "document.ocr.provider",
       "document.ocr.read",
       "document.ocr.read[]",
+      "document.ocr.sent",
       "document.omitted",
       "document.omitted[]",
       "document.omitted[].count",
@@ -8887,6 +8888,9 @@
         "array"
       ],
       "document.ocr.read[]": [
+        "int"
+      ],
+      "document.ocr.sent": [
         "int"
       ],
       "document.omitted": [

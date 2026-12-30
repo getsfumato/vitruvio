@@ -5,12 +5,14 @@ from __future__ import annotations
 import asyncio
 import logging
 import tempfile
+import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
 from vitruvio.kernel import ConfigError, VitruvioError
 from vitruvio.runtime import BrainService, evidence_from_bytes
+from vitruvio.runtime.ops.reading import Allowance, allowance
 from vitruvio.server.auth import publishing
 from vitruvio.server.brain import install, local_registry, make_service, require_approved_registry, resolve_remote
 from vitruvio.server.documents import max_document_bytes, read_document
@@ -18,6 +20,9 @@ from vitruvio.server.models import CandidateItem, DocumentItem, IngestionRequest
 
 PreparedCallback = Callable[[dict[str, Any], str], None]
 logger = logging.getLogger(__name__)
+
+OCR_SECONDS = 1800.0
+"""For all the documents of a job. The result is published with a token that lasts an hour, and OCR must not use it up."""
 
 
 def _error(error: Exception) -> dict[str, Any]:
@@ -51,6 +56,23 @@ async def _process_item(service: BrainService, item: DocumentItem | CandidateIte
         allowed=item.allowed,
         subject=item.subject,
     )
+
+
+def _pages(reports: list[dict[str, Any]], spent: Allowance) -> dict[str, int]:
+    """
+    The pages of the job's documents, or their pictures for Word files, and what a model did with them.
+
+    Outside the items, whose data is dropped when Redis is short of memory. ``sent`` counts what the provider charges
+    for, also in an item that failed afterwards.
+    """
+    documents = [report["data"].get("document") for report in reports if report["ok"]]
+    held = [document for document in documents if document]
+    return {
+        "total": sum(document["count"] for document in held),
+        "unread": sum(len(document["unread"]) for document in held),
+        "sent": spent.sent,
+        "read": spent.read,
+    }
 
 
 def _sign_governed(service: BrainService, fingerprints: list[str], result: dict[str, Any]) -> None:
@@ -96,13 +118,18 @@ async def process_job(
         reports: list[dict[str, Any]] = []
         limit = max_document_bytes(service.config.project.ingest.max_bytes)
 
+        # One limit for the job: a caller that may spend so many pages must not have to send one document at a time.
+        spent = Allowance(service.config.project.ingest.ocr.max_pages, time.monotonic() + OCR_SECONDS)
         for index, item in enumerate(request.items):
             before_item = service.state()["snapshot"]["digest"]
+            scope = allowance.set(spent)
             try:
                 value = await _process_item(service, item, limit)
                 report: dict[str, Any] = {"index": index, "kind": item.kind, "ok": True, "data": value}
             except Exception as error:
                 report = {"index": index, "kind": item.kind, "ok": False, "error": _error(error)}
+            finally:
+                allowance.reset(scope)
             after_item = service.state()["snapshot"]["digest"]
             report["changed"] = before_item != after_item
             reports.append(report)
@@ -117,6 +144,7 @@ async def process_job(
             "succeeded": len(reports) - failed,
             "failed": failed,
             "changed": changed,
+            "pages": _pages(reports, spent),
             "warnings": installed.warnings,
             "output": None,
         }

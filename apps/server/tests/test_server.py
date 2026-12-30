@@ -923,16 +923,90 @@ async def test_delegation_is_request_scoped(monkeypatch):
     assert delegated_bearer.get() is None
 
 
-def test_a_request_cannot_spend_the_operators_ocr_key(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("listed", "ocr", "allowed"),
+    [
+        ((None, None), {}, False),
+        (("openrouter:other/model", None), {}, False),
+        (("openai:some/model", None), {}, False),
+        (("ollama:a:7b, openrouter:some/model", None), {}, True),
+        (("ollama:a:7b", None), {"provider": "ollama", "model": "a:7b"}, True),
+        (("ollama:a", None), {"provider": "ollama", "model": "a", "base_url": "http://elsewhere:1/v1"}, False),
+        (
+            ("ollama:a", "http://Elsewhere:1/v1/"),
+            {"provider": "ollama", "model": "a", "base_url": "http://elsewhere:1/v1"},
+            True,
+        ),
+        ((None, None), {"enabled": False}, True),
+    ],
+)
+def test_only_an_approved_model_spends_the_operators_key(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    listed: tuple[str | None, str | None],
+    ocr: dict[str, Any],
+    allowed: bool,
+) -> None:
     from vitruvio.server.models import BrainConfig
 
     monkeypatch.setenv("VITRUVIO_SERVER_LOCAL_REGISTRY", str(tmp_path / "registry"))
+    for name, value in zip(("MODELS", "URLS"), listed, strict=True):
+        monkeypatch.delenv(f"VITRUVIO_SERVER_ALLOWED_OCR_{name}", raising=False)
+        if value is not None:
+            monkeypatch.setenv(f"VITRUVIO_SERVER_ALLOWED_OCR_{name}", value)
+    spec = {"enabled": True, "provider": "openrouter", "model": "some/model", **ocr}
+    config = BrainConfig.model_validate({"ingest": {"ocr": spec}})
     target = BrainRef(repository="org/brain", tag="latest")
-    ocr = {"enabled": True, "provider": "openrouter", "model": "some/model"}
-    with pytest.raises(brain.DestinationRefusedError, match="OCR"):
-        brain.make_service(tmp_path / "on", target, BrainConfig.model_validate({"ingest": {"ocr": ocr}}))
-    off = {"ingest": {"ocr": {**ocr, "enabled": False}}}
-    brain.make_service(tmp_path / "off", target, BrainConfig.model_validate(off))
+    if allowed:
+        brain.make_service(tmp_path / "work", target, config)
+        return
+    with pytest.raises(brain.DestinationRefusedError) as refused:
+        brain.make_service(tmp_path / "work", target, config)
+    assert refused.value.http_status == 403
+
+
+@pytest.mark.asyncio
+async def test_a_job_shares_its_page_limit_and_reports_it_outside_the_items(
+    published: tuple[Path, str, BrainService], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from vitruvio.ingest import ocr
+
+    _, reference, _ = published
+    documents = Path(__file__).parents[3] / "tests" / "fixtures" / "documents"
+    names = iter(["scan.pdf", "mixed.pdf"])
+
+    async def document(_uri: str, _limit: int) -> bytes:
+        return (documents / next(names)).read_bytes()
+
+    answer = {"choices": [{"finish_reason": "stop", "message": {"content": "what the scan says"}}]}
+    build = ocr.OcrReader.__init__
+    monkeypatch.setattr(
+        ocr.OcrReader,
+        "__init__",
+        lambda self, spec: build(
+            self, spec, transport=httpx.MockTransport(lambda _request: httpx.Response(200, json=answer))
+        ),
+    )
+    monkeypatch.setattr(processing, "read_document", document)
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_OCR_MODELS", "ollama:reader")
+    item = {"kind": "document", "uri": "https://example.org/a.pdf", "media_type": "application/pdf"}
+    request = IngestionRequest.model_validate(
+        {
+            "brain": {"repository": reference, "tag": "v1"},
+            "config": {
+                "actor": {"id": "writer@example.org"},
+                "ingest": {"ocr": {"enabled": True, "provider": "ollama", "model": "reader", "max_pages": 1}},
+            },
+            "assisted_by": [],
+            "items": [{**item, "origin": "test:scan"}, {**item, "origin": "test:mixed"}],
+        }
+    )
+    result = await processing.process_job(request, "ocrjob", lambda _result, _digest: None, lambda _i, _r: None)
+    assert result["status"] == "completed"
+    last = result["items"][1]["data"]["document"]
+    assert last["unread"] == [{"number": 2, "reason": "over-max-pages"}]
+    assert result["pages"] == {"total": 4, "unread": 1, "sent": 1, "read": 1}
+    assert json.loads(worker._without_items(result))["pages"]["sent"] == 1
 
 
 def test_model_profile_never_bypasses_endpoint_policy(tmp_path, monkeypatch):
