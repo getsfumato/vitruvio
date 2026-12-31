@@ -230,6 +230,7 @@ def test_an_embedding_endpoint_outside_the_allowlist_is_refused(
     with pytest.raises(brain.DestinationRefusedError):
         brain.make_service(tmp_path / "redirected", ref, config("https://attacker.example/v1"))
     # No endpoint named means the provider's own, which is where the server's key for it belongs.
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS", "openai:text-embedding-3-small")
     brain.make_service(tmp_path / "default", ref, config(None))
 
     monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_EMBEDDING_URLS", "https://Gateway.example/v1/")
@@ -964,6 +965,116 @@ def test_only_an_approved_model_spends_the_operators_key(
     with pytest.raises(brain.DestinationRefusedError) as refused:
         brain.make_service(tmp_path / "work", target, config)
     assert refused.value.http_status == 403
+
+
+PAID = {"provider": "openrouter", "model": "some/model", "dims": 8}
+
+
+@pytest.mark.parametrize(
+    ("listed", "spec", "allowed"),
+    [
+        (None, PAID, False),
+        ("openrouter:some/model", PAID, True),
+        ("openrouter:some/model", {**PAID, "options": {"provider": {"sort": "price"}}}, True),
+        ("openrouter:some/model-2, openai:some/model", PAID, False),
+        ("openrouter:some/model", {**PAID, "runtime_model": "other/model"}, False),
+        ("openrouter:some/model", {**PAID, "options": {"model": "other/model"}}, False),
+        ("openrouter:some/model", {**PAID, "options": {"models": ["other/model"]}}, False),
+        (None, {"provider": "hashing", "model": "bow"}, True),
+        (None, {"provider": "ollama", "model": "some-model", "dims": 8}, True),
+    ],
+)
+def test_only_an_approved_model_embeds_with_the_operators_key(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, listed: str | None, spec: dict[str, Any], allowed: bool
+) -> None:
+    from contextlib import nullcontext
+
+    monkeypatch.setenv("VITRUVIO_SERVER_LOCAL_REGISTRY", str(tmp_path / "registry"))
+    monkeypatch.delenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", raising=False)
+    monkeypatch.delenv("VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS", raising=False)
+    if listed is not None:
+        monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS", listed)
+    config = BrainConfig.model_validate({"embedding": {"text": spec}})
+    with nullcontext() if allowed else pytest.raises(brain.DestinationRefusedError):
+        brain.make_service(tmp_path / "work", BrainRef(repository="org/brain", tag="latest"), config)
+
+
+def test_a_table_the_operator_wrote_needs_no_listing(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_LOCAL_REGISTRY", str(tmp_path / "registry"))
+    monkeypatch.delenv("VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS", raising=False)
+    monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", json.dumps({"known": {"text": PAID}}))
+    target = BrainRef(repository="org/brain", tag="latest")
+    brain.make_service(tmp_path / "same", target, BrainConfig(embedding={"text": PAID}))
+    with pytest.raises(brain.DestinationRefusedError):
+        brain.make_service(tmp_path / "other", target, BrainConfig(embedding={"text": {**PAID, "model": "other"}}))
+
+
+@pytest.mark.parametrize("profiles", ["{", '{"known": {"text": {"provider": "openai"}}}', '{"known": 1}', "[]"])
+def test_a_broken_profile_does_not_reach_a_listed_model(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, profiles: str
+) -> None:
+    monkeypatch.setenv("VITRUVIO_SERVER_LOCAL_REGISTRY", str(tmp_path / "registry"))
+    monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_EMBEDDING_MODELS", "openrouter:some/model")
+    monkeypatch.setenv("VITRUVIO_SERVER_EMBEDDING_PROFILES", profiles)
+    target = BrainRef(repository="org/brain", tag="latest")
+    brain.make_service(tmp_path / "listed", target, BrainConfig(embedding={"text": PAID}))
+    with pytest.raises(ConfigError, match="EMBEDDING_PROFILES"):
+        brain.make_service(tmp_path / "other", target, BrainConfig(embedding={"text": {**PAID, "model": "other"}}))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("listed", "proposer", "allowed"),
+    [
+        (None, "structure", True),
+        (None, "openai:some-model", False),
+        ("openai:some-model", "openai:some-model", True),
+        ("openai:some-model", "openai:some-model-2", False),
+        ("openai:some-model", "anthropic:some-model", False),
+        ("openai:some-model", "openai", False),
+        ("openai", "openai", False),
+        (None, "nonsense", True),
+    ],
+)
+async def test_only_an_approved_model_proposes(
+    published: tuple[Path, str, BrainService],
+    monkeypatch: pytest.MonkeyPatch,
+    listed: str | None,
+    proposer: str,
+    allowed: bool,
+) -> None:
+    monkeypatch.delenv("VITRUVIO_SERVER_ALLOWED_PROPOSER_MODELS", raising=False)
+    if listed is not None:
+        monkeypatch.setenv("VITRUVIO_SERVER_ALLOWED_PROPOSER_MODELS", listed)
+    redis = fakeredis.aioredis.FakeRedis(decode_responses=True)
+    monkeypatch.setattr(ingest.app.state, "redis", redis, raising=False)
+    monkeypatch.setattr(ingest.app.state, "submitting", 0, raising=False)
+    items = [
+        {"kind": "document", "uri": "https://example.org/a", "origin": "a", "media_type": "text/plain", **extra}
+        for extra in ({}, {"proposer": proposer})
+    ]
+    body = {
+        "brain": {"repository": published[1], "tag": "v1"},
+        "config": {"actor": {"id": "writer@example.org"}},
+        "assisted_by": [],
+        "items": items,
+    }
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=ingest.app), base_url="http://test") as client:
+        response = await client.post("/v1/ingestions", json=body)
+    if allowed:
+        assert response.status_code == 202
+        return
+    assert response.status_code == 403
+    assert response.json()["error"]["code"] == "DESTINATION_REFUSED"
+    assert await redis.keys("*") == []
+
+    fetched: list[str] = []
+    monkeypatch.setattr(processing, "read_document", lambda uri, _limit: fetched.append(uri))
+    with pytest.raises(brain.DestinationRefusedError):
+        await processing.process_job(
+            IngestionRequest.model_validate(body), "unapproved", lambda *_: None, lambda *_: None
+        )
+    assert fetched == []
 
 
 DOCUMENTS = Path(__file__).parents[3] / "tests" / "fixtures" / "documents"

@@ -64,7 +64,7 @@ A **document** item is a file the worker fetches and registers, then hands to a 
 | `uri` | where to fetch it: an `https://` URL, signed if it needs to be, or `s3://bucket/key` |
 | `origin` | what provenance records as the source. The URI is transport; the origin is identity |
 | `media_type` | `text/markdown`, `application/pdf`, … |
-| `proposer` | default `structure`, which uses no model. See [ingest](/brain/ingest) |
+| `proposer` | default `structure`, which uses no model. One that does, such as `anthropic:MODEL_NAME`, must be in `VITRUVIO_SERVER_ALLOWED_PROPOSER_MODELS`, or the job is refused with `403 DESTINATION_REFUSED`. See [ingest](/brain/ingest) |
 | `allowed` | the memory types the proposer may propose into |
 | `subject`, `license`, `retention_policy`, `normalize_with` | as the CLI's flags of the same names |
 
