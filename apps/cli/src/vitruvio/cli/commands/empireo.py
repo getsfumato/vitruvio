@@ -24,12 +24,15 @@ from vitruvio.cli.context import current
 from vitruvio.kernel import CredentialError, ExitCode, credentials_file
 from vitruvio.runtime import approval, registry
 
+# The public forge. A login goes here when no host is named, so it must be a domain the project owns.
+DEFAULT_HOST = "empireo.studio"
+
 app = App(name="empireo", help="Connect to an Empireo forge.", result_action="return_value", exit_on_error=False)
 app.command(signer.app)
 
 
 def _origin(host: str | None) -> str:
-    name = host or os.environ.get("VITRUVIO_EMPIREO_HOST", "empireo.sh")
+    name = host or os.environ.get("VITRUVIO_EMPIREO_HOST", DEFAULT_HOST)
     if not re.fullmatch(r"[A-Za-z0-9.-]+(?::[0-9]{1,5})?", name):
         raise CredentialError("expected a host, optionally followed by a port")
     domain, _, raw_port = name.lower().partition(":")
@@ -192,7 +195,7 @@ def _saved_profile(host: str | None) -> Path:
     current_path = _profile(_origin(host))
     if current_path.exists():
         return current_path
-    raw = host or os.environ.get("VITRUVIO_EMPIREO_HOST", "empireo.sh")
+    raw = host or os.environ.get("VITRUVIO_EMPIREO_HOST", DEFAULT_HOST)
     scheme = "http" if raw.split(":")[0] in ("localhost", "127.0.0.1") else "https"
     return _profile(f"{scheme}://{raw}")
 

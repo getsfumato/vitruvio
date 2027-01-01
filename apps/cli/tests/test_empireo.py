@@ -8,8 +8,8 @@ from vitruvio.cli.main import main
 from vitruvio.kernel import CredentialError
 
 CONFIG = {
-    "api_url": "https://empireo.sh/api",
-    "registry_host": "registry.empireo.sh",
+    "api_url": "https://empireo.studio/api",
+    "registry_host": "registry.empireo.studio",
     "client_id": "public",
     "device_authorization_endpoint": "https://identity.example/device",
     "token_endpoint": "https://identity.example/token",
@@ -23,12 +23,18 @@ DEVICE = {
 }
 
 
+def test_a_login_without_a_host_goes_to_the_public_forge(monkeypatch):
+    monkeypatch.delenv("VITRUVIO_EMPIREO_HOST", raising=False)
+    assert empireo._origin(None) == "https://empireo.studio"
+    assert empireo._saved_profile(None) == empireo._profile("https://empireo.studio")
+
+
 @pytest.mark.parametrize("offline_logout", [False, True])
 @pytest.mark.parametrize("use_keyring", [False, True])
 def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring, offline_logout):
     from vitruvio.runtime import registry
 
-    monkeypatch.setenv("VITRUVIO_EMPIREO_HOST", "empireo.sh")
+    monkeypatch.setenv("VITRUVIO_EMPIREO_HOST", "empireo.studio")
     secrets = {}
     keyring = SimpleNamespace(
         set_password=lambda service, key, value: secrets.update({(service, key): value}),
@@ -45,12 +51,12 @@ def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring, offline_logout
     pat = "empireo_pat_12345678veryprivatevalue"
     replies = iter(
         [
-            {**CONFIG, "api_url": "https://Empireo.sh:443/api/"},
+            {**CONFIG, "api_url": "https://Empireo.studio:443/api/"},
             DEVICE,
             {"error": "authorization_pending"},
             {"error": "slow_down"},
             {"access_token": "secret_access"},
-            {"token": pat, "registry_host": "registry.empireo.sh", "handle": "alice"},
+            {"token": pat, "registry_host": "registry.empireo.studio", "handle": "alice"},
             {},
         ]
     )
@@ -77,16 +83,16 @@ def test_login_logout(tmp_path, monkeypatch, capsys, use_keyring, offline_logout
                 assert list(secrets.values()) == [pat]
                 ((_, account),) = secrets
                 assert "\x00" not in account
-                assert json.loads(account) == ["registry.empireo.sh", "alice"]
+                assert json.loads(account) == ["registry.empireo.studio", "alice"]
                 assert not path.exists()
             else:
                 assert path.stat().st_mode & 0o777 == 0o600
             assert "SHOWCODE" in output.err
-            assert registry.credential_for("registry.empireo.sh/a/b").username == "alice"
+            assert registry.credential_for("registry.empireo.studio/a/b").username == "alice"
     assert not secrets
     assert delays == [2, 2, 7]
     assert calls[-1][1] == {"method": "DELETE", "token": pat}
-    assert registry.credential_for("registry.empireo.sh/a/b").anonymous
+    assert registry.credential_for("registry.empireo.studio/a/b").anonymous
 
 
 @pytest.mark.parametrize("error", ["expired_token", "access_denied"])
@@ -106,7 +112,7 @@ def test_discovery_offline(monkeypatch, capsys):
         raise OSError("private diagnostic")
 
     monkeypatch.setattr(empireo.HTTPSConnection, "request", offline)
-    assert main(["--json", "empireo", "login", "--host", "empireo.sh"]) == ExitCode.REGISTRY
+    assert main(["--json", "empireo", "login", "--host", "empireo.studio"]) == ExitCode.REGISTRY
     output = capsys.readouterr()
     assert not json.loads(output.out)["ok"]
     assert "private diagnostic" not in output.out + output.err
@@ -146,10 +152,10 @@ def test_approval_refuses_a_pipe_before_contacting_the_forge(monkeypatch):
 @pytest.mark.parametrize("change", ["repository", "draft_repository", "draft_tag", "snapshot", "code", "status"])
 def test_review_refuses_unexpected_request_metadata(change):
     data = review_data()
-    empireo.empireo_review.validate(data, "registry.empireo.sh", data["code"])
+    empireo.empireo_review.validate(data, "registry.empireo.studio", data["code"])
     data[change] = "unexpected"
     with pytest.raises(CredentialError):
-        empireo.empireo_review.validate(data, "registry.empireo.sh", "1234567890ABCDEF")
+        empireo.empireo_review.validate(data, "registry.empireo.studio", "1234567890ABCDEF")
 
 
 def review_data():
@@ -158,8 +164,8 @@ def review_data():
         "id": "request",
         "status": "pending",
         "confirmation": "ssh",
-        "repository": "registry.empireo.sh/alice/book",
-        "draft_repository": "registry.empireo.sh/alice/book-draft",
+        "repository": "registry.empireo.studio/alice/book",
+        "draft_repository": "registry.empireo.studio/alice/book-draft",
         "draft_tag": "ingest-" + "0" * 32,
         "tag": "latest",
         "draft_digest": "sha256:" + "a" * 64,
@@ -172,7 +178,9 @@ def review_data():
 
 def test_requests_and_rejection_never_emit_bearers(monkeypatch, capsys):
     data = review_data()
-    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    monkeypatch.setattr(
+        empireo, "_inbox", lambda *args: ("https://empireo.studio/api", "pat", "registry.empireo.studio")
+    )
     monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: {"requests": [data]})
     assert main(["--json", "empireo", "requests"]) == 0
     assert "private-" not in capsys.readouterr().out
@@ -232,7 +240,9 @@ def test_a_human_reviews_the_installed_snapshot_before_signing(tmp_path, monkeyp
         return fetch(instance, reference, **kwargs)
 
     monkeypatch.setattr(BrainService, "fetch", read_verified_layout)
-    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    monkeypatch.setattr(
+        empireo, "_inbox", lambda *args: ("https://empireo.studio/api", "pat", "registry.empireo.studio")
+    )
     calls = []
 
     def request(url, **kwargs):
@@ -302,7 +312,7 @@ def test_even_the_last_poll_must_identify_the_reviewed_publication(monkeypatch, 
     monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: next(replies))
     monkeypatch.setattr(empireo, "time", SimpleNamespace(sleep=lambda _: None))
     with pytest.raises(CredentialError, match="unexpected publication"):
-        empireo._publication("https://empireo.sh/api", "pat", report, pending)
+        empireo._publication("https://empireo.studio/api", "pat", report, pending)
 
 
 @pytest.mark.parametrize("scopes", [["propose"], ["commit"], ["ingest"]])
@@ -344,7 +354,9 @@ def test_malformed_challenges_stop_before_signing(monkeypatch, nonce):
         return {"binding": kwargs["payload"], "nonce": nonce}
 
     service = SimpleNamespace(auth_sign=lambda *args, **kwargs: pytest.fail("unexpected signature"))
-    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    monkeypatch.setattr(
+        empireo, "_inbox", lambda *args: ("https://empireo.studio/api", "pat", "registry.empireo.studio")
+    )
     monkeypatch.setattr(empireo, "_call", request)
     monkeypatch.setattr(empireo.empireo_review, "inspect", lambda *args: (service, data))
     monkeypatch.setattr(empireo.empireo_review, "confirm", lambda *args: None)
@@ -355,7 +367,9 @@ def test_malformed_challenges_stop_before_signing(monkeypatch, nonce):
 
 @pytest.mark.parametrize("response", [{}, {"requests": None}, {"requests": [True]}, {"requests": {}}])
 def test_malformed_inboxes_raise_a_credential_error(monkeypatch, response):
-    monkeypatch.setattr(empireo, "_inbox", lambda *args: ("https://empireo.sh/api", "pat", "registry.empireo.sh"))
+    monkeypatch.setattr(
+        empireo, "_inbox", lambda *args: ("https://empireo.studio/api", "pat", "registry.empireo.studio")
+    )
     monkeypatch.setattr(empireo, "_call", lambda *args, **kwargs: response)
     with pytest.raises(CredentialError, match="inbox"):
         empireo.requests()
